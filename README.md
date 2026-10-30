@@ -1,0 +1,110 @@
+# Embodiq Edge
+
+A local, read-only industrial observation experiment for a 14-day research-driven prototype. One simulated conveyor reports signals over OPC UA; a subscription collector retains evidence in SQLite; a CLI and small dashboard inspect it. No machine actuation or safety-system control.
+
+**Working software establishes technical feasibility. Integration savings and faster failure investigation remain unvalidated hypotheses.**
+
+[Specification #1](https://github.com/mostafa21deyab/My-Startup/issues/1) · [First slice #2](https://github.com/mostafa21deyab/My-Startup/issues/2) · [Quality and recovery #3](https://github.com/mostafa21deyab/My-Startup/issues/3) · [Dashboard #4](https://github.com/mostafa21deyab/My-Startup/issues/4)
+
+```mermaid
+flowchart LR
+    S[Simulated conveyor] -->|OPC UA change reports| C[Read-only collector]
+    C -->|Values + identity + times + quality| D[(SQLite evidence)]
+    C -->|Separate collection diagnostics| D
+    D --> T[Recent-observations CLI]
+    D --> B[Read-only dashboard]
+```
+
+Picture a conveyor operator's logbook: the machine reports “fault code 42,” and we keep that report with its origin and time. “The motor overheated” would be an explanation requiring evidence; we do not silently turn the report into that conclusion.
+
+## Run on your laptop
+
+Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/). From this repository:
+
+```sh
+uv sync --locked --group dev
+```
+
+Terminal 1 — start the simulated conveyor:
+
+```sh
+uv run python -m embodiq simulate
+```
+
+Terminal 2 — collect initial reports and subsequent changes:
+
+```sh
+uv run python -m embodiq collect
+```
+
+Terminal 3 — inspect the latest 20 stored observations and collection diagnostics:
+
+```sh
+uv run python -m embodiq recent --limit 20
+uv run python -m embodiq diagnostics --limit 20
+```
+
+Or open the read-only dashboard:
+
+```sh
+uv run python -m embodiq dashboard
+```
+
+Visit [http://127.0.0.1:8080](http://127.0.0.1:8080). Use **Refresh evidence** to retrieve a new view. No frontend build or external assets are needed. The dashboard reads SQLite with a read-only connection; it does not connect to the simulator or control collection. Historical connection records do not prove the collector is currently running. It handles missing storage without creating a database.
+
+Stop each process with Ctrl-C. Observations remain in `data/observations.sqlite`. To collect for a fixed duration:
+
+```sh
+uv run python -m embodiq collect --seconds 120
+```
+
+All commands that read/write evidence accept `--db PATH`. The simulator and collector accept `--endpoint opc.tcp://127.0.0.1:PORT/embodiq/`; both must use the same address. `collect --source NAME` identifies the configured source. `dashboard --port PORT` changes the browser port. Only loopback addresses are accepted by the CLI for this experiment; OPC UA uses an explicit simulation-only NoSecurity policy and anonymous read access. Loopback does not authenticate other local processes. Cross-machine access, certificates, and Pi deployment are a later increment.
+
+## Repeat the experiment
+
+```sh
+uv run python -m pytest -q
+uv run python scripts/experiment.py
+```
+
+The automated two-minute experiment uses separate simulator and collector processes and a fresh database under `data/experiments/`. It stops the simulator around 40 seconds, restarts around 45 seconds, then restarts the collector around 85 seconds. It verifies no invented observations during detected downtime, recovery, retained evidence, and scripted fault reports. A timestamped `summary.json`, database, and process logs remain for review. It selects an unused local port and stops its processes at the end. The test suite also uses real OPC UA connections on temporary ports.
+
+To examine an experiment in the dashboard, pass its database path:
+
+```sh
+uv run python -m embodiq dashboard --db data/experiments/YOUR-RUN/observations.sqlite
+```
+
+For a manual interruption experiment, stop Terminal 1 while leaving the collector running. Check `diagnostics`, restart the simulator, then check `recent`. No machine values are synthesized to fill the gap.
+
+## What the simulator means
+
+| Signal | OPC UA type | Scripted meaning |
+| --- | --- | --- |
+| Running | Boolean | False during the scripted fault |
+| MotorTemperature | Double | Fictional °C, 35–40 normally and 80 during fault |
+| FaultCode | UInt16 | 0 = none; 42 = scripted fault |
+
+The simulator advances once per second. Steps 6 and 7 of each ten-step cycle represent the scripted fault. This is repeatable experimental input, not a physical model or a causal diagnosis. External clients cannot write these variables; internal simulator code can update them. Namespace URI `urn:embodiq:simulated-conveyor` and string node identifiers are stable; the collector resolves the namespace index on each connection.
+
+## Evidence and limits
+
+An observation contains configured source name, endpoint, namespace URI, node identifier, signal identifier, typed value, numeric status/quality, source/server timestamps when supplied, collector receive time, and a binary serialization of the decoded OPC UA `DataValue`. Missing timestamps stay null. Bad/uncertain values remain evidence and must not be treated as valid machine state. Original decoded picosecond fields remain in the binary evidence.
+
+`raw_datavalue` is decoded source evidence, not the original network bytes. Its fidelity is limited by the library's decoding, including timestamp precision. JSON fields cover this simulator's scalar types; nonfinite doubles appear as the strings `NaN`, `+Infinity`, or `-Infinity` alongside `value_type=Double`, while binary evidence retains the numeric value. This is not a general arbitrary-OPC-UA-type adapter.
+
+Subscriptions request 100 ms publishing, 50 ms sampling, and a queue of 100 notifications per signal. Servers may revise these parameters. Brief changes can still be missed; finite queues, crashes, and interruptions can lose evidence. The collector preserves reported overflow flags and records an overflow diagnostic when one is received. We do not detect every possible loss, deduplicate reports, backfill history, or provide exactly-once delivery. Reconnection creates fresh subscriptions and initial reports. The SQLite write happens in a small synchronous callback; high-rate throughput and multi-collector concurrency are not established.
+
+Source time describes the source report, server time the server's handling, and receive time the collector callback's entry. They are different clock domains and need not agree. Signals are stored individually, not as an atomic machine snapshot.
+
+Collection diagnostics are separate from machine reports. A server-status read checks connection liveness every 0.5 seconds, independently of signal changes. Interruptions are recorded when detected, not at the exact time they began. There is no proof of continuous coverage between notifications. A gracefully stopped collector records its stop; a crash may leave no stop record. The dashboard therefore shows historical collector reports and observation age without claiming current process health. Storage failures stop collection visibly instead of being swallowed by the subscription callback.
+
+## Reuse and next questions
+
+We reuse [asyncua 2.1.0](https://pypi.org/project/asyncua/) for both OPC UA roles (LGPLv3+), plus Python's SQLite, argument parser, and local HTTP server. No broker, ORM, separate API service, or frontend framework is needed for this slice. SQLite is the shared local evidence store, not a new machine protocol.
+
+Primary references: [OPC UA monitored items and queues](https://reference.opcfoundation.org/specs/OPC-10000-4/5.13.1), [DataValue and timestamps](https://reference.opcfoundation.org/specs/OPC-10000-4/7.11), [security modes](https://reference.opcfoundation.org/specs/OPC-10000-2/4.8), and [asyncua source](https://github.com/FreeOpcUa/opcua-asyncio/tree/v2.1.0).
+
+Use the [glossary](docs/GLOSSARY.md), [evidence decision](docs/adr/0001-preserve-observations-without-diagnoses.md), and [hypothesis ledger](docs/HYPOTHESES.md) to keep vocabulary, irreversible choices, and claims explicit. Work in small research → design → code → test → review increments. Next: review the laptop evidence, select a representative engineer task and baseline, then confirm the Pi model and deploy the relevant components. Investigate MQTT, ROS 2, semantics, correlation, replay, verification, and AI interfaces only when the next experiment needs them. No foundation model is planned in this sprint.
+
+See [Experiment 001](docs/EXPERIMENT-001.md) for measured results, a dashboard screenshot, and optional isolated browser QA commands. GitHub Actions runs the Python suite on Ubuntu / Python 3.12 for pushed changes and pull requests.

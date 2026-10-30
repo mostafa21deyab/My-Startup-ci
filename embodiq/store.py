@@ -65,7 +65,7 @@ class Store:
                 (source, endpoint, kind, utc_now(), detail))
 
 
-def read_rows(path, table, limit=20):
+def read_rows(path, table, limit=20, latest=False):
     if table not in ("observations", "collection_diagnostics"):
         raise ValueError("Unknown evidence table")
     uri = Path(path).resolve().as_uri() + "?mode=ro"
@@ -74,5 +74,9 @@ def read_rows(path, table, limit=20):
         columns = "*" if table == "collection_diagnostics" else (
             "id, source, endpoint, namespace_uri, node_id, signal, value_json, value_type, "
             "status_code, source_timestamp, server_timestamp, received_at")
+        where = ""
+        if latest and table == "observations":
+            where = ("WHERE id IN (SELECT MAX(id) FROM observations "
+                     "GROUP BY source, endpoint, namespace_uri, signal)")
         return [dict(row) for row in db.execute(
-            f"SELECT {columns} FROM {table} ORDER BY id DESC LIMIT ?", (limit,))]
+            f"SELECT {columns} FROM {table} {where} ORDER BY id DESC LIMIT ?", (limit,))]

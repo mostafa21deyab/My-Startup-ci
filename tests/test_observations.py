@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import socket
 import sqlite3
 import subprocess
@@ -87,6 +88,16 @@ async def test_real_subscription_changes_cli_and_read_only_nodes(tmp_path, endpo
             await eventually(lambda: any(r["signal"] == "FaultCode" and
                                         json.loads(r["value_json"]) == 42 for r in rows(path)))
             assert any(r["id"] > initial_max for r in rows(path))
+            await nodes["MotorTemperature"].write_value(ua.DataValue(
+                ua.Variant(999.0, ua.VariantType.Double),
+                StatusCode=ua.StatusCode(ua.StatusCodes.BadSensorFailure)))
+            await eventually(lambda: any(r["signal"] == "MotorTemperature" and
+                                        r["status_code"] == ua.StatusCodes.BadSensorFailure
+                                        for r in rows(path)))
+            await nodes["MotorTemperature"].write_value(ua.DataValue(
+                ua.Variant(40.0, ua.VariantType.Double), StatusCode=ua.StatusCode(0x480)))
+            await eventually(lambda: any(r["kind"] == "queue_overflow"
+                                        for r in rows(path, "collection_diagnostics")))
             async with Client(endpoint) as client:
                 namespace = await client.get_namespace_index(NAMESPACE)
                 for name, (kind, _) in SIGNALS.items():
@@ -126,3 +137,27 @@ async def test_server_restart_exposes_gap_and_restores_observations(tmp_path, en
     finally:
         stop.set()
         await asyncio.wait_for(task, 8)
+
+
+@pytest.mark.parametrize("number,label", [(float("nan"), "NaN"),
+                                         (float("inf"), "+Infinity"),
+                                         (-float("inf"), "-Infinity")])
+def test_nonfinite_report_keeps_binary_evidence_and_json_is_valid(tmp_path, number, label):
+    path = tmp_path / "evidence.sqlite"
+    store = Store(path)
+    value = ua.DataValue(ua.Variant(number, ua.VariantType.Double))
+    store.observe("sim", "local", NAMESPACE, "ns=2;s=MotorTemperature", "MotorTemperature", value)
+    assert json.loads(read_rows(path, "observations")[0]["value_json"]) == label
+    raw = store.db.execute("SELECT raw_datavalue FROM observations").fetchone()[0]
+    decoded = struct_from_binary(ua.DataValue, Buffer(raw)).Value.Value
+    assert math.isnan(decoded) if math.isnan(number) else decoded == number
+    store.close()
+
+
+async def test_storage_failure_stops_collector_visibly(tmp_path, endpoint, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise sqlite3.OperationalError("simulated disk failure")
+    monkeypatch.setattr(Store, "observe", fail)
+    async with conveyor(endpoint):
+        with pytest.raises(sqlite3.OperationalError, match="simulated disk failure"):
+            await asyncio.wait_for(collect(tmp_path / "fail.sqlite", endpoint), timeout=8)

@@ -20,8 +20,12 @@ class EvidenceHandler:
     def datachange_notification(self, node, _value, data):
         received_at = utc_now()
         try:
+            value = data.monitored_item.Value
             self.store.observe(self.source, self.endpoint, NAMESPACE, node.nodeid.to_string(),
-                               str(node.nodeid.Identifier), data.monitored_item.Value, received_at)
+                               str(node.nodeid.Identifier), value, received_at)
+            if value.StatusCode is not None and value.StatusCode.value & 0xC80 == 0x480:
+                self.store.diagnostic(self.source, self.endpoint, "queue_overflow",
+                                      "Source reports discarded notifications; change history is incomplete.")
         except Exception as error:
             # asyncua logs handler exceptions; retain the error so our main task fails visibly.
             self.failure = error
