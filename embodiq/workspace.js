@@ -6,7 +6,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, character => ({ 
 const badge = (text, tone = '') => `<span class="badge ${tone}">${escape(text)}</span>`;
 const time = value => value ? new Date(value).toLocaleTimeString('en-GB', { timeZone: 'UTC', hour12: false }) + ' UTC' : 'Time unavailable';
 const date = value => value ? new Date(value).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' }) : '';
-let data = null, workflowData = null, agentData = null, overviewData = null, pending = false, live = null, liveReceived = 0;
+let data = null, workflowData = null, agentData = null, overviewData = null, currentOverview = null, overviewReceived = 0, pending = false, live = null, liveReceived = 0;
 
 function state() {
   const params = new URLSearchParams(location.search);
@@ -67,8 +67,8 @@ function render() {
   } else if (selected.view === 'overview') {
     const counts = overviewData?.counts;
     content = intro('Operations overview', 'Configured assets, current reported state and saved team follow-up.') +
-      (counts ? `<div class="cards"><article class="card"><h3>Needs team attention</h3><div class="metric">${counts.attention}</div><p>Open or acknowledged · ${counts.incidents} total incidents</p></article><article class="card"><h3>Recovered · follow-up open</h3><div class="metric">${counts.recovered_follow_up}</div><p>Observed recovery does not resolve team work</p></article><article class="card"><h3>Shared response</h3><div class="metric">${counts.remaining_steps}</div><p>Remaining steps across ${counts.checklists} checklists · ${counts.unread_notifications} unread alerts</p></article></div>` : '<p class="notice">Workflow counts unavailable.</p>') +
-      `<div class="workflow-strip">${badge('Detection: ' + watchLabel(agentData?.watch?.status),'gray')}<a href="${escape(url({view:'agents',event:null}))}" data-route>Review detection & automatic allowance →</a><a href="${escape(url({view:'incidents',event:null}))}" data-route>Open team incidents →</a></div><div id="overview-assets" class="source-grid"></div><p class="notice">Throughput, forecasts and production orders are unavailable. No order or capacity inputs are configured.</p>`;
+      (counts ? `<div class="cards"><article class="card"><h3>Needs team attention</h3><div class="metric">${counts.attention}</div><p>Open or acknowledged · ${counts.incidents} total incidents</p></article><article class="card"><h3>Recovered · follow-up open</h3><div class="metric">${counts.recovered_follow_up}</div><p>Observed recovery does not resolve team work</p></article><article class="card"><h3>Checklist steps remaining</h3><div class="metric">${counts.remaining_steps}</div><p>Remaining steps across ${counts.checklists} checklists · ${counts.unread_notifications} unread alerts</p></article></div>` : '<p class="notice">Workflow counts unavailable.</p>') +
+      `<div class="workflow-strip">${badge(watchLabel(agentData?.watch?.status),'gray')}<a href="${escape(url({view:'agents',event:null}))}" data-route>Review detection & automatic allowance →</a><a href="${escape(url({view:'incidents',event:null}))}" data-route>Open team incidents →</a></div><div id="overview-assets" class="source-grid"></div><details class="data-availability"><summary>Data availability</summary><p>Throughput, forecasts and production orders are unavailable. No order or capacity inputs are configured.</p></details>`;
   } else if (selected.view === 'agents') {
     content = intro('Investigation agent', 'Bounded, read-only investigation of a saved incident. Human response stays separate.') +
       `${watchControls()}<div class="workflow-strip">${badge(agentData?.availability === 'configured' ? (agentData.environment === 'local_provider_fixture' ? 'Provider fixture' : 'Provider configured') : 'Not configured','gray')}<span>${agentData?.availability === 'configured' ? `${agentData.limits.max_rounds} rounds · ${agentData.limits.max_tools} reads · ${agentData.limits.deadline_seconds}s · ${agentData.limits.max_concurrent} concurrent / ${agentData.limits.max_pending} pending maximum` : 'Privately set OPENAI_API_KEY and EMBODIQ_OPENAI_MODEL on the server, then restart.'}</span></div><div class="split"><section class="inbox" aria-label="Investigation incident inbox"><div class="filters"><input type="search" aria-label="Search incidents" placeholder="Search incidents…" value="${escape(selected.q)}"><div class="filter-row"><span id="result-count"></span></div></div><div id="event-list"></div></section><section id="detail" class="detail" aria-label="Selected investigation"></section></div>`;
@@ -101,14 +101,7 @@ function renderEvents() {
   if (current && !selected.event) history.replaceState({}, '', url({ event: current.id }));
   $('result-count').textContent = events.length + ' events';
   $('event-list').innerHTML = events.map(event => `<a class="event" href="${escape(url({ view: 'recorded', event: event.id }))}" data-event="${escape(event.id)}" aria-current="${event === current}"><div class="event-top">${badge(...kinds[event.kind])}<time datetime="${escape(event.recorded_at)}">${escape(time(event.recorded_at))}</time></div><h3>${escape(event.title)}</h3><small>${escape(event.source)}</small></a>`).join('') || `<div class="empty">${data.events.length ? 'No matching recorded events.' : 'No source events available.'}</div>`;
-  $('event-list').onkeydown = event => {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !events.length) return;
-    event.preventDefault();
-    const index = events.findIndex(item => item.id === event.target.closest('[data-event]')?.dataset.event);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? events.length - 1 : Math.max(0, Math.min(events.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
-    if (selected.event !== events[next].id) navigate({ event: events[next].id });
-    document.querySelectorAll('[data-event]')[next].focus();
-  };
+  $('event-list').onkeydown = event => inboxKey(event, events);
   if (!current) {
     $('detail').innerHTML = selected.event && events.length ? '<div class="empty"><h2>Recorded event not in this window</h2><p>Choose an event from the inbox or inspect another evidence window.</p></div>' : data.events.length && !events.length ? '<div class="empty"><h2>No events match these filters</h2><p>Clear the search or choose another event type.</p></div>' : emptyMessage();
     return;
@@ -131,15 +124,17 @@ function renderTeamEvents() {
   if (current && !selected.event) history.replaceState({}, '', url({event:current.id}));
   $('result-count').textContent = incidents.length + ' incidents';
   $('event-list').innerHTML = incidents.map(item => `<a class="event" href="${escape(url({view:selected.view,event:item.id}))}" data-event="${escape(item.id)}" aria-current="${item === current}"><div class="event-top">${badge(item.status, item.status === 'resolved' ? 'gray' : '')}<time>${escape(time(item.recorded_at))}</time></div><h3>${escape(item.title)}</h3><small>${escape(item.asset_name)} · ${item.origin === 'live' ? 'New monitored episode' : 'Recorded history'}</small>${selected.view === 'agents' ? `<small data-agent-status="${escape(item.id)}">${escape(agentData?.runs.find(run => run.incident_id === item.id)?.status || 'No runs')}</small>` : ''}${['plans','checklists'].includes(selected.view) ? `<small>${listProgress(item.id)}</small>` : ''}</a>`).join('') || '<div class="empty">No matching team incidents.</div>';
-  $('event-list').onkeydown = event => {
-    if (!['ArrowDown','ArrowUp','Home','End'].includes(event.key) || !incidents.length) return;
-    event.preventDefault();
-    const index = incidents.findIndex(item => item.id === event.target.closest('[data-event]')?.dataset.event);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? incidents.length - 1 : Math.max(0,Math.min(incidents.length-1,index+(event.key === 'ArrowDown' ? 1 : -1)));
-    if (selected.event !== incidents[next].id) navigate({event:incidents[next].id}); document.querySelectorAll('[data-event]')[next].focus();
-  };
+  $('event-list').onkeydown = event => inboxKey(event, incidents);
   if (current || selected.event && !selected.q && !selected.status) renderTeamDetail(current?.id || selected.event);
   else $('detail').innerHTML = `<div class="empty"><h2>${selected.event ? 'Incident not in this inbox' : 'No saved incidents yet'}</h2><p>${selected.event ? 'Clear filters or choose an incident. Direct links remain available after reopening.' : 'Use Sync reports to import recorded history and process new reports. A stopped report alone does not establish failure.'}</p></div>`;
+}
+function inboxKey(event, items) {
+  if (!['ArrowDown','ArrowUp','Home','End'].includes(event.key) || !items.length) return;
+  event.preventDefault();
+  const index = items.findIndex(item => item.id === event.target.closest('[data-event]')?.dataset.event);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : Math.max(0, Math.min(items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+  if (state().event !== items[next].id) navigate({event:items[next].id});
+  document.querySelectorAll('[data-event]')[next].focus();
 }
 async function renderTeamDetail(identifier) {
   $('detail').innerHTML = '<div class="empty" role="status">Loading incident…</div>';
@@ -283,6 +278,8 @@ async function refresh() {
     if (results[2].status === 'fulfilled') agentData = results[2].value;
     else showError('Investigator status unavailable. ' + results[2].reason.message);
     overviewData = results[3].status === 'fulfilled' ? results[3].value : null;
+    currentOverview = overviewData;
+    if (currentOverview) overviewReceived = performance.now();
     $('background-status').textContent = '';
     $('loading').hidden = true; $('workspace').hidden = false; render();
   } catch (error) {
@@ -335,14 +332,15 @@ setInterval(async () => {
     live = evidence.live; liveReceived = performance.now();
     const changed = JSON.stringify(workflowData) !== JSON.stringify(workflow) ||
       agentFingerprint(agentData) !== agentFingerprint(agents) || JSON.stringify(overviewData?.counts) !== JSON.stringify(overview.counts);
+    // Current asset assessments have their own receipt time. Workflow edits may defer
+    // the form/inbox render, but must never retain an older machine snapshot as current.
+    currentOverview = overview; overviewReceived = performance.now();
     const editing = document.activeElement?.matches('input,textarea,select') || $('evidence-dialog').open;
     if (changed && editing) $('background-status').textContent = 'New workflow updates · Refresh when ready';
     else {
       workflowData = workflow; agentData = agents; overviewData = overview;
       if (changed) { $('background-status').textContent = ''; render(); }
     }
-    // Current assessment remains separate and expires even while a team form is being edited.
-    if (!editing) overviewData = overview;
   } catch { live = null; }
   finally { backgroundPending = false; renderLive(); }
 }, 2000);
@@ -352,8 +350,9 @@ refresh();
 function renderOverviewAssets() {
   const target = $('overview-assets');
   if (!target) return;
-  const stale = !live || (performance.now() - liveReceived) / 1000 > (live.expiry_seconds || 6);
-  target.innerHTML = (overviewData?.assets || []).map(asset => `<article class="source-card"><div class="eyebrow">${asset.configured ? 'Configured asset' : 'Unconfigured observed source'}${asset.demo ? ' · FICTIONAL DEMO' : ''}</div><h3>${escape(asset.name)}</h3><p>${escape(asset.location || 'Location not configured')}</p><div class="live-states">${badge('Machine: ' + (stale ? 'Unknown' : asset.machine.label), !stale && asset.machine.state === 'fault' ? 'red' : 'gray')}${badge('Collection: ' + (stale ? 'Status unavailable' : asset.collection.label),'gray')}</div><p>${escape(stale ? 'Awaiting current monitored evidence.' : asset.machine.detail)}</p><small>${escape(asset.source)} · ${escape(asset.endpoint)}</small><a href="${escape(url({view:'incidents',q:asset.name,event:null}))}" data-route>Team incidents →</a></article>`).join('') || '<div class="empty"><h2>No assets configured</h2><p>Configure asset names and locations on the server. Unreported assets remain unknown.</p></div>';
+  const stale = !currentOverview || (performance.now() - overviewReceived) / 1000 > 6;
+  const expanded = new Set([...target.querySelectorAll('[data-source-identity][open]')].map(item => item.dataset.sourceIdentity));
+  target.innerHTML = (currentOverview?.assets || []).map(asset => `<article class="source-card"><div class="eyebrow">${asset.configured ? 'Configured asset' : 'Unconfigured observed source'}${asset.demo ? ' · FICTIONAL DEMO' : ''}</div><h3>${escape(asset.name)}</h3><p>${escape(asset.location || 'Location not configured')}</p><div class="live-states">${badge('Machine: ' + (stale ? 'Unknown' : asset.machine.label), !stale && asset.machine.state === 'fault' ? 'red' : 'gray')}${badge('Collection: ' + (stale ? 'Status unavailable' : asset.collection.label),'gray')}</div><p>${escape(stale ? 'Awaiting current monitored evidence.' : asset.machine.detail)}</p><details data-source-identity="${escape(asset.source + '\n' + asset.endpoint)}"${expanded.has(asset.source + '\n' + asset.endpoint) ? ' open' : ''}><summary>Source identity</summary><small>${escape(asset.source)}</small><p>${escape(asset.endpoint)}</p></details><a href="${escape(url({view:'incidents',q:asset.name,event:null}))}" data-route>Team incidents →</a></article>`).join('') || '<div class="empty"><h2>No assets configured</h2><p>Configure asset names and locations on the server. Unreported assets remain unknown.</p></div>';
 }
 function watchControls() {
   const watch = agentData?.watch;

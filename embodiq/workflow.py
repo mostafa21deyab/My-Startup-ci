@@ -459,6 +459,16 @@ class Workflow:
                            (identifier, recipient, encode(notification)))
         return identifier
 
+    def record_investigation_status(self, db, incident_id, run_id, status):
+        """Update the existing factual alerts/activity in the caller's run transaction."""
+        for row in db.execute('SELECT * FROM notifications WHERE incident_id=?', (incident_id,)).fetchall():
+            payload = json.loads(row['payload'])
+            payload['investigation'] = {'run_id': run_id, 'status': status}
+            db.execute('UPDATE notifications SET payload=?,version=version+1 WHERE id=?', (encode(payload), row['id']))
+        db.execute('INSERT INTO activity(incident_id,actor,action,at,note) VALUES(?,?,?,?,?)',
+                   (incident_id, 'Investigation agent', 'investigation ' + status, utc_now(),
+                    'Read-only model investigation; original factual alert retained.'))
+
     def recover(self, db, identifier, dataset, kind, row, note):
         incident = db.execute("SELECT * FROM incidents WHERE id=?", (identifier,)).fetchone()
         payload = json.loads(incident["payload"])

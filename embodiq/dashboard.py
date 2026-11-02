@@ -130,7 +130,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                     raise WorkflowError("JSON body must be 1..16384 bytes", 413)
                 try:
                     body = json.loads(self.rfile.read(int(length)))
-                except (ValueError, UnicodeDecodeError):
+                except (ValueError, UnicodeDecodeError, RecursionError):
                     raise WorkflowError("Invalid JSON object")
                 if not isinstance(body, dict):
                     raise WorkflowError("JSON body must be an object")

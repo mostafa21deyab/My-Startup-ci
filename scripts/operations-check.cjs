@@ -16,7 +16,13 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
     await page.getByRole('heading',{name:'Operations overview',exact:true}).waitFor();
     await page.getByRole('heading',{name:'Fictional parcel conveyor',exact:true}).waitFor();
     assert((await page.locator('#workspace').innerText()).includes('FICTIONAL DEMO'));
-    assert((await page.locator('#workspace').innerText()).includes('Throughput, forecasts and production orders are unavailable'));
+    await page.locator('.data-availability summary').click();
+    assert((await page.locator('.data-availability').innerText()).includes('Throughput, forecasts and production orders are unavailable'));
+    await page.locator('.data-availability summary').click();
+    await page.locator('[data-source-identity] summary').click();
+    await page.waitForTimeout(2200);
+    assert(await page.locator('[data-source-identity]').evaluate(el => el.open));
+    await page.locator('[data-source-identity] summary').click();
     await page.screenshot({path:output+'/overview.png',fullPage:true});
     await page.getByRole('link',{name:/^Notifications/}).click();
     await page.getByRole('heading',{name:'Notifications',exact:true}).waitFor();
@@ -30,6 +36,7 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
     await page.locator('[data-reference]').first().click();
     await page.waitForFunction(() => document.querySelector('#evidence-json').textContent.includes('decoded_datavalue'));
     await page.getByRole('button',{name:'Close evidence inspection'}).click();
+    await page.screenshot({path:output+'/incident.png',fullPage:true});
     await page.getByRole('link',{name:'Report & activity →',exact:true}).click();
     await page.locator('#investigation-panel').getByText('Not configured',{exact:true}).waitFor();
     assert(await page.getByRole('button',{name:'Run investigation',exact:true}).isDisabled());
@@ -68,6 +75,16 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
     await page.getByRole('button',{name:'Save watch settings',exact:true}).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.screenshot({path:output+'/mobile-agents.png',fullPage:true});
+    await page.goto(base+'/?view=recorded');
+    await page.locator('#event-list [data-event]').first().waitFor();
+    await page.locator('#event-list [data-event]').first().focus();
+    await page.keyboard.press('End');
+    assert(await page.locator('#event-list [data-event]').last().evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Home');
+    assert(await page.locator('#event-list [data-event]').first().evaluate(el => el === document.activeElement));
+    await page.keyboard.press('ArrowDown');
+    const recorded = page.locator('#event-list [data-event]');
+    assert(await recorded.nth(Math.min(1,await recorded.count()-1)).evaluate(el => el === document.activeElement));
     assert.deepEqual(errors,[]);
     console.log('Keyless demo browser QA passed: overview, facts-first alerts, watch controls, unavailable model, source/checklist, escaping, keyboard, deep links, reload and 390px layout.');
   } finally { await browser.close(); }

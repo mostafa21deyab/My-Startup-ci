@@ -264,6 +264,24 @@ def test_workflow_write_boundary_rejects_cross_origin_invalid_input_and_source_w
         assert not path.exists() and not workflow.exists()
 
 
+def test_excessively_nested_json_is_rejected_without_mutation_and_http_remains_usable(tmp_path):
+    path, workflow = tmp_path / "missing.sqlite", tmp_path / "workflow.sqlite"
+    with application(path, workflow) as url:
+        token = get(url)["write_token"]
+        # Valid JSON, 2411 bytes: decoding depth, rather than the body-size limit.
+        nested = b'{"limit":' + b'[' * 1200 + b'0' + b']' * 1200 + b'}'
+        request = Request(url + "/api/incidents/sync", nested,
+                          {"Content-Type": "application/json", "X-Embodiq-Token": token,
+                           "Origin": url}, method="POST")
+        with pytest.raises(HTTPError) as rejected:
+            urlopen(request)
+        assert rejected.value.code == 400
+        assert json.load(rejected.value)["error"]
+        assert get(url)["incidents"] == []
+        assert get(url, "/api/overview")["assets"] == []
+        assert not path.exists() and not workflow.exists()
+
+
 async def test_real_collector_fault_and_transport_gap_create_factual_local_notifications(tmp_path):
     import asyncio
     import socket

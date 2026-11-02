@@ -293,13 +293,7 @@ class Investigations:
                               " WHERE id=? AND status IN ('queued','running')", (*fields.values(), run_id)).rowcount
             if changed and 'status' in fields:
                 incident_id = db.execute('SELECT incident_id FROM investigation_runs WHERE id=?', (run_id,)).fetchone()[0]
-                for row in db.execute('SELECT * FROM notifications WHERE incident_id=?', (incident_id,)).fetchall():
-                    payload = json.loads(row['payload'])
-                    payload['investigation'] = {'run_id': run_id, 'status': fields['status']}
-                    db.execute('UPDATE notifications SET payload=?,version=version+1 WHERE id=?', (encode(payload), row['id']))
-                db.execute('INSERT INTO activity(incident_id,actor,action,at,note) VALUES(?,?,?,?,?)',
-                           (incident_id, 'Investigation agent', 'investigation ' + fields['status'], utc_now(),
-                            'Read-only model investigation; original factual alert retained.'))
+                self.workflow.record_investigation_status(db, incident_id, run_id, fields['status'])
             return changed
 
     def tool(self, name, args, context):
