@@ -4,11 +4,13 @@ import json
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from .store import read_rows, utc_now
+from .investigation import recorded_investigation
+from .store import read_observation, read_rows, utc_now
 
 
-def evidence(path):
+def evidence(path, start=None, end=None, limit=500):
     available = Path(path).exists()
     return {
         "available": available,
@@ -16,22 +18,42 @@ def evidence(path):
         "latest": read_rows(path, "observations", 1000, latest=True) if available else [],
         "recent": read_rows(path, "observations") if available else [],
         "diagnostics": read_rows(path, "collection_diagnostics") if available else [],
+        "investigation": recorded_investigation(path, available, start, end, limit),
     }
 
 
 def make_server(path, port=8080):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == "/":
+            parsed = urlsplit(self.path)
+            if parsed.path == "/":
                 self.respond(200, "text/html; charset=utf-8",
                              Path(__file__).with_name("dashboard.html").read_bytes())
-            elif self.path == "/api/evidence":
+            elif parsed.path == "/api/evidence":
                 try:
-                    payload = evidence(path)
+                    params = parse_qs(parsed.query)
+                    payload = evidence(path, params.get("start", [None])[0], params.get("end", [None])[0],
+                                       int(params.get("limit", [500])[0]))
+                except ValueError as error:
+                    self.respond(400, "application/json", json.dumps({"error": str(error)}).encode())
                 except sqlite3.Error:
                     self.respond(503, "application/json", b'{"error":"Evidence database unavailable"}')
                 else:
                     self.respond(200, "application/json", json.dumps(payload).encode())
+            elif parsed.path.startswith("/api/observations/"):
+                identifier = parsed.path.removeprefix("/api/observations/")
+                if not identifier.isdecimal() or len(identifier) > 19 or not 0 < int(identifier) < 2**63:
+                    self.respond(404, "text/plain", b"Not found")
+                    return
+                try:
+                    payload = read_observation(path, int(identifier)) if Path(path).exists() else None
+                except sqlite3.Error:
+                    self.respond(503, "application/json", b'{"error":"Evidence database unavailable"}')
+                else:
+                    if payload is None:
+                        self.respond(404, "application/json", b'{"error":"Observation not found"}')
+                    else:
+                        self.respond(200, "application/json", json.dumps(payload).encode())
             else:
                 self.respond(404, "text/plain", b"Not found")
 
