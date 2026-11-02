@@ -17,7 +17,7 @@ const { chromium } = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwrigh
     const data = await response.json();
     const rule = data.events.find(event => event.kind === 'rule');
     assert(rule, 'Collect the downstream scenario before browser QA');
-    await page.goto(base + '/?view=incidents&event=' + encodeURIComponent(rule.id));
+    await page.goto(base + '/?view=recorded&event=' + encodeURIComponent(rule.id));
     await page.getByRole('heading', { name: rule.title, exact: true }).last().waitFor({ timeout: 5000 });
     assert(await page.getByText('Location not configured', { exact: true }).last().isVisible());
     assert(await page.getByRole('heading', { name: 'Event log', exact: true }).isVisible());
@@ -53,13 +53,13 @@ const { chromium } = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwrigh
       await page.getByRole('link', { name: view, exact: true }).click();
       assert(await page.getByText('Not available yet', { exact: true }).isVisible());
     }
-    await page.goto(base + '/?view=incidents&event=' + encodeURIComponent(rule.id));
+    await page.goto(base + '/?view=recorded&event=' + encodeURIComponent(rule.id));
     await page.getByRole('link', { name: 'Report #' + rule.evidence_ids[0], exact: true }).first().click();
     await page.waitForFunction(() => document.getElementById('inspection-data')?.textContent.includes('decoded_datavalue'));
     assert(new URL(page.url()).pathname === '/evidence');
     await page.getByRole('link', { name: 'Operations workspace' }).click();
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(base + '/?view=incidents&event=' + encodeURIComponent(rule.id));
+    await page.goto(base + '/?view=recorded&event=' + encodeURIComponent(rule.id));
     await page.getByRole('heading', { name: 'Event log', exact: true }).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile body overflows');
     await page.screenshot({ path: output + '/mobile.png', fullPage: true });

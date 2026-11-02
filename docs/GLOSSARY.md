@@ -45,3 +45,16 @@ _Avoid_: Observed fact, guaranteed outcome
 
 **Remaining useful life (RUL)**:
 The time or usage remaining until an asset reaches a defined end-of-life condition. A predicted RUL depends on available evidence and assumptions about future operation.
+
+**Incident episode**:
+A continuous source-scoped condition requiring operational review, anchored to its first supporting report. Repeated reports belong to the same episode until usable clearing evidence establishes a boundary.
+
+**Observed recovery**:
+A recorded restoration of collection or usable evidence that clears a reported condition. It does not establish what happened during missing coverage or complete the team's response.
+_Avoid_: Resolution
+
+**Incident resolution**:
+An explicit team decision to close operational follow-up, with an actor and outcome note. Resolution is independent of observed recovery.
+
+**Recorded import**:
+Evidence already present when a dataset is attached to the workspace. It remains historical context rather than a new live alert.

@@ -1,7 +1,8 @@
-"""A read-only local view of stored evidence, independent of collection."""
+"""Local team workflow beside read-only source evidence, independent of collection."""
 
 import json
 import sqlite3
+import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -9,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from .investigation import live_assessment, recorded_investigation
 from .store import read_observation, read_rows, utc_now
 from .workspace import recorded_workspace
+from .workflow import Workflow, WorkflowError
 
 
 def evidence(path, start=None, end=None, limit=500):
@@ -24,11 +26,29 @@ def evidence(path, start=None, end=None, limit=500):
     }
 
 
-def make_server(path, port=8080):
+def make_server(path, port=8080, *, workflow_path=None, workspace_config=None):
+    workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config)
+    write_token = secrets.token_urlsafe(32)
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             parsed = urlsplit(self.path)
-            if parsed.path == "/":
+            if parsed.path == "/api/incidents" or parsed.path.startswith(("/api/incidents/", "/api/references/")):
+                try:
+                    if parsed.path == "/api/incidents":
+                        payload = workflow.view() | {"write_token": write_token}
+                    elif parsed.path.startswith("/api/references/"):
+                        identifier = parsed.path.removeprefix("/api/references/")
+                        if not identifier.isdecimal() or len(identifier) > 18:
+                            raise WorkflowError("Reference not found", 404)
+                        payload = workflow.inspect(int(identifier))
+                    else:
+                        payload = workflow.detail(parsed.path.removeprefix("/api/incidents/"))
+                    self.json_response(200, payload)
+                except WorkflowError as error:
+                    self.json_response(error.status, {"error": str(error)})
+                except (sqlite3.Error, OSError):
+                    self.json_response(503, {"error": "Workflow or evidence database unavailable"})
+            elif parsed.path == "/":
                 self.respond(200, "text/html; charset=utf-8",
                              Path(__file__).with_name("workspace.html").read_bytes())
             elif parsed.path == "/evidence":
@@ -68,6 +88,54 @@ def make_server(path, port=8080):
             else:
                 self.respond(404, "text/plain", b"Not found")
 
+        def do_POST(self):
+            route = urlsplit(self.path).path
+            if route != "/api/incidents/sync" and not route.startswith(("/api/incidents/", "/api/notifications/")):
+                self.send_error(501, "Evidence writes are unavailable")
+                return
+            try:
+                expected_host = f"127.0.0.1:{self.server.server_port}"
+                host = self.headers.get("Host")
+                if host not in (expected_host, f"localhost:{self.server.server_port}"):
+                    raise WorkflowError("Same-application Host required", 403)
+                origin = self.headers.get("Origin")
+                if origin and origin != "http://" + host:
+                    raise WorkflowError("Same-application Origin required", 403)
+                if not secrets.compare_digest(self.headers.get("X-Embodiq-Token", "").encode(), write_token.encode()):
+                    raise WorkflowError("Same-application write token required", 403)
+                if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                    raise WorkflowError("Content-Type must be application/json", 415)
+                length = self.headers.get("Content-Length", "")
+                if not length.isdecimal() or not 0 < int(length) <= 16384:
+                    raise WorkflowError("JSON body must be 1..16384 bytes", 413)
+                try:
+                    body = json.loads(self.rfile.read(int(length)))
+                except (ValueError, UnicodeDecodeError):
+                    raise WorkflowError("Invalid JSON object")
+                if not isinstance(body, dict):
+                    raise WorkflowError("JSON body must be an object")
+                if route == "/api/incidents/sync":
+                    if set(body) - {"limit", "new_dataset"}:
+                        raise WorkflowError("Unknown sync fields")
+                    payload = workflow.sync(body.get("limit", 500), body.get("new_dataset", False))
+                elif route.startswith("/api/incidents/") and route.endswith("/transition"):
+                    payload = workflow.transition(route.removeprefix("/api/incidents/").removesuffix("/transition"), body)
+                elif route.startswith("/api/notifications/") and route.endswith("/read"):
+                    identifier = route.removeprefix("/api/notifications/").removesuffix("/read")
+                    if not identifier.isdecimal() or len(identifier) > 18:
+                        raise WorkflowError("Notification not found", 404)
+                    payload = workflow.read_notification(int(identifier), body)
+                else:
+                    raise WorkflowError("Action not found", 404)
+                self.json_response(200, payload)
+            except WorkflowError as error:
+                self.json_response(error.status, {"error": str(error)})
+            except (sqlite3.Error, OSError):
+                self.json_response(503, {"error": "Workflow or evidence database unavailable"})
+
+        def json_response(self, status, payload):
+            self.respond(status, "application/json", json.dumps(payload).encode())
+
         def respond(self, status, kind, body):
             self.send_response(status)
             self.send_header("Content-Type", kind)
@@ -83,7 +151,7 @@ def make_server(path, port=8080):
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 
-def serve(path, port=8080):
-    with make_server(path, port) as server:
+def serve(path, port=8080, **options):
+    with make_server(path, port, **options) as server:
         print(f"Evidence dashboard: http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()

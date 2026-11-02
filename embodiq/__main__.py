@@ -31,6 +31,8 @@ def main():
     collector.add_argument("--seconds", type=positive)
     dashboard = commands.add_parser("dashboard")
     dashboard.add_argument("--port", type=int, default=8080)
+    dashboard.add_argument("--workflow-db", help="Separate workflow SQLite path (default: <db>.workflow.sqlite)")
+    dashboard.add_argument("--workspace-config", help="JSON file with asset, team and stakeholder labels")
     for name in ("collect", "recent", "diagnostics", "dashboard"):
         command = collector if name == "collect" else dashboard if name == "dashboard" else commands.add_parser(name)
         command.add_argument("--db", default="data/observations.sqlite")
@@ -65,13 +67,17 @@ def main():
                         timer.cancel()
             asyncio.run(run())
         elif args.command == "dashboard":
-            serve(args.db, args.port)
+            config = None
+            if args.workspace_config:
+                from pathlib import Path
+                config = json.loads(Path(args.workspace_config).read_text())
+            serve(args.db, args.port, workflow_path=args.workflow_db, workspace_config=config)
         else:
             table = "observations" if args.command == "recent" else "collection_diagnostics"
             print(json.dumps(read_rows(args.db, table, args.limit), indent=2))
     except KeyboardInterrupt:
         pass
-    except (sqlite3.Error, ValueError) as error:
+    except (sqlite3.Error, ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")
 
 

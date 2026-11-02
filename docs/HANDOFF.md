@@ -2,11 +2,23 @@
 
 Updated 2026-11-02. Read this before continuing planning or implementation in a new chat.
 
+## Completed persistent team incidents — #15
+
+The compact workspace now has saved Team incidents, multiple stakeholder notifications, local actor-labelled acknowledgement/resolution and notification read state. Explicit **Sync reports** imports bounded source pages; all GET inspection remains read-only and initializes neither source nor workflow storage. History is recorded, while eligible fresh post-attachment events create facts-first notifications. Incident, recovery, activity, cursor and notification insertion are transactional in a separate workflow SQLite file.
+
+Episode/source boundaries survive restart and one-record sync pages: usable zero clears a node-scoped fault, changed positive codes/reconnect without clearance stay one episode, coverage retries share their first boundary, and simulator-rule timing retains actual heartbeat evidence. Observed recovery never closes team work. Dataset generations and typed immutable row references reject replaced or changed source reports instead of redirecting old IDs. A rotating integrity sweep is bounded; exact citation checks happen on every inspection.
+
+Configuration: `dashboard --workflow-db PATH --workspace-config examples/workspace.demo.json`; the default workflow file is `<db>.workflow.sqlite`. Demo metadata is labelled, missing location/recipients remain explicit, and no individual coordinator is required. See [OPERATIONS-015.md](OPERATIONS-015.md) for the runnable demonstration, public API contracts, TDD evidence, limitations and next-worker instructions; ADR 0002 records the persistence/identity policy.
+
+Verification: **54 Python tests passed** in 63.18 s, including a real simulator/collector/TCP-interruption incident-to-notification test and the prior source/transport/recovery/legacy suite. Headless Chromium 156.0.8078.4 passed real live notification, shared-team actions, two-page conflict, resolution/read persistence, deep links, decoded inspection, search/keyboard and 390 px mobile checks. The recorded downstream workspace browser suite also passed. A final focused HTTP rerun passed 18 tests after tightening verified binary decoding and cached rule-reference validation. Screenshots: `/private/tmp/embodiq-ops15-qa/{notifications,desktop,mobile}.png` and `recorded/{desktop,mobile}.png`. No provider or external messages ran.
+
+**Next: #16**, SOP-linked shared checklist and response plan. Fetch #4/#16 with fresh context. Extend the existing per-request workflow transactions/incident versions and generation-scoped evidence references; preserve immutable evidence, facts-first notifications and durable `automatic_eligible` for #17. There are no provider jobs yet (#8), and no automatic sync/model loop (#17). Tracker/PR integration is coordinated separately.
+
 ## Completed compact recorded workspace — #14
 
 The landing page now serves the compact operations inbox/action layout; `/evidence` retains the detailed investigation. `/api/workspace` is a read-only, bounded projection of actual recorded faults, gaps, quality warnings and simulator-rule interpretations. Source identity, missing location, unknown physical cause and current assessment remain explicit. URL navigation/selection, search/filter, keyboard selection and mobile layouts are implemented. Agents/Plans/Checklists have honest unavailable states. See `docs/OPERATIONS-014.md` for screenshots, the walkthrough, TDD evidence and one learning exercise.
 
-Verification: 47 Python tests passed, including real transport/recovery and legacy read-only inspection. Real simulator/collector browser QA passed; separate actual SQLite fixtures covered escaping, bad/uncertain quality, missing/corrupt storage and mobile overflow. No provider call or persisted incident workflow exists yet. #15 remains the next implementation slice after integration/review of #14; tracker changes are coordinated separately.
+Verification: 47 Python tests passed, including real transport/recovery and legacy read-only inspection. Real simulator/collector browser QA passed; separate actual SQLite fixtures covered escaping, bad/uncertain quality, missing/corrupt storage and mobile overflow. This was the recorded-view foundation; #15 adds the persisted workflow described above. Tracker changes are coordinated separately.
 
 ## Current work — operations workspace and real investigator
 
@@ -20,7 +32,7 @@ The current integration branch is `feat/operations-workspace`, based on the comp
 4. [#8 — Real read-only investigator](https://github.com/mostafa21deyab/My-Startup/issues/8), blocked by #16. The existing issue was reused and moved under #4; its obsolete dependency on the whole parent was replaced.
 5. [#17 — Bounded automatic incident-to-action loop](https://github.com/mostafa21deyab/My-Startup/issues/17), blocked by #8.
 
-At ticket publication all five were open and labelled ready-for-agent. #14–#16 belong to milestone M2; #8 and #17 belong to M3. The completed #14 slice is described above; persistent workflow and model capabilities remain unimplemented. Parent spec content and state were preserved during ticket publication.
+At ticket publication all five were open and labelled ready-for-agent. #14–#16 belong to milestone M2; #8 and #17 belong to M3. The completed #14/#15 slices are described above; SOP-linked checklists and model capabilities remain unimplemented. Parent spec content and state were preserved during ticket publication.
 
 Confirmed vocabulary is now in the glossary: incident checklist from an approved SOP; multiple stakeholder recipients; shared response-team ownership with no mandatory individual coordinator. New reusable SOP authoring is separate. The real provider adapter is included in scope, but no provider key or model is configured locally. Never request a key in chat or describe a provider fixture as a live-model run.
 
