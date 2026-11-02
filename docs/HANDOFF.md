@@ -2,6 +2,18 @@
 
 Updated 2026-11-02. Read this before continuing planning or implementation in a new chat.
 
+## Completed bounded read-only investigator — #8
+
+Incidents and Agents now run actual OpenAI Responses jobs with private server-side `OPENAI_API_KEY` and explicit `EMBODIQ_OPENAI_MODEL`, or show Not configured without a call. Asynchronous queued/running/completed/failed/interrupted jobs retain frozen verified incident evidence, dataset/version context, applicable approved/retained procedure sources, concise read receipts and validated structured reports in workflow storage. Restart interrupts active work without resubmitting. Only three scoped read tools exist; no machine/source/workflow write tool is exposed. Duplicate starts, queue/concurrency, rounds/calls/time/output and validation failures are bounded and visible.
+
+Reports are unverified model interpretations. Fixed server-owned constraints preserve physical uncertainty, unknown gaps, independently valid fault reports and indistinguishable feedback causes. Exact cited procedure steps await human action; no checklist is created or completed by a run. Incidents show compact status/actions, Agents shows the report/activity with asset/location, source inspection and prior saved runs on demand. Local provider fixtures are explicitly labelled in saved run provenance and the UI.
+
+See [OPERATIONS-008.md](OPERATIONS-008.md) for private setup, public HTTP contracts, limits, verification and `scripts/investigate-smoke.py`. Current official function-calling/structured-output docs were fetched and applied. Tool outputs replay with `call_id`; reasoning items replay only in memory and are absent from stored/browser reports. No key/model was available: **live-provider smoke was not run and has not passed**. The adapter and orchestration were exercised through a local external-provider HTTP fixture, not an app canned-success path.
+
+Browser QA passed against a real OPC UA simulator/collector capture: progress, completed report, citations, approved-source suggestions, reload/history, auth failure, unavailable state and 390 px layout. Screenshots: `/private/tmp/embodiq-ops8-browser/screenshots/{unconfigured,running,completed,mobile,failed}.png`. **89 Python tests passed** in 101.54 s, including actual process-crash recovery, provider network fixtures and real collector/transport regressions. JavaScript syntax and Python compilation checks passed. The opt-in smoke command correctly refused a fixture; it has not contacted a live model.
+
+**Next: #17**, opt-in bounded automatic incident-to-action loop. Fetch #4/#17 fresh; start at the next-worker pointers in OPERATIONS-008. `automatic_eligible`, facts-first notifications and stable episodes are already durable. No automatic provider trigger exists yet. Preserve the real bounded job path, private configuration, uncertainty constraints and source-linked human checklist workflow. Tracker/PR integration remains coordinator-owned.
+
 ## Completed shared procedure-linked checklists — #16
 
 Plans and Checklists now show real incident response workflow: review an applicable approved source, create a retained source/version/step snapshot, and save shared pending/in-progress/complete progress with actor/time history. A two-page stale update is rejected visibly. Missing or unsuitable approved sources show Procedure needed and a team review task; fictional demo instructions require matching explicitly demo-labelled incident metadata. No individual owner/claim is required, and checklist completion does not resolve an incident or change recovery.
@@ -10,7 +22,7 @@ Configuration adds `--procedure-catalog examples/procedures.demo.json`, a read-o
 
 Verification: four new public HTTP checklist tests pass, covering creation/provenance/reopen/source-byte preservation, shared updates/conflicts, catalog change/removal and missing/unsuitable/withdrawn/invalid sources. Browser QA passed against a real simulator/collector capture: source review, missing actor, create, two actors, stale 409, reload, Plans/Checklists links, evidence/source inspection, retained old-version wording, Procedure needed and mobile overflow. Screenshots: `/private/tmp/embodiq-ops16-qa/{source-review,conflict,desktop,retained-source,procedure-needed,mobile}.png`. **58 Python tests passed** in 66.65 s, including the real transport/recovery suites. The recorded downstream browser regression also passed after updating its Plans/Checklists assertions. A final focused HTTP recheck passed 22 tests in 20.04 s. Applied-procedure metadata is on demand; source-change warnings stay visible.
 
-**Next: #8**, real read-only investigation agent. Use a fresh context and fetch #4/#8. Read OPERATIONS-015/016 and ADRs; the settled seam is public dashboard HTTP and served-browser behavior, with only the provider network substituted. Preserve scoped citations, read-only catalog/source snapshots, immutable observations, facts-first notifications and durable eligibility for later #17. There is no provider job/adapter or automatic loop yet. Credentials/model remain unconfigured; no provider call or live-model validation occurred in #16. Tracker/PR integration remains coordinator-owned.
+**#8 is completed above.** The following describes the #16 handoff at that time: real read-only investigation agent. Use a fresh context and fetch #4/#8. Read OPERATIONS-015/016 and ADRs; the settled seam is public dashboard HTTP and served-browser behavior, with only the provider network substituted. Preserve scoped citations, read-only catalog/source snapshots, immutable observations, facts-first notifications and durable eligibility for later #17. There is no provider job/adapter or automatic loop yet. Credentials/model remain unconfigured; no provider call or live-model validation occurred in #16. Tracker/PR integration remains coordinator-owned.
 
 ## Completed persistent team incidents — #15
 
@@ -42,7 +54,7 @@ The current integration branch is `feat/operations-workspace`, based on the comp
 4. [#8 — Real read-only investigator](https://github.com/mostafa21deyab/My-Startup/issues/8), blocked by #16. The existing issue was reused and moved under #4; its obsolete dependency on the whole parent was replaced.
 5. [#17 — Bounded automatic incident-to-action loop](https://github.com/mostafa21deyab/My-Startup/issues/17), blocked by #8.
 
-At ticket publication all five were open and labelled ready-for-agent. #14–#16 belong to milestone M2; #8 and #17 belong to M3. The completed #14/#15/#16 slices are described above; model capabilities remain unimplemented. Parent spec content and state were preserved during ticket publication.
+At ticket publication all five were open and labelled ready-for-agent. #14–#16 belong to milestone M2; #8 and #17 belong to M3. The completed #14/#15/#16/#8 slices are described above; optional automatic orchestration remains #17. Parent spec content and state were preserved during ticket publication.
 
 Confirmed vocabulary is now in the glossary: incident checklist from an approved SOP; multiple stakeholder recipients; shared response-team ownership with no mandatory individual coordinator. New reusable SOP authoring is separate. The real provider adapter is included in scope, but no provider key or model is configured locally. Never request a key in chat or describe a provider fixture as a live-model run.
 

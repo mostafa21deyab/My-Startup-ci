@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 import sqlite3
+from threading import RLock
 from uuid import uuid4
 
 from .store import utc_now
@@ -85,10 +86,20 @@ class Workflow:
         if self.evidence_path.exists() and self.path.exists() and self.evidence_path.samefile(self.path):
             raise ValueError("Workflow database must be separate from evidence")
         self.procedure_catalog = procedure_catalog
+        self.database_lock = RLock()
         self.config = validate_config(config if config is not None else {"assets": []})
 
     @contextmanager
     def connection(self, write=False):
+        # Background jobs and polling share this local repository. Serialize connection
+        # lifetimes, including schema setup, so read-only polling never races a journal
+        # transition on the same process's workflow database.
+        with self.database_lock:
+            with self._connection(write) as db:
+                yield db
+
+    @contextmanager
+    def _connection(self, write=False):
         if write:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             db = sqlite3.connect(self.path, timeout=5)

@@ -26,15 +26,22 @@ def evidence(path, start=None, end=None, limit=500):
     }
 
 
-def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None):
+def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
+                investigation_config=None):
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
+    from .agent import Investigations
+    investigations = Investigations(workflow, investigation_config)
     write_token = secrets.token_urlsafe(32)
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             parsed = urlsplit(self.path)
-            if parsed.path in ("/api/incidents", "/api/procedures") or parsed.path.startswith(("/api/incidents/", "/api/references/")):
+            if parsed.path in ("/api/incidents", "/api/procedures", "/api/agents") or parsed.path.startswith(("/api/incidents/", "/api/references/", "/api/investigations/")):
                 try:
-                    if parsed.path == "/api/procedures":
+                    if parsed.path == "/api/agents":
+                        payload = investigations.view()
+                    elif parsed.path.startswith('/api/investigations/'):
+                        payload = investigations.detail(parsed.path.removeprefix('/api/investigations/'))
+                    elif parsed.path == "/api/procedures":
                         from .procedures import read_catalog
                         payload = {"procedures": read_catalog(procedure_catalog)}
                     elif parsed.path == "/api/incidents":
@@ -50,6 +57,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                             payload = workflow.checklist_source(identifier.removesuffix("/checklist/source"))
                         else:
                             payload = workflow.detail(identifier)
+                            payload['investigation'] = investigations.view(identifier)
                     self.json_response(200, payload)
                 except WorkflowError as error:
                     self.json_response(error.status, {"error": str(error)})
@@ -132,6 +140,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                     payload = workflow.create_checklist(route.removeprefix("/api/incidents/").removesuffix("/checklist"), body)
                 elif route.startswith("/api/incidents/") and route.endswith("/transition"):
                     payload = workflow.transition(route.removeprefix("/api/incidents/").removesuffix("/transition"), body)
+                elif route.startswith("/api/incidents/") and route.endswith("/investigations"):
+                    payload = investigations.start(route.removeprefix("/api/incidents/").removesuffix("/investigations"), body)
                 elif route.startswith("/api/notifications/") and route.endswith("/read"):
                     identifier = route.removeprefix("/api/notifications/").removesuffix("/read")
                     if not identifier.isdecimal() or len(identifier) > 18:
@@ -160,7 +170,11 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
         def log_message(self, *_args):
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class ApplicationServer(ThreadingHTTPServer):
+        def server_close(self):
+            investigations.close()
+            super().server_close()
+    return ApplicationServer(("127.0.0.1", port), Handler)
 
 
 def serve(path, port=8080, **options):
