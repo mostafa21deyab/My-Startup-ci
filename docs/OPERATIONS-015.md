@@ -69,6 +69,8 @@ Screenshots from this run: `/private/tmp/embodiq-ops15-qa/notifications.png`, `d
 
 Learning exercise: add an HTTP test with a positive fault, a bad-quality zero, reconnect, and another positive fault. Before adding a usable zero, predict the number of episodes and notifications. Compare episode boundaries with team resolution: closing follow-up alone cannot manufacture a new source episode.
 
-## Next worker — #16
+## Follow-on status
+
+#16 is implemented: see [OPERATIONS-016.md](OPERATIONS-016.md) for the additive catalog/checklist API, configuration, provenance and browser walkthrough. The next fresh worker is #8 (real read-only investigator); use HANDOFF and both operations documents. The following notes describe the original #16 starting seam.
 
 Use the public HTTP seam and keep this workflow/source split. `Workflow.connection(write=True)` owns per-request transactions and existing source references remain generation-scoped. Add versioned approved SOP applicability, snapshotted shared checklists and plan progress; do not author/approve SOPs or require individual claims. Incident IDs and optimistic versions are stable. Activity/notifications already exist; preserve facts-first notifications and durable `automatic_eligible` for later #17. Agent/provider jobs remain absent until #8. See #4/#16 and the glossary/ADRs before choosing the next schema/API additions.

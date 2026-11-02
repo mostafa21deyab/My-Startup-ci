@@ -2,6 +2,16 @@
 
 Updated 2026-11-02. Read this before continuing planning or implementation in a new chat.
 
+## Completed shared procedure-linked checklists — #16
+
+Plans and Checklists now show real incident response workflow: review an applicable approved source, create a retained source/version/step snapshot, and save shared pending/in-progress/complete progress with actor/time history. A two-page stale update is rejected visibly. Missing or unsuitable approved sources show Procedure needed and a team review task; fictional demo instructions require matching explicitly demo-labelled incident metadata. No individual owner/claim is required, and checklist completion does not resolve an incident or change recovery.
+
+Configuration adds `--procedure-catalog examples/procedures.demo.json`, a read-only bounded JSON catalog with exact source/endpoint/kind applicability and content signatures. Direct catalog reads reflect file/version changes; saved checklist source snapshots remain inspectable and workable, with a current-source warning. No approval/authoring endpoint or production schedule is introduced. `make_server` adds only the optional `procedure_catalog` keyword; existing evidence/workflow contracts remain. See [OPERATIONS-016.md](OPERATIONS-016.md) for APIs, reproduction, verification and the learning exercise.
+
+Verification: four new public HTTP checklist tests pass, covering creation/provenance/reopen/source-byte preservation, shared updates/conflicts, catalog change/removal and missing/unsuitable/withdrawn/invalid sources. Browser QA passed against a real simulator/collector capture: source review, missing actor, create, two actors, stale 409, reload, Plans/Checklists links, evidence/source inspection, retained old-version wording, Procedure needed and mobile overflow. Screenshots: `/private/tmp/embodiq-ops16-qa/{source-review,conflict,desktop,retained-source,procedure-needed,mobile}.png`. **58 Python tests passed** in 66.65 s, including the real transport/recovery suites. The recorded downstream browser regression also passed after updating its Plans/Checklists assertions. A final focused HTTP recheck passed 22 tests in 20.04 s. Applied-procedure metadata is on demand; source-change warnings stay visible.
+
+**Next: #8**, real read-only investigation agent. Use a fresh context and fetch #4/#8. Read OPERATIONS-015/016 and ADRs; the settled seam is public dashboard HTTP and served-browser behavior, with only the provider network substituted. Preserve scoped citations, read-only catalog/source snapshots, immutable observations, facts-first notifications and durable eligibility for later #17. There is no provider job/adapter or automatic loop yet. Credentials/model remain unconfigured; no provider call or live-model validation occurred in #16. Tracker/PR integration remains coordinator-owned.
+
 ## Completed persistent team incidents — #15
 
 The compact workspace now has saved Team incidents, multiple stakeholder notifications, local actor-labelled acknowledgement/resolution and notification read state. Explicit **Sync reports** imports bounded source pages; all GET inspection remains read-only and initializes neither source nor workflow storage. History is recorded, while eligible fresh post-attachment events create facts-first notifications. Incident, recovery, activity, cursor and notification insertion are transactional in a separate workflow SQLite file.
@@ -12,7 +22,7 @@ Configuration: `dashboard --workflow-db PATH --workspace-config examples/workspa
 
 Verification: **54 Python tests passed** in 63.18 s, including a real simulator/collector/TCP-interruption incident-to-notification test and the prior source/transport/recovery/legacy suite. Headless Chromium 156.0.8078.4 passed real live notification, shared-team actions, two-page conflict, resolution/read persistence, deep links, decoded inspection, search/keyboard and 390 px mobile checks. The recorded downstream workspace browser suite also passed. A final focused HTTP rerun passed 18 tests after tightening verified binary decoding and cached rule-reference validation. Screenshots: `/private/tmp/embodiq-ops15-qa/{notifications,desktop,mobile}.png` and `recorded/{desktop,mobile}.png`. No provider or external messages ran.
 
-**Next: #16**, SOP-linked shared checklist and response plan. Fetch #4/#16 with fresh context. Extend the existing per-request workflow transactions/incident versions and generation-scoped evidence references; preserve immutable evidence, facts-first notifications and durable `automatic_eligible` for #17. There are no provider jobs yet (#8), and no automatic sync/model loop (#17). Tracker/PR integration is coordinated separately.
+**#16 is completed above.** The workflow/source split, generation-scoped references, facts-first notifications and durable `automatic_eligible` remain intact. Continue with #8 using the current handoff above; automatic orchestration remains #17. Tracker/PR integration is coordinated separately.
 
 ## Completed compact recorded workspace — #14
 
@@ -32,7 +42,7 @@ The current integration branch is `feat/operations-workspace`, based on the comp
 4. [#8 — Real read-only investigator](https://github.com/mostafa21deyab/My-Startup/issues/8), blocked by #16. The existing issue was reused and moved under #4; its obsolete dependency on the whole parent was replaced.
 5. [#17 — Bounded automatic incident-to-action loop](https://github.com/mostafa21deyab/My-Startup/issues/17), blocked by #8.
 
-At ticket publication all five were open and labelled ready-for-agent. #14–#16 belong to milestone M2; #8 and #17 belong to M3. The completed #14/#15 slices are described above; SOP-linked checklists and model capabilities remain unimplemented. Parent spec content and state were preserved during ticket publication.
+At ticket publication all five were open and labelled ready-for-agent. #14–#16 belong to milestone M2; #8 and #17 belong to M3. The completed #14/#15/#16 slices are described above; model capabilities remain unimplemented. Parent spec content and state were preserved during ticket publication.
 
 Confirmed vocabulary is now in the glossary: incident checklist from an approved SOP; multiple stakeholder recipients; shared response-team ownership with no mandatory individual coordinator. New reusable SOP authoring is separate. The real provider adapter is included in scope, but no provider key or model is configured locally. Never request a key in chat or describe a provider fixture as a live-model run.
 

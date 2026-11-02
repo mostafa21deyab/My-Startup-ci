@@ -32,6 +32,7 @@ def main():
     dashboard = commands.add_parser("dashboard")
     dashboard.add_argument("--port", type=int, default=8080)
     dashboard.add_argument("--workflow-db", help="Separate workflow SQLite path (default: <db>.workflow.sqlite)")
+    dashboard.add_argument("--procedure-catalog", help="Read-only JSON approved-procedure catalog (no default instructions)")
     dashboard.add_argument("--workspace-config", help="JSON file with asset, team and stakeholder labels")
     for name in ("collect", "recent", "diagnostics", "dashboard"):
         command = collector if name == "collect" else dashboard if name == "dashboard" else commands.add_parser(name)
@@ -71,7 +72,7 @@ def main():
             if args.workspace_config:
                 from pathlib import Path
                 config = json.loads(Path(args.workspace_config).read_text())
-            serve(args.db, args.port, workflow_path=args.workflow_db, workspace_config=config)
+            serve(args.db, args.port, workflow_path=args.workflow_db, workspace_config=config, procedure_catalog=args.procedure_catalog)
         else:
             table = "observations" if args.command == "recent" else "collection_diagnostics"
             print(json.dumps(read_rows(args.db, table, args.limit), indent=2))

@@ -78,12 +78,13 @@ def validate_config(config):
 
 
 class Workflow:
-    def __init__(self, evidence_path, path, config=None):
+    def __init__(self, evidence_path, path, config=None, procedure_catalog=None):
         self.evidence_path, self.path = Path(evidence_path), Path(path)
         if self.evidence_path.resolve() == self.path.resolve():
             raise ValueError("Workflow database must be separate from evidence")
         if self.evidence_path.exists() and self.path.exists() and self.evidence_path.samefile(self.path):
             raise ValueError("Workflow database must be separate from evidence")
+        self.procedure_catalog = procedure_catalog
         self.config = validate_config(config if config is not None else {"assets": []})
 
     @contextmanager
@@ -124,6 +125,14 @@ class Workflow:
                         id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES incidents(id),
                         actor TEXT NOT NULL, action TEXT NOT NULL, at TEXT NOT NULL, note TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS checklist_activity (
+                        id INTEGER PRIMARY KEY, checklist_id TEXT NOT NULL REFERENCES checklists(id),
+                        payload TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS checklists (
+                        id TEXT PRIMARY KEY, incident_id TEXT UNIQUE NOT NULL REFERENCES incidents(id),
+                        payload TEXT NOT NULL, version INTEGER NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS notifications (
                         id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES incidents(id),
                         recipient TEXT NOT NULL, payload TEXT NOT NULL, version INTEGER NOT NULL,
@@ -141,16 +150,23 @@ class Workflow:
 
     def view(self):
         if not self.path.exists():
-            return {"incidents": [], "notifications": [], "dataset": None, "sync": {"more": False}}
+            return {"incidents": [], "notifications": [], "checklists": [], "dataset": None, "sync": {"more": False}}
         with self.connection() as db:
             items = [self.incident_payload(row) for row in db.execute("SELECT * FROM incidents ORDER BY rowid DESC LIMIT 500")]
             notifications = [json.loads(row["payload"]) | {"id": row["id"], "version": row["version"]}
                              for row in db.execute("SELECT * FROM notifications ORDER BY id DESC LIMIT 1000")]
             dataset = db.execute("SELECT * FROM datasets WHERE active=1").fetchone()
-            return {"incidents": items, "notifications": notifications,
+            summaries = []
+            if db.execute("SELECT name FROM sqlite_master WHERE name='checklists'").fetchone():
+                for row in db.execute("SELECT * FROM checklists ORDER BY rowid DESC LIMIT 500"):
+                    checklist = json.loads(row["payload"])
+                    summaries.append({"id": row["id"], "incident_id": row["incident_id"], "version": row["version"],
+                        "procedure_id": checklist["procedure"]["id"], "procedure_version": checklist["procedure"]["version"],
+                        "progress": {"complete": sum(step["state"] == "complete" for step in checklist["steps"]), "total": len(checklist["steps"])}})
+            return {"incidents": items, "notifications": notifications, "checklists": summaries,
                     "dataset": {"id": dataset["id"], "attached_at": dataset["attached_at"]} if dataset else None,
                     "sync": {"more": json.loads(dataset["state"]).get("more", False) if dataset else False},
-                    "limits": {"incidents": 500, "notifications": 1000}}
+                    "limits": {"incidents": 500, "notifications": 1000, "checklists": 500}}
 
     @staticmethod
     def incident_payload(row):
@@ -166,6 +182,7 @@ class Workflow:
             result = self.incident_payload(row)
             result["activity"] = [dict(item) for item in db.execute(
                 "SELECT actor,action,at,note FROM activity WHERE incident_id=? ORDER BY id DESC LIMIT 100", (identifier,))]
+            result["response_plan"] = self.response_plan(db, result)
             return result
 
     def reference(self, db, dataset, kind, row):
@@ -486,3 +503,98 @@ class Workflow:
             db.execute("UPDATE notifications SET payload=?,version=version+1 WHERE id=? AND version=?",
                        (encode(payload), identifier, body["version"]))
         return payload | {"id": identifier, "version": body["version"] + 1}
+
+
+    def response_plan(self, db, incident):
+        from .procedures import read_catalog, applicable
+        try:
+            catalog = read_catalog(self.procedure_catalog)
+            error = None
+        except WorkflowError as problem:
+            catalog, error = [], str(problem)
+        choices = [item for item in catalog if applicable(item, incident)]
+        # Older workflow files stay inspectable without a GET migration.
+        exists = db.execute("SELECT name FROM sqlite_master WHERE name='checklists'").fetchone()
+        row = db.execute("SELECT * FROM checklists WHERE incident_id=?", (incident['id'],)).fetchone() if exists else None
+        checklist = json.loads(row['payload']) | {'id': row['id'], 'version': row['version']} if row else None
+        if checklist:
+            checklist['progress'] = {'complete': sum(step['state'] == 'complete' for step in checklist['steps']), 'total': len(checklist['steps'])}
+            history = db.execute('SELECT payload FROM checklist_activity WHERE checklist_id=? ORDER BY id DESC LIMIT 101', (row['id'],)).fetchall()
+            checklist['history_truncated'] = len(history) > 100
+            checklist['history'] = [json.loads(event[0]) for event in reversed(history[:100])]
+            original = checklist['procedure']
+            current = next((item for item in catalog if item['id'] == original['id'] and item['version'] == original['version']), None)
+            checklist['catalog_state'] = ('unavailable' if error or current is None else
+                'unchanged' if current['source_signature'] == original['source_signature'] else 'changed')
+            checklist['source_url'] = f"/api/incidents/{incident['id']}/checklist/source"
+        return {'state': 'active' if checklist else 'ready' if choices else 'procedure_needed',
+                'review_task': None if checklist or choices else 'Procedure needed: ask the response team to find a suitable approved source. No repair steps have been generated.',
+                'catalog_error': error, 'applicable_procedures': choices, 'checklist': checklist}
+
+    def checklist_source(self, identifier):
+        checklist = self.detail(identifier)['response_plan']['checklist']
+        if not checklist:
+            raise WorkflowError('Checklist not found', 404)
+        return checklist['procedure']
+
+    def create_checklist(self, identifier, body):
+        from .procedures import read_catalog, applicable
+        self.validate_action(body, {'version', 'actor', 'procedure_id', 'procedure_version', 'source_signature'})
+        if any(not isinstance(body.get(key), str) or not 1 <= len(body[key]) <= 120
+               for key in ('procedure_id', 'procedure_version', 'source_signature')):
+            raise WorkflowError('Procedure identity, version and source signature are required')
+        with self.connection(True) as db:
+            row = db.execute('SELECT * FROM incidents WHERE id=?', (identifier,)).fetchone()
+            if row is None:
+                raise WorkflowError('Incident not found', 404)
+            if row['version'] != body['version']:
+                raise WorkflowError('Incident changed. Refresh and review before creating a checklist', 409)
+            incident = self.incident_payload(row)
+            catalog = read_catalog(self.procedure_catalog)
+            procedure = next((item for item in catalog if item['id'] == body['procedure_id'] and item['version'] == body['procedure_version']), None)
+            if not procedure or not applicable(procedure, incident):
+                raise WorkflowError('Procedure needed: the requested approved version is missing or unsuitable', 409)
+            if procedure['source_signature'] != body['source_signature']:
+                raise WorkflowError('Procedure source changed. Refresh and review before creating a checklist', 409)
+            if db.execute('SELECT id FROM checklists WHERE incident_id=?', (identifier,)).fetchone():
+                raise WorkflowError('A checklist already exists. Refresh to review its saved source and progress', 409)
+            at, actor = utc_now(), body['actor'].strip()
+            checklist = {'procedure': procedure, 'created_at': at, 'created_by': actor,
+                         'steps': [step | {'state': 'pending', 'updated_at': at, 'updated_by': actor} for step in procedure['steps']]}
+            checklist_id = str(uuid4())
+            db.execute('INSERT INTO checklists(id,incident_id,payload,version) VALUES(?,?,?,1)',
+                       (checklist_id, identifier, encode(checklist)))
+            db.execute('INSERT INTO checklist_activity(checklist_id,payload) VALUES(?,?)',
+                       (checklist_id, encode({'actor': actor, 'at': at, 'action': 'created', 'step_id': None, 'state': None})))
+            db.execute('UPDATE incidents SET version=version+1 WHERE id=?', (identifier,))
+            db.execute('INSERT INTO activity(incident_id,actor,action,at,note) VALUES(?,?,?,?,?)',
+                       (identifier, actor, 'checklist created', at, f"Applied {procedure['id']} version {procedure['version']}; source {procedure['source']['id']}"))
+        return self.detail(identifier)
+
+
+    def update_step(self, identifier, step_id, body):
+        self.validate_action(body, {'version', 'actor', 'state'})
+        if body.get('state') not in ('pending', 'in-progress', 'complete'):
+            raise WorkflowError('Step state must be pending, in-progress or complete')
+        with self.connection(True) as db:
+            row = db.execute('SELECT * FROM checklists WHERE incident_id=?', (identifier,)).fetchone()
+            if row is None:
+                raise WorkflowError('Checklist not found', 404)
+            if row['version'] != body['version']:
+                raise WorkflowError('Checklist changed. Refresh and review before applying your action', 409)
+            checklist = json.loads(row['payload'])
+            step = next((item for item in checklist['steps'] if item['id'] == step_id), None)
+            if step is None:
+                raise WorkflowError('Original procedure step not found', 404)
+            if step['state'] == body['state']:
+                raise WorkflowError('Step already has that state. Refresh and review', 409)
+            at, actor, previous = utc_now(), body['actor'].strip(), step['state']
+            step.update(state=body['state'], updated_at=at, updated_by=actor)
+            db.execute('UPDATE checklists SET payload=?,version=version+1 WHERE id=? AND version=?',
+                       (encode(checklist), row['id'], body['version']))
+            db.execute('INSERT INTO checklist_activity(checklist_id,payload) VALUES(?,?)', (row['id'], encode({
+                'actor': actor, 'at': at, 'action': 'step updated', 'step_id': step_id,
+                'from_state': previous, 'state': body['state']})))
+            db.execute('INSERT INTO activity(incident_id,actor,action,at,note) VALUES(?,?,?,?,?)',
+                       (identifier, actor, 'checklist step updated', at, f"{step_id}: {previous} → {body['state']}"))
+        return self.detail(identifier)

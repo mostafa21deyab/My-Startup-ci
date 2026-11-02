@@ -33,7 +33,7 @@ function filtered() {
     [event.title, event.source, event.endpoint, event.summary].some(value => value.toLocaleLowerCase().includes(query)));
 }
 function intro(title, description) {
-  const teamView = ['incidents','notifications'].includes(state().view);
+  const teamView = ['incidents','notifications','plans','checklists'].includes(state().view);
   return `<div class="intro"><div><h1>${escape(title)}</h1><p>${escape(description)}</p>${teamView ? '' : `<div class="recorded-window">${escape(date(data.window.start))} · ${escape(time(data.window.start))} – ${escape(time(data.window.end))}</div>`}</div>${badge(teamView ? 'Local workflow' : 'Recorded history', 'gray')}</div>`;
 }
 function render() {
@@ -56,6 +56,10 @@ function render() {
     content = intro('Team incidents', 'Explicitly sync reports, review the facts, and respond as a shared team.') +
       `<div class="workflow-strip">${badge('Local workflow')}<span>${workflowData?.dataset ? 'History stays recorded. New monitored reports may notify configured stakeholders.' : 'Sync reports to attach this dataset. Existing reports import as recorded history.'}</span>${workflowData?.sync.more ? '<strong>More reports remain · sync the next bounded page.</strong>' : ''}<a href="${escape(url({view:'recorded', event:null}))}" data-route>Recorded source events ↗</a>${workflowData?.dataset ? '<details><summary>Dataset attachment</summary><p>Replacement files require a new recorded generation. Old references stay unavailable.</p><button type="button" data-attach>Attach as new recorded dataset</button></details>' : ''}</div>` +
       `<div class="split"><section class="inbox" aria-label="Team incident inbox"><div class="filters"><input type="search" aria-label="Search incidents" placeholder="Search incidents or sources…" value="${escape(selected.q)}"><div class="filter-row"><select aria-label="Incident status"><option value="">All statuses</option>${['open','acknowledged','resolved'].map(status => `<option value="${status}"${selected.status === status ? ' selected' : ''}>${status}</option>`).join('')}</select><span id="result-count"></span></div></div><div id="event-list"></div></section><section id="detail" class="detail" aria-label="Selected team incident"></section></div>`;
+  } else if (['plans','checklists'].includes(selected.view)) {
+    content = intro(selected.view === 'plans' ? 'Incident response plans' : 'Shared incident checklists',
+      selected.view === 'plans' ? 'Review the response, procedure source and shared progress for each saved incident.' : 'Apply a suitable approved source and record shared step progress with your local actor label.') +
+      `<div class="split"><section class="inbox" aria-label="Response plan inbox"><div class="filters"><input type="search" aria-label="Search incidents" placeholder="Search response plans…" value="${escape(selected.q)}"><div class="filter-row"><span id="result-count"></span></div></div><div id="event-list"></div></section><section id="detail" class="detail" aria-label="Selected response plan"></section></div>`;
   } else if (selected.view === 'notifications') {
     const notifications = workflowData?.notifications || [];
     content = intro('Notifications', 'Facts-first local notifications for configured stakeholders. No external messages are sent.') +
@@ -65,9 +69,7 @@ function render() {
       `<div class="cards"><article class="card"><h3>Sources</h3><div class="metric">${data.sources.length}</div><p>Distinct source / endpoint pairs</p></article><article class="card"><h3>Recorded events</h3><div class="metric">${data.events.length}</div><p>Facts and rule interpretations</p></article><article class="card"><h3>Coverage gaps</h3><div class="metric">${data.events.filter(event => event.kind === 'coverage').length}</div><p>Unknown behavior during gaps</p></article></div><div class="source-grid">${data.sources.length ? data.sources.map(source => `<article class="source-card"><div class="eyebrow">Recorded source</div><h3>${escape(source.source)}</h3><p>${escape(source.endpoint)}</p><p>Location not configured</p><p>${source.observations.length} returned reports · ${source.gaps.length} detected gaps</p><a href="${escape(url({ view: 'recorded', q: source.source, event: null, kind: null }))}" data-route>Inspect recorded events →</a></article>`).join('') : emptyMessage()}</div><div id="current-assessment"></div>`;
   } else {
     const unavailable = {
-      agents: ['Investigation agent', 'Not configured', 'Model-backed investigation is not available in this slice. No provider has been called.', 'A later slice adds private server-side provider and model settings. Recorded evidence remains available now.'],
-      plans: ['Incident response plans', 'Not available yet', 'No saved response plans are available.', 'Shared incident workflow and SOP-linked checklist progress will appear here when implemented.'],
-      checklists: ['Incident checklists', 'Not available yet', 'No incident checklist or approved procedure catalog is available.', 'A checklist applies an approved SOP to one incident. No repair instructions have been generated.']
+      agents: ['Investigation agent', 'Not configured', 'Model-backed investigation is not available in this slice. No provider has been called.', 'A later slice adds private server-side provider and model settings. Recorded evidence remains available now.']
     }[selected.view];
     content = intro(names[selected.view], 'Local operations workspace') + `<section class="unavailable"><article class="card">${badge(unavailable[1], 'gray')}<h2>${escape(unavailable[0])}</h2><p>${escape(unavailable[2])}</p><p class="muted">${escape(unavailable[3])}</p><a href="${escape(evidenceLink())}">Inspect recorded evidence →</a></article></section>`;
   }
@@ -80,12 +82,12 @@ function render() {
     });
     document.querySelector('[aria-label="Event type"]').addEventListener('change', event => navigate({ kind: event.target.value, event: null }));
   }
-  if (selected.view === 'incidents') {
+  if (['incidents','plans','checklists'].includes(selected.view)) {
     renderTeamEvents();
     document.querySelector('[aria-label="Search incidents"]').addEventListener('input', event => {
       history.replaceState({}, '', url({q: event.target.value, event:null})); renderTeamEvents();
     });
-    document.querySelector('[aria-label="Incident status"]').addEventListener('change', event => navigate({status:event.target.value,event:null}));
+    document.querySelector('[aria-label="Incident status"]')?.addEventListener('change', event => navigate({status:event.target.value,event:null}));
   }
   renderLive();
 }
@@ -127,7 +129,7 @@ function renderTeamEvents() {
   const current = selected.event ? incidents.find(item => item.id === selected.event) : incidents[0];
   if (current && !selected.event) history.replaceState({}, '', url({event:current.id}));
   $('result-count').textContent = incidents.length + ' incidents';
-  $('event-list').innerHTML = incidents.map(item => `<a class="event" href="${escape(url({view:'incidents',event:item.id}))}" data-event="${escape(item.id)}" aria-current="${item === current}"><div class="event-top">${badge(item.status, item.status === 'resolved' ? 'gray' : '')}<time>${escape(time(item.recorded_at))}</time></div><h3>${escape(item.title)}</h3><small>${escape(item.asset_name)} · ${item.origin === 'live' ? 'New monitored episode' : 'Recorded history'}</small></a>`).join('') || '<div class="empty">No matching team incidents.</div>';
+  $('event-list').innerHTML = incidents.map(item => `<a class="event" href="${escape(url({view:selected.view,event:item.id}))}" data-event="${escape(item.id)}" aria-current="${item === current}"><div class="event-top">${badge(item.status, item.status === 'resolved' ? 'gray' : '')}<time>${escape(time(item.recorded_at))}</time></div><h3>${escape(item.title)}</h3><small>${escape(item.asset_name)} · ${item.origin === 'live' ? 'New monitored episode' : 'Recorded history'}</small>${['plans','checklists'].includes(selected.view) ? `<small>${listProgress(item.id)}</small>` : ''}</a>`).join('') || '<div class="empty">No matching team incidents.</div>';
   $('event-list').onkeydown = event => {
     if (!['ArrowDown','ArrowUp','Home','End'].includes(event.key) || !incidents.length) return;
     event.preventDefault();
@@ -142,14 +144,50 @@ async function renderTeamDetail(identifier) {
   $('detail').innerHTML = '<div class="empty" role="status">Loading incident…</div>';
   try {
     const item = await readJSON('/api/incidents/' + identifier);
-    if (state().view !== 'incidents' || state().event !== identifier) return;
-    $('detail').innerHTML = `<div class="detail-heading"><div class="eyebrow">${item.origin === 'live' ? 'New monitored episode' : 'Recorded history'} · ${escape(date(item.recorded_at))}</div><h2>${escape(item.title)}</h2><div class="identity"><span class="avatar">□</span><strong>${escape(item.asset_name)}</strong><span class="muted">${escape(item.location || 'Location not configured')}</span>${badge(item.status)}${badge(...kinds[item.kind])}${item.demo_metadata ? badge('Demo metadata','amber') : ''}</div></div><div class="detail-grid"><div class="story"><div class="eyebrow">What happened · ${item.kind === 'rule' ? 'declared simulator interpretation' : 'source facts'}</div><p class="summary">${escape(item.summary)}</p><div class="section-label"><h3>Event log</h3><span class="muted">Version ${item.version}</span></div><ol class="event-log">${item.activity.slice().reverse().map(activity => `<li class="${activity.actor === 'Evidence sync' ? 'collection' : ''}"><time>${escape(time(activity.at))} · ${escape(activity.actor)}</time><p><strong>${escape(activity.action)}</strong> ${escape(activity.note)}</p></li>`).join('')}</ol><section><h3>Supporting source records</h3><div class="evidence-links">${item.references.map(ref => `<button type="button" data-reference="${escape(ref.url)}">${ref.kind === 'diagnostic' ? 'Collection record' : 'Report'} #${ref.row_id}</button>`).join('')}</div></section><div id="current-assessment"></div></div><aside class="action-panel" aria-label="Shared response actions"><section><div class="eyebrow">Response team</div><h3>${escape(item.response_team)}</h3><p>${item.stakeholders.length ? item.stakeholders.map(escape).join(' · ') : 'Stakeholder recipients not configured'}</p><small>Shared ownership · local actor labels</small></section><section><div class="eyebrow">Observed recovery</div>${badge(item.recovery === 'reported' ? 'Recovery reported' : 'Unconfirmed', 'gray')}<p>${item.recovered_at ? escape(time(item.recovered_at)) + (item.kind === 'coverage' ? '. Earlier missing coverage remains unknown.' : '. A usable clearing report was recorded.') : 'No supported clearing report has been synchronized.'}</p><p>Recovery and team resolution are separate.</p></section><form id="transition-form"><div class="eyebrow">Team response</div><label>Status<select name="status" aria-label="Team incident status">${['open','acknowledged','resolved'].map(status => `<option value="${status}"${item.status === status ? ' selected' : ''}>${status}</option>`).join('')}</select></label><label>Outcome note<textarea name="note" aria-label="Resolution outcome note" maxlength="2000" rows="3" placeholder="Required to resolve">${escape(item.resolution_note || '')}</textarea></label><button type="submit">Save team response</button><small>Uses your local label above. Conflicting changes require review.</small></form><section>${badge('Investigator not configured','gray')}<p>Model-backed analysis and SOP-linked checklists are not available in this slice.</p></section><details><summary>Source identity</summary><p>${escape(item.source)}<br>${escape(item.endpoint)}</p><small>Dataset ${escape(item.dataset_id)} · exact report signatures are verified on inspection.</small></details></aside></div>`;
+    if (!['incidents','plans','checklists'].includes(state().view) || state().event !== identifier) return;
+    if (state().view !== 'incidents') { renderPlanDetail(item); return; }
+    $('detail').innerHTML = `<div class="detail-heading"><div class="eyebrow">${item.origin === 'live' ? 'New monitored episode' : 'Recorded history'} · ${escape(date(item.recorded_at))}</div><h2>${escape(item.title)}</h2><div class="identity"><span class="avatar">□</span><strong>${escape(item.asset_name)}</strong><span class="muted">${escape(item.location || 'Location not configured')}</span>${badge(item.status)}${badge(...kinds[item.kind])}${item.demo_metadata ? badge('Demo metadata','amber') : ''}</div></div><div class="detail-grid"><div class="story"><div class="eyebrow">What happened · ${item.kind === 'rule' ? 'declared simulator interpretation' : 'source facts'}</div><p class="summary">${escape(item.summary)}</p><div class="section-label"><h3>Event log</h3><span class="muted">Version ${item.version}</span></div><ol class="event-log">${item.activity.slice().reverse().map(activity => `<li class="${activity.actor === 'Evidence sync' ? 'collection' : ''}"><time>${escape(time(activity.at))} · ${escape(activity.actor)}</time><p><strong>${escape(activity.action)}</strong> ${escape(activity.note)}</p></li>`).join('')}</ol><section><h3>Supporting source records</h3><div class="evidence-links">${item.references.map(ref => `<button type="button" data-reference="${escape(ref.url)}">${ref.kind === 'diagnostic' ? 'Collection record' : 'Report'} #${ref.row_id}</button>`).join('')}</div></section><div id="current-assessment"></div></div><aside class="action-panel" aria-label="Shared response actions"><section><div class="eyebrow">Response team</div><h3>${escape(item.response_team)}</h3><p>${item.stakeholders.length ? item.stakeholders.map(escape).join(' · ') : 'Stakeholder recipients not configured'}</p><small>Shared ownership · local actor labels</small></section><section><div class="eyebrow">Observed recovery</div>${badge(item.recovery === 'reported' ? 'Recovery reported' : 'Unconfirmed', 'gray')}<p>${item.recovered_at ? escape(time(item.recovered_at)) + (item.kind === 'coverage' ? '. Earlier missing coverage remains unknown.' : '. A usable clearing report was recorded.') : 'No supported clearing report has been synchronized.'}</p><p>Recovery and team resolution are separate.</p></section><form id="transition-form"><div class="eyebrow">Team response</div><label>Status<select name="status" aria-label="Team incident status">${['open','acknowledged','resolved'].map(status => `<option value="${status}"${item.status === status ? ' selected' : ''}>${status}</option>`).join('')}</select></label><label>Outcome note<textarea name="note" aria-label="Resolution outcome note" maxlength="2000" rows="3" placeholder="Required to resolve">${escape(item.resolution_note || '')}</textarea></label><button type="submit">Save team response</button><small>Uses your local label above. Conflicting changes require review.</small></form><section><div class="eyebrow">Incident response plan</div>${planBadge(item.response_plan)}<p>${item.response_plan.checklist ? 'Shared checklist progress is saved separately from observed recovery and resolution.' : item.response_plan.state === 'ready' ? 'An applicable approved source is available for review.' : escape(item.response_plan.review_task)}</p><a href="${escape(url({view:'plans',event:item.id}))}" data-route>Open response plan →</a></section><section>${badge('Investigator not configured','gray')}<p>No model provider has been called.</p></section><details><summary>Source identity</summary><p>${escape(item.source)}<br>${escape(item.endpoint)}</p><small>Dataset ${escape(item.dataset_id)} · exact report signatures are verified on inspection.</small></details></aside></div>`;
     $('transition-form').addEventListener('submit', async event => {
       event.preventDefault(); const form = new FormData(event.target);
       await action('/api/incidents/' + identifier + '/transition', {version:item.version,actor:actor(),status:form.get('status'),note:form.get('note')});
     });
     renderLive();
   } catch (error) { if ($('detail')) $('detail').textContent = error.message; }
+}
+function listProgress(identifier) {
+  const saved = workflowData?.checklists?.find(item => item.incident_id === identifier);
+  return saved ? `${saved.progress.complete}/${saved.progress.total} steps complete · v${escape(saved.procedure_version)}` : 'No checklist · review procedure source';
+}
+function planBadge(plan) {
+  const checklist = plan.checklist;
+  return checklist ? badge(`${checklist.progress.complete}/${checklist.progress.total} steps complete`) : badge(plan.state === 'ready' ? 'Source ready for review' : 'Procedure needed', 'amber');
+}
+function sourceDescription(procedure) {
+  return `${escape(procedure.source.title)} · ${escape(procedure.source.id)} · ${escape(procedure.source.section)}<small>${escape(procedure.id)} / version ${escape(procedure.version)}</small>`;
+}
+function sourceSteps(procedure) {
+  return `<ol class="source-steps">${procedure.steps.map(step => `<li><strong>${escape(step.section)} · ${escape(step.id)}</strong><p>${escape(step.instruction)}</p></li>`).join('')}</ol>`;
+}
+function renderPlanDetail(item) {
+  const plan = item.response_plan, checklist = plan.checklist, route = '/api/incidents/' + item.id;
+  const sources = plan.applicable_procedures;
+  $('detail').innerHTML = `<div class="detail-heading"><div class="eyebrow">Incident response · ${escape(item.response_team)}</div><h2>${escape(item.title)}</h2><div class="identity"><strong>${escape(item.asset_name)}</strong><span class="muted">${escape(item.location || 'Location not configured')}</span>${planBadge(plan)}${badge('Team: ' + item.status,'gray')}</div><div class="plan-links"><a href="${escape(url({view:'incidents',event:item.id}))}" data-route>Incident & event log ↗</a><a href="${escape(url({view:state().view === 'plans' ? 'checklists' : 'plans',event:item.id}))}" data-route>${state().view === 'plans' ? 'Shared checklist' : 'Response plan'} →</a></div></div>
+    <div class="plan-body"><p class="summary">${escape(item.summary)}</p><section class="plan-context"><h3>Shared response team</h3><p>${escape(item.response_team)} · ${item.stakeholders.length ? item.stakeholders.map(escape).join(' · ') : 'Stakeholder recipients not configured'}</p><small>Observed recovery: ${escape(item.recovery)}. Checklist completion does not resolve this incident.</small><div class="evidence-links">${item.references.map(ref => `<button type="button" data-reference="${escape(ref.url)}">${ref.kind === 'diagnostic' ? 'Collection record' : 'Report'} #${ref.row_id}</button>`).join('')}</div></section>
+    ${plan.catalog_error ? `<p class="notice catalog-notice">${escape(plan.catalog_error)}${checklist ? ' The retained source snapshot and shared progress remain available.' : ''}</p>` : ''}
+    ${checklist ? `<section class="procedure-card"><div class="section-label"><h3>Applied procedure snapshot</h3>${badge(checklist.procedure.fictional ? 'FICTIONAL DEMO ONLY' : 'Source-declared approved', checklist.procedure.fictional ? 'amber' : 'gray')}</div><p>${escape(checklist.procedure.source.title)} · version ${escape(checklist.procedure.version)}</p><button type="button" data-source="${escape(checklist.source_url)}">Inspect retained procedure source</button><details><summary>Source provenance & checklist details</summary><p>${sourceDescription(checklist.procedure)}</p><small>Created by ${escape(checklist.created_by)} · ${escape(date(checklist.created_at))} ${escape(time(checklist.created_at))} · Checklist version ${checklist.version}</small>${checklist.catalog_state === 'unchanged' ? '<small>Current catalog matches this saved source signature.</small>' : ''}</details>${checklist.catalog_state !== 'unchanged' ? `<p class="source-warning">Current catalog source ${escape(checklist.catalog_state)}. These steps retain the originally applied source/version; review the change with the team.</p>` : ''}</section>
+      <div class="section-label"><h3>Shared checklist</h3><span>${checklist.progress.complete} of ${checklist.progress.total} complete</span></div><ol class="checklist-steps">${checklist.steps.map(step => `<li><div><small>Source ${escape(step.section)} · ${escape(step.id)}</small><p>${escape(step.instruction)}</p><small>Last action: ${escape(step.updated_by)} · ${escape(date(step.updated_at))} ${escape(time(step.updated_at))}</small></div><form data-step="${escape(step.id)}"><label>Shared state<select aria-label="State for ${escape(step.id)}" name="state">${['pending','in-progress','complete'].map(value => `<option value="${value}"${value === step.state ? ' selected' : ''}>${value === 'in-progress' ? 'In progress' : value[0].toUpperCase()+value.slice(1)}</option>`).join('')}</select></label><button type="submit">Save step</button></form></li>`).join('')}</ol>
+      <details class="checklist-history"><summary>Team activity · ${checklist.history.length} actions${checklist.history_truncated ? ' (latest 100)' : ''}</summary><ol class="event-log">${checklist.history.slice().reverse().map(event => `<li><time>${escape(date(event.at))} · ${escape(time(event.at))} · ${escape(event.actor)}</time><p>${event.step_id ? escape(event.step_id) + ': ' + escape(event.from_state) + ' → ' + escape(event.state) : 'Created checklist from the approved source snapshot'}</p></li>`).join('')}</ol></details>` : sources.length ? `<div class="section-label"><h3>Review applicable approved sources</h3>${badge('No checklist created','gray')}</div>${sources.map((procedure,index) => `<article class="procedure-card">${badge(procedure.fictional ? 'FICTIONAL DEMO ONLY · no real-machine approval' : 'Source-declared approved', 'amber')}<h3>${escape(procedure.title)}</h3><p>${sourceDescription(procedure)}</p><details><summary>Read source instructions & applicability</summary><p>${escape(procedure.applicability.source)} · ${escape(procedure.applicability.endpoint)} · ${procedure.applicability.incident_kinds.map(escape).join(', ')}</p>${sourceSteps(procedure)}</details><button type="button" data-create="${index}">Create shared checklist</button></article>`).join('')}` : `<article class="procedure-card">${badge('Procedure needed','amber')}<h3>Review task for the response team</h3><p>${escape(plan.review_task)}</p><small>Fictional instructions only apply to matching sources explicitly configured as demo metadata.</small></article>`}</div>`;
+  for (const button of document.querySelectorAll('[data-create]')) button.addEventListener('click', async () => {
+    const procedure = sources[Number(button.dataset.create)];
+    button.disabled = true;
+    await action(route + '/checklist', {version:item.version,actor:actor(),procedure_id:procedure.id,procedure_version:procedure.version,source_signature:procedure.source_signature});
+    button.disabled = false;
+  });
+  for (const form of document.querySelectorAll('[data-step]')) form.addEventListener('submit', async event => {
+    event.preventDefault(); const submit = form.querySelector('button'); submit.disabled = true;
+    await action(route + '/checklist/steps/' + encodeURIComponent(form.dataset.step), {version:checklist.version,actor:actor(),state:new FormData(form).get('state')});
+    submit.disabled = false;
+  });
 }
 function actor() { return $('actor').value.trim(); }
 async function readJSON(route, options = {}) {
@@ -216,15 +254,16 @@ $('sync').addEventListener('click', async () => {
 try { $('actor').value = localStorage.getItem('embodiq-actor') || ''; } catch {}
 $('actor').addEventListener('input', () => { try { localStorage.setItem('embodiq-actor', $('actor').value); } catch {} });
 document.addEventListener('click', async event => {
-  const read = event.target.closest('[data-read]'), ref = event.target.closest('[data-reference]');
+  const read = event.target.closest('[data-read]'), ref = event.target.closest('[data-reference],[data-source]');
   if (event.target.closest('[data-attach]')) await action('/api/incidents/sync',{limit:500,new_dataset:true});
   if (read) {
     const item = workflowData.notifications.find(item => item.id === Number(read.dataset.read));
     await action('/api/notifications/' + item.id + '/read',{version:item.version,actor:actor()});
   }
   if (ref) {
-    $('evidence-json').textContent = 'Verifying original source record…'; $('evidence-dialog').showModal();
-    try { $('evidence-json').textContent = JSON.stringify(await readJSON(ref.dataset.reference),null,2); }
+    $('inspection-title').textContent = ref.dataset.source ? 'Retained procedure source snapshot' : 'Verified source evidence';
+    $('evidence-json').textContent = 'Reading source…'; $('evidence-dialog').showModal();
+    try { $('evidence-json').textContent = JSON.stringify(await readJSON(ref.dataset.reference || ref.dataset.source),null,2); }
     catch (error) { $('evidence-json').textContent = error.message; }
   }
 });

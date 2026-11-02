@@ -51,7 +51,8 @@ const { chromium } = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwrigh
     assert.equal(await page.getByRole('button', { name: /investigate|run agent/i }).count(), 0);
     for (const view of ['Plans', 'Checklists']) {
       await page.getByRole('link', { name: view, exact: true }).click();
-      assert(await page.getByText('Not available yet', { exact: true }).isVisible());
+      await page.getByRole('heading', {name: view === 'Plans' ? 'Incident response plans' : 'Shared incident checklists', exact:true}).waitFor();
+      assert(await page.getByRole('searchbox', {name:'Search incidents'}).isVisible());
     }
     await page.goto(base + '/?view=recorded&event=' + encodeURIComponent(rule.id));
     await page.getByRole('link', { name: 'Report #' + rule.evidence_ids[0], exact: true }).first().click();
@@ -66,7 +67,7 @@ const { chromium } = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwrigh
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ outcome: 'passed', events: data.events.length, browser: browser.version(),
       checks: ['actual recorded rules', 'shareable selection', 'search', 'type filter', 'arrow selection',
-        'browser history', 'reload', 'honest unavailable views', 'decoded inspection', 'mobile width', 'no JS errors'],
+        'browser history', 'reload', 'unconfigured agent and real plan views', 'decoded inspection', 'mobile width', 'no JS errors'],
       screenshots: [output + '/desktop.png', output + '/mobile.png'] }, null, 2));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -26,15 +26,18 @@ def evidence(path, start=None, end=None, limit=500):
     }
 
 
-def make_server(path, port=8080, *, workflow_path=None, workspace_config=None):
-    workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config)
+def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None):
+    workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     write_token = secrets.token_urlsafe(32)
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             parsed = urlsplit(self.path)
-            if parsed.path == "/api/incidents" or parsed.path.startswith(("/api/incidents/", "/api/references/")):
+            if parsed.path in ("/api/incidents", "/api/procedures") or parsed.path.startswith(("/api/incidents/", "/api/references/")):
                 try:
-                    if parsed.path == "/api/incidents":
+                    if parsed.path == "/api/procedures":
+                        from .procedures import read_catalog
+                        payload = {"procedures": read_catalog(procedure_catalog)}
+                    elif parsed.path == "/api/incidents":
                         payload = workflow.view() | {"write_token": write_token}
                     elif parsed.path.startswith("/api/references/"):
                         identifier = parsed.path.removeprefix("/api/references/")
@@ -42,7 +45,11 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None):
                             raise WorkflowError("Reference not found", 404)
                         payload = workflow.inspect(int(identifier))
                     else:
-                        payload = workflow.detail(parsed.path.removeprefix("/api/incidents/"))
+                        identifier = parsed.path.removeprefix("/api/incidents/")
+                        if identifier.endswith("/checklist/source"):
+                            payload = workflow.checklist_source(identifier.removesuffix("/checklist/source"))
+                        else:
+                            payload = workflow.detail(identifier)
                     self.json_response(200, payload)
                 except WorkflowError as error:
                     self.json_response(error.status, {"error": str(error)})
@@ -118,6 +125,11 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None):
                     if set(body) - {"limit", "new_dataset"}:
                         raise WorkflowError("Unknown sync fields")
                     payload = workflow.sync(body.get("limit", 500), body.get("new_dataset", False))
+                elif route.startswith("/api/incidents/") and "/checklist/steps/" in route:
+                    identifier, step_id = route.removeprefix("/api/incidents/").split("/checklist/steps/", 1)
+                    payload = workflow.update_step(identifier, step_id, body)
+                elif route.startswith("/api/incidents/") and route.endswith("/checklist"):
+                    payload = workflow.create_checklist(route.removeprefix("/api/incidents/").removesuffix("/checklist"), body)
                 elif route.startswith("/api/incidents/") and route.endswith("/transition"):
                     payload = workflow.transition(route.removeprefix("/api/incidents/").removesuffix("/transition"), body)
                 elif route.startswith("/api/notifications/") and route.endswith("/read"):
