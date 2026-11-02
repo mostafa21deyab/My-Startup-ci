@@ -5,6 +5,7 @@ import json
 
 from .collector import HEARTBEAT_INTERVAL
 from .store import live_evidence, recorded_time, recorded_window, utc_now
+from .rules import counter_events, downstream_history, downstream_interlock
 
 LIVENESS_EXPIRY = 6
 
@@ -68,6 +69,9 @@ def reported_machine(observations):
         return unknown_machine("Awaiting usable machine data from this subscription", "awaiting_data")
     if type(running) is not bool:
         return unknown_machine("Running value requires review", "unusable_evidence")
+    interlock = downstream_interlock(observations)
+    if interlock:
+        return {"state": "blocked", **{key: interlock[key] for key in ("label", "detail", "evidence_ids")}}
     return {"state": "running" if running else "stopped",
             "label": "Running (reported)" if running else "Stopped (reported)",
             "detail": "Reported state; a stopped report alone does not establish failure.",
@@ -124,6 +128,8 @@ def recorded_investigation(path, available, start=None, end=None, limit=500):
                 opened = None
         if opened is not None:
             source["gaps"].append(gap(opened, None, start, end))
+        source["explanations"] = downstream_history(source["observations"], source["gaps"], rows["truncated"])
+        source["counter_events"] = counter_events(source["observations"])
     return {"mode": "recorded", "window": {"start": start, "end": end, "limit": limit,
             "truncated": rows["truncated"], "clock": "collector receive / diagnostic time"},
             "sources": list(sources.values()),

@@ -9,7 +9,7 @@ from urllib.request import urlopen
 from asyncua import ua
 
 from embodiq.collector import collect
-from embodiq.simulator import conveyor, update
+from embodiq.simulator import SIGNALS, conveyor, update
 from test_dashboard import dashboard
 from test_observations import eventually
 
@@ -80,7 +80,7 @@ async def test_http_gap_survives_transport_recovery_while_machine_keeps_operatin
                     def evidence():
                         with urlopen(url + "/api/evidence") as response:
                             return json.load(response)
-                    await eventually(lambda: len(evidence()["latest"]) == 3)
+                    await eventually(lambda: {row["signal"] for row in evidence()["latest"]} == set(SIGNALS))
                     await eventually(lambda: evidence()["live"]["sources"][0]["machine"]["state"] == "running")
                     initial_session = evidence()["live"]["sources"][0]["session_id"]
                     enable(False)

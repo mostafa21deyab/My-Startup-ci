@@ -84,8 +84,33 @@ For a manual interruption experiment, stop Terminal 1 while leaving the collecto
 | Running | Boolean | False during the scripted fault |
 | MotorTemperature | Double | Fictional °C, 35–40 normally and 80 during fault |
 | FaultCode | UInt16 | 0 = none; 42 = scripted fault |
+| DownstreamAvailable | Boolean | False during the downstream-interlock scenario's blocked steps |
+| ParcelCount | UInt64 | Cumulative scripted parcels in this simulator process; resets on restart |
 
 The simulator advances once per second. Steps 6 and 7 of each ten-step cycle represent the scripted fault. This is repeatable experimental input, not a physical model or a causal diagnosis. External clients cannot write these variables; internal simulator code can update them. Namespace URI `urn:embodiq:simulated-conveyor` and string node identifiers are stable; the collector resolves the namespace index on each connection.
+
+### Investigate a downstream block
+
+The default `--scenario fault` preserves that original fault cycle. For a repeatable
+downstream interlock, start the simulator with:
+
+```sh
+uv run python -m embodiq simulate --scenario downstream
+```
+
+Use the existing collector and dashboard commands with a fresh evidence database,
+for example `--db data/downstream.sqlite`. Run one simulator on the chosen endpoint.
+The downstream scenario reports availability false and Running false at steps 4,
+5 and 6 of each ten-step cycle, with FaultCode zero. At step 3 the parcel counter
+is 3; it stays 3 through the block, then reaches 4 at recovery step 7.
+
+In the investigation, **Rule explanations** links the observed stopped state,
+downstream condition and zero fault report. This is consistency with a declared
+simulator rule, not proof of a physical motor failure. Missing coverage, unusable
+supporting reports or truncated history suppress unsupported explanations. A flat
+counter alone never establishes a failure. Counter decreases and subscription
+session changes are labelled as continuity questions; no negative throughput or
+rate is calculated. See [the investigation walkthrough](docs/INVESTIGATION-001.md).
 
 ## Evidence and limits
 

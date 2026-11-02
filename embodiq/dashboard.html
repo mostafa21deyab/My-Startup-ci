@@ -53,7 +53,10 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 <div id="timelines"></div><div id="empty" class="empty" hidden>No observations or diagnostics in this window. Choose another window, or start collection and select Latest recorded window.</div>
 </section>
 <section class="panel"><div class="panel-title"><h2>What this evidence supports</h2><span class="tag">Separate from observations</span></div>
-<div class="content" style="padding:16px 20px"><p id="explanation">Missing coverage leaves machine behavior unknown. A stopped report alone does not establish failure.</p><p class="meta">Interruption boundaries are detection times. Subscription restoration does not guarantee complete coverage or fill the earlier gap.</p></div></section>
+<div class="content" style="padding:16px 20px"><p id="explanation">Missing coverage leaves machine behavior unknown. A stopped report alone does not establish failure.</p><p class="meta">Interruption boundaries are detection times. Subscription restoration does not guarantee complete coverage or fill the earlier gap.</p>
+<h3>Rule explanations</h3><div id="rule-explanations"></div>
+<p class="meta">Parcel counter: when reported by this simulator, cumulative parcels within its process; restart resets it. Session changes leave counter continuity unverified. No throughput rate or physical failure is inferred from a flat or decreasing counter.</p>
+</div></section>
 <h2>Last reports in the selected window</h2><p class="meta">These are recorded reports, not a verdict on current machine health. Review source quality before using a value.</p>
 <section class="cards" id="cards" aria-label="Last recorded signals in selected window"></section>
 <details class="panel" id="raw-evidence"><summary>Inspect source observations</summary>
@@ -66,7 +69,7 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 </main>
 <script>
 const $=id=>document.getElementById(id);
-const labels={Running:'Running',MotorTemperature:'Motor temperature',FaultCode:'Fault code'};
+const labels={Running:'Running',MotorTemperature:'Motor temperature',FaultCode:'Fault code',DownstreamAvailable:'Downstream available',ParcelCount:'Parcel count'};
 let liveSnapshot=null,liveReceivedAt=0,liveRequestPending=false;
 function el(tag,text,css){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n}
 function quality(code){if(code===null)return ['UNKNOWN','unknown'];const severity=code>>>30;return severity===0?['GOOD','good']:severity===1?['UNCERTAIN','uncertain']:['BAD','bad']}
@@ -132,6 +135,12 @@ function render(data){
  $('window-info').textContent=window.start+' → '+window.end+' · Maximum '+window.limit+' observations and '+window.limit+' diagnostic records';
  $('truncation').hidden=!window.truncated;$('timelines').replaceChildren();
  investigation.sources.forEach((source,index)=>$('timelines').append(renderTimeline(source,window,index)));
+ $('rule-explanations').replaceChildren();
+ for(const source of investigation.sources){
+  const items=[...(source.explanations||[]),...(source.counter_events||[])].sort((a,b)=>Date.parse(a.recorded_at)-Date.parse(b.recorded_at));
+  for(const item of items){const entry=el('article');entry.append(el('strong',item.label),el('div',source.source+' · '+source.endpoint+' · '+item.recorded_at,'meta'));if(item.detail)entry.append(el('p',item.detail));for(const id of item.evidence_ids){const button=el('button','Inspect supporting report #'+id,'secondary evidence-link');button.type='button';button.addEventListener('click',()=>inspect(id));entry.append(button)}$('rule-explanations').append(entry)}
+ }
+ if(!$('rule-explanations').children.length)$('rule-explanations').append(el('p','No simulator-rule explanation supported by the returned records.'));
  $('empty').hidden=investigation.sources.some(s=>s.observations.length||s.diagnostics.length||s.gaps.length);
  const observations=investigation.sources.flatMap(s=>s.observations).sort((a,b)=>Date.parse(a.received_at)-Date.parse(b.received_at)||a.id-b.id);
  const latest=new Map();for(const row of observations)latest.set(JSON.stringify([row.source,row.endpoint,row.namespace_uri,row.signal]),row);

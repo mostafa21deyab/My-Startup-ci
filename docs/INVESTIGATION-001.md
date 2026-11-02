@@ -115,3 +115,50 @@ For a manageable coding contribution, the user can add an assertion to the
 recovery walkthrough that an awaiting-data assessment has no supporting report
 IDs. This checks that earlier-session evidence has not silently become evidence
 for a recovered machine state. Predict the result first, then run that test.
+
+## Downstream-blocked conveyor · ticket #11
+
+Run the simulator with `--scenario downstream`, then collect into a fresh database
+and open the dashboard against it. The existing default `fault` scenario is still
+available and keeps its original ten-step fault pattern.
+
+In the downstream scenario, steps 1–3 move parcels. The counter reads 3 at step 3.
+Steps 4–6 report DownstreamAvailable false, Running false and FaultCode zero; the
+counter remains 3. At step 7 downstream availability and reported running recover,
+and the counter reaches 4. These steps are declared deterministic experimental
+input, not a physical machine model. The UInt64 counter is cumulative within the
+simulator process and resets on process restart.
+
+The aligned timeline includes both new signals. **Rule explanations**, separate
+from observations, shows a downstream-interlock interpretation with inspectable
+Running, DownstreamAvailable and FaultCode report IDs. The live assessment can
+label it **Downstream blocked (simulator rule)**. A stopped or flat-count report
+alone does not establish motor failure. The reports are not an atomic snapshot;
+the interpretation is consistency with the declared simulator rule, not proof of
+a physical root cause.
+
+The recorded interpretation clears its working evidence at a collection-gap
+boundary or subscription change. It never emits an explanation inside a detected
+gap, and bad or uncertain supporting reports do not qualify. Actual initial
+subscription deliveries remain inspectable and can support a later interpretation
+after subscription restoration. Truncated history does not produce rule
+explanations. Counter decreases and changed subscription sessions produce explicit
+continuity notices with supporting observations, without inferred negative
+throughput. No throughput rate is calculated in this milestone.
+
+The end-to-end test uses a real OPC UA subscription and public HTTP inspection to
+follow progress, block and recovery, inspect decoded supporting reports, and reopen
+the persisted investigation after collection stops. Focused HTTP cases also cover
+initial delivery timing, missing coverage, bad/uncertain evidence, response caps,
+counter resets and session discontinuities.
+
+Local validation after this increment: **31 Python tests passed in 33.69 seconds**.
+The new end-to-end case initially failed because the downstream scenario was not
+available; it passed after the path from simulator to investigation was added.
+Separate red/green checks added the visible explanation section and handled source
+reports delivered before the subscription-completed diagnostic.
+
+For a small learning task, predict why the counter stays at 3 during steps 4–6.
+Then change the downstream test's expected recovery counter to 3, run the test and
+read its failure; restore the expected value to 4 and run it again. The assertion
+checks reported parcel progress, not a diagnosis of the motor.

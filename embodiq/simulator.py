@@ -12,25 +12,36 @@ SIGNALS = {
     "Running": (ua.VariantType.Boolean, ""),
     "MotorTemperature": (ua.VariantType.Double, "°C"),
     "FaultCode": (ua.VariantType.UInt16, ""),
+    "DownstreamAvailable": (ua.VariantType.Boolean, ""),
+    "ParcelCount": (ua.VariantType.UInt64, "parcels"),
 }
+SCENARIOS = ("fault", "downstream")
 
 
-def sample(tick):
+def sample(tick, scenario="fault"):
     """A ten-step fault cycle, deliberately unrelated to real machine physics."""
-    fault = tick % 10 in (6, 7)
-    return {"Running": not fault, "MotorTemperature": 80.0 if fault else 35.0 + tick % 6,
-            "FaultCode": 42 if fault else 0}
+    if scenario not in SCENARIOS:
+        raise ValueError("Unknown simulated scenario")
+    blocked_steps = (4, 5, 6) if scenario == "downstream" else (6, 7)
+    blocked = tick % 10 in blocked_steps
+    fault = scenario == "fault" and blocked
+    parcels = (tick // 10) * (10 - len(blocked_steps)) + sum(
+        step not in blocked_steps for step in range(1, tick % 10 + 1))
+    return {"Running": not blocked, "MotorTemperature": 80.0 if fault else 35.0 + tick % 6,
+            "FaultCode": 42 if fault else 0,
+            "DownstreamAvailable": not blocked if scenario == "downstream" else True,
+            "ParcelCount": parcels}
 
 
-async def update(nodes, tick):
+async def update(nodes, tick, scenario="fault"):
     now = datetime.now(timezone.utc)
-    for name, value in sample(tick).items():
+    for name, value in sample(tick, scenario).items():
         await nodes[name].write_value(ua.DataValue(
             ua.Variant(value, SIGNALS[name][0]), SourceTimestamp=now, ServerTimestamp=now))
 
 
 @asynccontextmanager
-async def conveyor(endpoint=ENDPOINT):
+async def conveyor(endpoint=ENDPOINT, scenario="fault"):
     server = Server()
     await server.init()
     server.set_endpoint(endpoint)
@@ -42,18 +53,18 @@ async def conveyor(endpoint=ENDPOINT):
     nodes = {}
     for name, (kind, _) in SIGNALS.items():
         nodes[name] = await machine.add_variable(ua.NodeId(name, namespace), name,
-                                                ua.Variant(sample(0)[name], kind))
+                                                ua.Variant(sample(0, scenario)[name], kind))
         # Do not call set_writable(): internal updates need no client write permission.
-    await update(nodes, 0)
+    await update(nodes, 0, scenario)
     async with server:
         yield nodes
 
 
-async def simulate(endpoint=ENDPOINT, period=1.0):
-    async with conveyor(endpoint) as nodes:
-        print(f"Simulated conveyor listening at {endpoint}", flush=True)
+async def simulate(endpoint=ENDPOINT, period=1.0, scenario="fault"):
+    async with conveyor(endpoint, scenario) as nodes:
+        print(f"Simulated conveyor ({scenario}) listening at {endpoint}", flush=True)
         tick = 0
         while True:
             await asyncio.sleep(period)
             tick += 1
-            await update(nodes, tick)
+            await update(nodes, tick, scenario)

@@ -80,7 +80,7 @@ async def test_real_subscription_changes_cli_and_read_only_nodes(tmp_path, endpo
     async with conveyor(endpoint) as nodes:
         task = asyncio.create_task(collect(path, endpoint, stop=stop))
         try:
-            await eventually(lambda: len(rows(path)) >= 3)
+            await eventually(lambda: len(rows(path)) >= len(SIGNALS))
             initial = rows(path)
             assert {r["signal"] for r in initial} == set(SIGNALS)
             initial_max = max(r["id"] for r in initial)
@@ -122,14 +122,14 @@ async def test_server_restart_exposes_gap_and_restores_observations(tmp_path, en
     task = asyncio.create_task(collect(path, endpoint, stop=stop))
     try:
         async with conveyor(endpoint):
-            await eventually(lambda: len(rows(path)) >= 3)
+            await eventually(lambda: len(rows(path)) >= len(SIGNALS))
         await eventually(lambda: any(r["kind"] == "coverage_interrupted"
                                     for r in rows(path, "collection_diagnostics")))
         count = len(rows(path))
         await asyncio.sleep(0.3)
         assert len(rows(path)) == count  # No invented machine reports during downtime.
         async with conveyor(endpoint) as nodes:
-            await eventually(lambda: len(rows(path)) >= count + 3)
+            await eventually(lambda: len(rows(path)) >= count + len(SIGNALS))
             await update(nodes, 6)
             await eventually(lambda: any(r["signal"] == "FaultCode" and r["value_json"] == "42"
                                         for r in rows(path)))
