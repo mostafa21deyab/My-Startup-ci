@@ -2,10 +2,24 @@
 
 Updated 2026-11-02. Read this before continuing planning or implementation in a new chat.
 
+## Current work — operations workspace and real investigator
+
+The user reviewed the evidence page as too text-heavy and asked for a compact Linear/Horizontal mix plus a real model-backed investigation agent. They delegated the visual mix and requested the sequence to-spec → to-tickets → implement-spec, with a **fresh context for each implementation ticket**.
+
+The current integration branch is `feat/operations-workspace`, based on the completed investigation branch. [Spec #4](https://github.com/mostafa21deyab/My-Startup/issues/4) is published and labelled ready-for-agent. Five vertical ticket drafts are prepared but **await the user's breakdown review**: compact recorded workspace → persistent team incidents/notifications → SOP-linked shared checklist/response plan → real read-only investigator (reuse #8) → bounded automatic incident-to-action loop. Do not claim these new capabilities are implemented.
+
+Confirmed vocabulary is now in the glossary: incident checklist from an approved SOP; multiple stakeholder recipients; shared response-team ownership with no mandatory individual coordinator. New reusable SOP authoring is separate. The real provider adapter is included in scope, but no provider key or model is configured locally. Never request a key in chat or describe a provider fixture as a live-model run.
+
+Prototype source: branch `prototype/operations-workspace`, commit `77d1d3e`, including its design notes. Reuse its visual ideas, not hardcoded incident rows, preview booleans or port-specific links. The selected mix uses its incident action view and compact inbox; the prototype itself remains separate from application code.
+
+Fresh workers should fetch #4 and their approved ticket, then read the glossary, ADR, relevant code/tests and a concise context pack. Spawn them without inherited conversation history. The local preparatory pack is `/private/tmp/embodiq-ops-worker-context.md`; proposed ticket bodies are `/private/tmp/embodiq-ops-ticket-T1.md` through `T5.md`. The agreed test boundary remains public dashboard HTTP behavior and the served workspace, with only the external model provider substituted in automated tests. No new interview or repeated test-seam permission is needed.
+
+The sections below describe the completed evidence foundation and earlier context. That implementation remains available in PR #13, stacked on PR #5; neither was merged during this session.
+
 ## Start here
 
 1. Read this file, `README.md`, `docs/GLOSSARY.md`, the evidence-preservation ADR under `docs/adr/`, and applicable `AGENTS.md` instructions.
-2. Inspect the current branch and working tree. Continue the integration branch `feat/incident-investigation`, reviewed in [PR #13](https://github.com/mostafa21deyab/My-Startup/pull/13), stacked on the original observation draft [PR #5](https://github.com/mostafa21deyab/My-Startup/pull/5). Preserve existing local changes, including untracked agent configuration.
+2. Inspect the current branch and working tree. Continue the current operations work on `feat/operations-workspace`; use `feat/incident-investigation` / [PR #13](https://github.com/mostafa21deyab/My-Startup/pull/13) as the tested foundation, stacked on [PR #5](https://github.com/mostafa21deyab/My-Startup/pull/5). Preserve existing local changes, including untracked agent configuration.
 3. Read [roadmap #1](https://github.com/mostafa21deyab/My-Startup/issues/1), [investigation spec #7](https://github.com/mostafa21deyab/My-Startup/issues/7) and its child tickets #9–#12. [Dashboard design #4](https://github.com/mostafa21deyab/My-Startup/issues/4) records the broader screen direction and exact palette. Tickets/specs belong in `mostafa21deyab/My-Startup` via `gh`; verify the repository before writing.
 4. Give a short assessment and concrete next step. The focused grilling session is finished; do not restart a broad interview. Explain routine technical choices and proceed once the user's current prompt authorizes implementation.
 
