@@ -6,13 +6,21 @@ Updated 2026-11-02. Read this before continuing planning or implementation in a 
 
 The user reviewed the evidence page as too text-heavy and asked for a compact Linear/Horizontal mix plus a real model-backed investigation agent. They delegated the visual mix and requested the sequence to-spec → to-tickets → implement-spec, with a **fresh context for each implementation ticket**.
 
-The current integration branch is `feat/operations-workspace`, based on the completed investigation branch. [Spec #4](https://github.com/mostafa21deyab/My-Startup/issues/4) is published and labelled ready-for-agent. Five vertical ticket drafts are prepared but **await the user's breakdown review**: compact recorded workspace → persistent team incidents/notifications → SOP-linked shared checklist/response plan → real read-only investigator (reuse #8) → bounded automatic incident-to-action loop. Do not claim these new capabilities are implemented.
+The current integration branch is `feat/operations-workspace`, based on the completed investigation branch. [Spec #4](https://github.com/mostafa21deyab/My-Startup/issues/4) is published and labelled ready-for-agent. The user approved the five-ticket breakdown and invoked `to-tickets`; all five are published as native sub-issues with native blocking links:
+
+1. [#14 — Compact recorded workspace](https://github.com/mostafa21deyab/My-Startup/issues/14), no blockers.
+2. [#15 — Persistent team incidents and notifications](https://github.com/mostafa21deyab/My-Startup/issues/15), blocked by #14.
+3. [#16 — SOP-linked shared checklist and response plan](https://github.com/mostafa21deyab/My-Startup/issues/16), blocked by #15.
+4. [#8 — Real read-only investigator](https://github.com/mostafa21deyab/My-Startup/issues/8), blocked by #16. The existing issue was reused and moved under #4; its obsolete dependency on the whole parent was replaced.
+5. [#17 — Bounded automatic incident-to-action loop](https://github.com/mostafa21deyab/My-Startup/issues/17), blocked by #8.
+
+All five are open and labelled ready-for-agent. #14–#16 belong to milestone M2; #8 and #17 belong to M3. #14 is the implementation frontier. Do not claim these new capabilities are implemented. Parent spec content and state were preserved during ticket publication.
 
 Confirmed vocabulary is now in the glossary: incident checklist from an approved SOP; multiple stakeholder recipients; shared response-team ownership with no mandatory individual coordinator. New reusable SOP authoring is separate. The real provider adapter is included in scope, but no provider key or model is configured locally. Never request a key in chat or describe a provider fixture as a live-model run.
 
 Prototype source: branch `prototype/operations-workspace`, commit `77d1d3e`, including its design notes. Reuse its visual ideas, not hardcoded incident rows, preview booleans or port-specific links. The selected mix uses its incident action view and compact inbox; the prototype itself remains separate from application code.
 
-Fresh workers should fetch #4 and their approved ticket, then read the glossary, ADR, relevant code/tests and a concise context pack. Spawn them without inherited conversation history. The local preparatory pack is `/private/tmp/embodiq-ops-worker-context.md`; proposed ticket bodies are `/private/tmp/embodiq-ops-ticket-T1.md` through `T5.md`. The agreed test boundary remains public dashboard HTTP behavior and the served workspace, with only the external model provider substituted in automated tests. No new interview or repeated test-seam permission is needed.
+Fresh workers should fetch #4 and their published ticket, then read the glossary, ADR, relevant code/tests and a concise context pack. Spawn them without inherited conversation history. The local preparatory pack is `/private/tmp/embodiq-ops-worker-context.md`; GitHub is authoritative for ticket bodies and dependencies. The agreed test boundary remains public dashboard HTTP behavior and the served workspace, with only the external model provider substituted in automated tests. No new interview or repeated test-seam permission is needed.
 
 The sections below describe the completed evidence foundation and earlier context. That implementation remains available in PR #13, stacked on PR #5; neither was merged during this session.
 
