@@ -233,3 +233,23 @@ change or liveness expiry from settling old evidence.
 
 Local validation after review corrections: **43 Python tests passed in 51.76
 seconds**. Final integrated browser checks and CI are recorded with PR #13.
+
+## Final integrated browser walkthrough
+
+On 2026-11-02, Chromium 156.0.8078.4 passed the committed browser checks against
+fresh real downstream observations: recorded timeline rendering, decoded source
+inspection, window refresh, visible gaps and truncation, quality and missing
+timestamps, overflow notices, escaping, empty/error states, mobile width and no
+JavaScript errors. Desktop and mobile captures were visually inspected. The main
+dashboard screenshot shows actual collected reports; quality/error fixtures in
+the browser checks are explicitly synthetic test inputs.
+
+A separate 24-second collection produced 59 reports, two detected coverage
+intervals and two downstream rule explanations, with no response truncation.
+After the collector stopped, the live assessment correctly showed collector
+stopped and machine unknown, while retaining the earlier running reports and
+interlock explanations. This is a recorded simulated experiment, not current
+machine health or a physical failure diagnosis.
+
+The user has not yet performed the personal coding exercise or demo walkthrough.
+Use the exercises above as the next small learning step.
