@@ -22,3 +22,13 @@ A source report that a monitored signal's value or quality has changed, or an in
 
 **Collection gap**:
 A period for which observation coverage is known to be interrupted or incomplete. It does not establish that the machine stopped or that no signal changed.
+
+**Throughput**:
+The number of parcels processed per unit of time, for a stated process boundary and measurement window.
+
+**Forecast**:
+An estimate of a future signal value or machine condition based on available evidence and stated assumptions. A forecast is an inference, not a source observation.
+_Avoid_: Observed fact, guaranteed outcome
+
+**Remaining useful life (RUL)**:
+The time or usage remaining until an asset reaches a defined end-of-life condition. A predicted RUL depends on available evidence and assumptions about future operation.
