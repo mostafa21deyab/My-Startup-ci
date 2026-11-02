@@ -1,3 +1,11 @@
+# Current operations state — ticket #17
+
+The complete local incident loop is implemented on the operations integration work: persisted facts-first stakeholder alerts, optional bounded real Responses investigation, shared source-linked checklists/team lifecycle, genuine configured-asset Overview and one-command keyless demo. Start with `uv run python -m embodiq demo` and [OPERATIONS-017](OPERATIONS-017.md) for the walkthrough, HTTP/lifecycle/allowance contract and measured validation. Default normal dashboard startup remains passive; default demo explicitly enables detection while keeping the provider **Not configured**. Provider keys/models remain private server settings. No genuine live-provider smoke occurred.
+
+Final #17 regression: 98 tests passed in 123.22 s under isolated CPython 3.12.14, including the provider transport compatibility correction and keyless/SIGINT demo lifecycle. Desktop/mobile keyless and external-provider-fixture browser checks passed; detailed results and screenshot paths are in OPERATIONS-017. Independent fresh Standards/Spec review and any single-worker review fixes are coordinator-owned next steps; PR readiness is not implied by this implementation handoff.
+
+The earlier sections below preserve original project context; their stage descriptions predate the integrated operations slices. Current contracts are OPERATIONS-014/015/016/008/017.
+
 # Embodiq Edge — continuation handoff
 
 Updated 2026-11-02. Read this before continuing planning or implementation in a new chat.
@@ -101,7 +109,7 @@ The original observation commits are `76fc3a9` and `ce8d6fe`; the investigation 
 - A 120.5-second process experiment stored 151 observations, including 11 scripted fault reports, and exercised simulator and collector restarts. See `docs/EXPERIMENT-001.md`.
 - Isolated browser QA covered normal/empty/bad-quality/error views, mobile width, escaping, and overflow warnings. Native browser access was denied; a fresh headless Chromium was used successfully.
 
-The investigation page follows the selected light industrial palette and prioritizes the timeline/gaps. The simulator's scheduled behavior is experimental input, not a credible degradation or life-prediction model. There is no facility-flow view, LLM investigation agent, trained prognostics model or tested Pi deployment yet. Do not describe those as implemented.
+The investigation page follows the selected light industrial palette and prioritizes the timeline/gaps. The simulator's scheduled behavior is experimental input, not a credible degradation or life-prediction model. A trained prognostics model and tested Pi deployment remain future work; later operations slices add the real bounded investigation adapter and configured-asset overview. Do not describe those as implemented.
 
 Run commands and scenario examples are in `README.md`; use `uv run python -m pytest -q` when application changes justify testing. `data/` contains ignored local evidence and is not required in a fresh clone. Check active listeners and process ownership before launching a dashboard or stopping processes; existing user sessions must be preserved. Temporary QA tooling and local preview processes are not deployment infrastructure.
 
@@ -125,7 +133,7 @@ Use three deterministic, clearly labelled simulated scenarios:
 2. Run command present, motor feedback absent: identify the mismatch and missing evidence. Include indistinguishable hidden causes to verify the tool admits it cannot identify the exact physical cause.
 3. Collection connection lost while the simulated machine may still operate: show missing coverage without calling it a machine stop.
 
-The implementation adds the signals needed for these cases and the parcel counter, keeping source observations separate from declared-rule explanations. Review fixes retain a quiet settled mismatch using actual collector monitoring records as timing evidence, and preserve a usable fault report even when Running is unusable. This is not a general root-cause engine. The broader dashboard remains milestone M2/#4, and a read-only investigation assistant remains milestone M3/#8; an agent/model/provider choice has not been made.
+The implementation adds the signals needed for these cases and the parcel counter, keeping source observations separate from declared-rule explanations. Review fixes retain a quiet settled mismatch using actual collector monitoring records as timing evidence, and preserve a usable fault report even when Running is unusable. This is not a general root-cause engine. The broader dashboard remains milestone M2/#4, and a read-only investigation assistant remains milestone M3/#8; later operations work selects the configurable OpenAI Responses adapter, with no model hardcoded.
 
 ## Evidence and open questions
 

@@ -31,14 +31,19 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
     investigations = Investigations(workflow, investigation_config)
+    from .watch import Watch
+    watch = Watch(workflow, investigations)
     write_token = secrets.token_urlsafe(32)
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             parsed = urlsplit(self.path)
-            if parsed.path in ("/api/incidents", "/api/procedures", "/api/agents") or parsed.path.startswith(("/api/incidents/", "/api/references/", "/api/investigations/")):
+            if parsed.path in ("/api/incidents", "/api/procedures", "/api/agents", "/api/overview") or parsed.path.startswith(("/api/incidents/", "/api/references/", "/api/investigations/")):
                 try:
-                    if parsed.path == "/api/agents":
-                        payload = investigations.view()
+                    if parsed.path == "/api/overview":
+                        from .workspace import operations_overview
+                        payload = operations_overview(workflow, live_assessment(path, Path(path).exists()))
+                    elif parsed.path == "/api/agents":
+                        payload = investigations.view() | {'watch': watch.view()}
                     elif parsed.path.startswith('/api/investigations/'):
                         payload = investigations.detail(parsed.path.removeprefix('/api/investigations/'))
                     elif parsed.path == "/api/procedures":
@@ -105,7 +110,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
 
         def do_POST(self):
             route = urlsplit(self.path).path
-            if route != "/api/incidents/sync" and not route.startswith(("/api/incidents/", "/api/notifications/")):
+            if route not in ("/api/watch", "/api/incidents/sync") and not route.startswith(("/api/incidents/", "/api/notifications/")):
                 self.send_error(501, "Evidence writes are unavailable")
                 return
             try:
@@ -129,7 +134,9 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                     raise WorkflowError("Invalid JSON object")
                 if not isinstance(body, dict):
                     raise WorkflowError("JSON body must be an object")
-                if route == "/api/incidents/sync":
+                if route == "/api/watch":
+                    payload = investigations.view() | {"watch": watch.configure(body)}
+                elif route == "/api/incidents/sync":
                     if set(body) - {"limit", "new_dataset"}:
                         raise WorkflowError("Unknown sync fields")
                     payload = workflow.sync(body.get("limit", 500), body.get("new_dataset", False))
@@ -172,9 +179,17 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
 
     class ApplicationServer(ThreadingHTTPServer):
         def server_close(self):
+            watch.close()
             investigations.close()
             super().server_close()
-    return ApplicationServer(("127.0.0.1", port), Handler)
+    try:
+        server = ApplicationServer(("127.0.0.1", port), Handler)
+    except BaseException:
+        watch.close()
+        investigations.close()
+        raise
+    watch.thread.start()
+    return server
 
 
 def serve(path, port=8080, **options):

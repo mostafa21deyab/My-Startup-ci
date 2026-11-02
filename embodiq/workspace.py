@@ -49,3 +49,34 @@ def recorded_workspace(evidence):
     return {"mode": "recorded", "available": evidence["available"],
             "generated_at": evidence["generated_at"], "window": investigation["window"],
             "sources": investigation["sources"], "events": events, "live": evidence["live"]}
+
+
+def operations_overview(workflow, live):
+    """Current configured assets plus full workflow aggregates, independent of display caps."""
+    counts = dict.fromkeys(('incidents', 'attention', 'recovered_follow_up', 'unread_notifications',
+                            'checklists', 'remaining_steps'), 0)
+    if workflow.path.exists():
+        with workflow.connection() as db:
+            row = db.execute('''SELECT count(*) AS incidents,
+                COALESCE(sum(json_extract(payload,'$.status')!='resolved'),0) AS attention,
+                COALESCE(sum(json_extract(payload,'$.status')!='resolved' AND
+                             json_extract(payload,'$.recovery')='reported'),0) AS recovered_follow_up
+                FROM incidents''').fetchone()
+            counts.update(dict(row))
+            counts['unread_notifications'] = db.execute("SELECT count(*) FROM notifications WHERE json_extract(payload,'$.read_at') IS NULL").fetchone()[0]
+            if db.execute("SELECT name FROM sqlite_master WHERE name='checklists'").fetchone():
+                counts['checklists'] = db.execute('SELECT count(*) FROM checklists').fetchone()[0]
+                counts['remaining_steps'] = db.execute("SELECT count(*) FROM checklists,json_each(checklists.payload,'$.steps') WHERE json_extract(json_each.value,'$.state')!='complete'").fetchone()[0]
+    sources = {(source['source'], source['endpoint']): source for source in live['sources']}
+    assets = []
+    for configured in workflow.config.get('assets', []):
+        observed = sources.pop((configured['source'], configured['endpoint']), None)
+        assets.append(configured | {
+            'name': configured.get('name') or configured['source'],
+            'configured': True,
+            'collection': observed['collection'] if observed else {'state': 'unavailable', 'label': 'No monitored collection reports'},
+            'machine': observed['machine'] if observed else {'state': 'unknown', 'label': 'Unknown', 'detail': 'No usable monitored reports for this configured asset.'}})
+    for observed in sources.values():
+        assets.append(observed | {'name': observed['source'], 'configured': False, 'location': None, 'demo': False})
+    return {'checked_at': live['checked_at'], 'assets': assets, 'counts': counts,
+            'metrics': {'throughput': 'unavailable', 'forecast': 'unavailable', 'orders': 'unavailable'}}

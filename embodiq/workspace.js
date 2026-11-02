@@ -6,7 +6,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, character => ({ 
 const badge = (text, tone = '') => `<span class="badge ${tone}">${escape(text)}</span>`;
 const time = value => value ? new Date(value).toLocaleTimeString('en-GB', { timeZone: 'UTC', hour12: false }) + ' UTC' : 'Time unavailable';
 const date = value => value ? new Date(value).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' }) : '';
-let data = null, workflowData = null, agentData = null, pending = false, live = null, liveReceived = 0;
+let data = null, workflowData = null, agentData = null, overviewData = null, pending = false, live = null, liveReceived = 0;
 
 function state() {
   const params = new URLSearchParams(location.search);
@@ -33,7 +33,7 @@ function filtered() {
     [event.title, event.source, event.endpoint, event.summary].some(value => value.toLocaleLowerCase().includes(query)));
 }
 function intro(title, description) {
-  const teamView = ['incidents','notifications','plans','checklists','agents'].includes(state().view);
+  const teamView = ['overview','incidents','notifications','plans','checklists','agents'].includes(state().view);
   return `<div class="intro"><div><h1>${escape(title)}</h1><p>${escape(description)}</p>${teamView ? '' : `<div class="recorded-window">${escape(date(data.window.start))} · ${escape(time(data.window.start))} – ${escape(time(data.window.end))}</div>`}</div>${badge(teamView ? 'Local workflow' : 'Recorded history', 'gray')}</div>`;
 }
 function render() {
@@ -45,15 +45,15 @@ function render() {
     if (link.dataset.view === selected.view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  $('nav-count').textContent = workflowData?.incidents.length || 0;
-  $('notification-count').textContent = workflowData?.notifications.filter(item => !item.read_at).length || '';
+  $('nav-count').textContent = overviewData?.counts.attention ?? 0;
+  $('notification-count').textContent = overviewData?.counts.unread_notifications || '';
   const warning = data.window.truncated ? '<p class="notice">Evidence response truncated. Some records are omitted; narrow the window in the detailed evidence view. Missing rows do not prove an event did not occur.</p>' : '';
   let content;
   if (selected.view === 'recorded') {
     content = intro('Recorded incidents', 'Inspect source events and their supporting evidence before using the saved team workflow.') + warning +
       `<div class="split"><section class="inbox" aria-label="Recorded event inbox"><div class="filters"><input type="search" aria-label="Search recorded events" placeholder="Search events or sources…" value="${escape(selected.q)}"><div class="filter-row"><select aria-label="Event type"><option value="">All events</option>${Object.entries(kinds).map(([kind, [label]]) => `<option value="${kind}"${kind === selected.kind ? ' selected' : ''}>${label}</option>`).join('')}</select><span id="result-count"></span></div></div><div id="event-list"></div></section><section id="detail" class="detail" aria-label="Selected recorded event"></section></div>`;
   } else if (selected.view === 'incidents') {
-    content = intro('Team incidents', 'Explicitly sync reports, review the facts, and respond as a shared team.') +
+    content = intro('Team incidents', 'Review collected facts and respond as a shared team. Detection settings are in Agents.') +
       `<div class="workflow-strip">${badge('Local workflow')}<span>${workflowData?.dataset ? 'History stays recorded. New monitored reports may notify configured stakeholders.' : 'Sync reports to attach this dataset. Existing reports import as recorded history.'}</span>${workflowData?.sync.more ? '<strong>More reports remain · sync the next bounded page.</strong>' : ''}<a href="${escape(url({view:'recorded', event:null}))}" data-route>Recorded source events ↗</a>${workflowData?.dataset ? '<details><summary>Dataset attachment</summary><p>Replacement files require a new recorded generation. Old references stay unavailable.</p><button type="button" data-attach>Attach as new recorded dataset</button></details>' : ''}</div>` +
       `<div class="split"><section class="inbox" aria-label="Team incident inbox"><div class="filters"><input type="search" aria-label="Search incidents" placeholder="Search incidents or sources…" value="${escape(selected.q)}"><div class="filter-row"><select aria-label="Incident status"><option value="">All statuses</option>${['open','acknowledged','resolved'].map(status => `<option value="${status}"${selected.status === status ? ' selected' : ''}>${status}</option>`).join('')}</select><span id="result-count"></span></div></div><div id="event-list"></div></section><section id="detail" class="detail" aria-label="Selected team incident"></section></div>`;
   } else if (['plans','checklists'].includes(selected.view)) {
@@ -63,13 +63,15 @@ function render() {
   } else if (selected.view === 'notifications') {
     const notifications = workflowData?.notifications || [];
     content = intro('Notifications', 'Facts-first local notifications for configured stakeholders. No external messages are sent.') +
-      `<section class="notifications">${notifications.map(item => `<article class="notification"><div>${badge(item.read_at ? 'Read' : 'Unread', item.read_at ? 'gray' : '')}<small>${escape(item.recipient)} · ${escape(item.response_team)}</small><h3><a href="${escape(item.href)}" data-route>${escape(item.title)}</a></h3><p>${escape(item.summary)}</p><small>${escape(item.asset_name || item.source)} · ${escape(item.location || 'Location not configured')}${item.demo_metadata ? ' · Demo metadata' : ''}</small><small>${escape(date(item.at))} · ${escape(time(item.at))}</small></div>${item.read_at ? `<small>Read by ${escape(item.read_by)}</small>` : `<button data-read="${item.id}" type="button">Mark read</button>`}</article>`).join('') || '<div class="empty"><h2>No notifications</h2><p>Recorded imports do not send live alerts. Configure stakeholder labels and sync new monitored reports to receive local notifications.</p></div>'}</section>`;
+      `<section class="notifications">${notifications.map(item => `<article class="notification"><div>${badge(item.read_at ? 'Read' : 'Unread', item.read_at ? 'gray' : '')}<small>${escape(item.recipient)} · ${escape(item.response_team)}</small><h3><a href="${escape(item.href)}" data-route>${escape(item.title)}</a></h3><p>${escape(item.summary)}</p><small>${escape(item.asset_name || item.source)} · ${escape(item.location || 'Location not configured')}${item.demo_metadata ? ' · Demo metadata' : ''}</small><small>${escape(date(item.at))} · ${escape(time(item.at))}</small>${item.investigation ? `<p>${badge('Investigation: ' + item.investigation.status,'gray')} <a href="${escape(url({view:'agents',event:item.incident_id}))}" data-route>Read report & activity →</a></p>` : ''}</div>${item.read_at ? `<small>Read by ${escape(item.read_by)}</small>` : `<button data-read="${item.id}" type="button">Mark read</button>`}</article>`).join('') || '<div class="empty"><h2>No notifications</h2><p>Recorded imports do not send live alerts. Configure stakeholder labels and sync new monitored reports to receive local notifications.</p></div>'}</section>`;
   } else if (selected.view === 'overview') {
-    content = intro('Recorded workspace', 'Sources and recorded events in the selected evidence window.') + warning +
-      `<div class="cards"><article class="card"><h3>Sources</h3><div class="metric">${data.sources.length}</div><p>Distinct source / endpoint pairs</p></article><article class="card"><h3>Recorded events</h3><div class="metric">${data.events.length}</div><p>Facts and rule interpretations</p></article><article class="card"><h3>Coverage gaps</h3><div class="metric">${data.events.filter(event => event.kind === 'coverage').length}</div><p>Unknown behavior during gaps</p></article></div><div class="source-grid">${data.sources.length ? data.sources.map(source => `<article class="source-card"><div class="eyebrow">Recorded source</div><h3>${escape(source.source)}</h3><p>${escape(source.endpoint)}</p><p>Location not configured</p><p>${source.observations.length} returned reports · ${source.gaps.length} detected gaps</p><a href="${escape(url({ view: 'recorded', q: source.source, event: null, kind: null }))}" data-route>Inspect recorded events →</a></article>`).join('') : emptyMessage()}</div><div id="current-assessment"></div>`;
+    const counts = overviewData?.counts;
+    content = intro('Operations overview', 'Configured assets, current reported state and saved team follow-up.') +
+      (counts ? `<div class="cards"><article class="card"><h3>Needs team attention</h3><div class="metric">${counts.attention}</div><p>Open or acknowledged · ${counts.incidents} total incidents</p></article><article class="card"><h3>Recovered · follow-up open</h3><div class="metric">${counts.recovered_follow_up}</div><p>Observed recovery does not resolve team work</p></article><article class="card"><h3>Shared response</h3><div class="metric">${counts.remaining_steps}</div><p>Remaining steps across ${counts.checklists} checklists · ${counts.unread_notifications} unread alerts</p></article></div>` : '<p class="notice">Workflow counts unavailable.</p>') +
+      `<div class="workflow-strip">${badge('Detection: ' + watchLabel(agentData?.watch?.status),'gray')}<a href="${escape(url({view:'agents',event:null}))}" data-route>Review detection & automatic allowance →</a><a href="${escape(url({view:'incidents',event:null}))}" data-route>Open team incidents →</a></div><div id="overview-assets" class="source-grid"></div><p class="notice">Throughput, forecasts and production orders are unavailable. No order or capacity inputs are configured.</p>`;
   } else if (selected.view === 'agents') {
     content = intro('Investigation agent', 'Bounded, read-only investigation of a saved incident. Human response stays separate.') +
-      `<div class="workflow-strip">${badge(agentData?.availability === 'configured' ? (agentData.environment === 'local_provider_fixture' ? 'Provider fixture' : 'Provider configured') : 'Not configured','gray')}<span>${agentData?.availability === 'configured' ? 'Manual starts only · 4 rounds · 8 tool calls · 60 seconds maximum' : 'Privately set OPENAI_API_KEY and EMBODIQ_OPENAI_MODEL on the server, then restart.'}</span></div><div class="split"><section class="inbox" aria-label="Investigation incident inbox"><div class="filters"><input type="search" aria-label="Search incidents" placeholder="Search incidents…" value="${escape(selected.q)}"><div class="filter-row"><span id="result-count"></span></div></div><div id="event-list"></div></section><section id="detail" class="detail" aria-label="Selected investigation"></section></div>`;
+      `${watchControls()}<div class="workflow-strip">${badge(agentData?.availability === 'configured' ? (agentData.environment === 'local_provider_fixture' ? 'Provider fixture' : 'Provider configured') : 'Not configured','gray')}<span>${agentData?.availability === 'configured' ? `${agentData.limits.max_rounds} rounds · ${agentData.limits.max_tools} reads · ${agentData.limits.deadline_seconds}s · ${agentData.limits.max_concurrent} concurrent / ${agentData.limits.max_pending} pending maximum` : 'Privately set OPENAI_API_KEY and EMBODIQ_OPENAI_MODEL on the server, then restart.'}</span></div><div class="split"><section class="inbox" aria-label="Investigation incident inbox"><div class="filters"><input type="search" aria-label="Search incidents" placeholder="Search incidents…" value="${escape(selected.q)}"><div class="filter-row"><span id="result-count"></span></div></div><div id="event-list"></div></section><section id="detail" class="detail" aria-label="Selected investigation"></section></div>`;
   }
   $('workspace').innerHTML = content;
   if (selected.view === 'recorded') {
@@ -87,6 +89,7 @@ function render() {
     });
     document.querySelector('[aria-label="Incident status"]')?.addEventListener('change', event => navigate({status:event.target.value,event:null}));
   }
+  renderWatchForm();
   renderLive();
 }
 function emptyMessage() {
@@ -103,7 +106,7 @@ function renderEvents() {
     event.preventDefault();
     const index = events.findIndex(item => item.id === event.target.closest('[data-event]')?.dataset.event);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? events.length - 1 : Math.max(0, Math.min(events.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
-    navigate({ event: events[next].id });
+    if (selected.event !== events[next].id) navigate({ event: events[next].id });
     document.querySelectorAll('[data-event]')[next].focus();
   };
   if (!current) {
@@ -133,7 +136,7 @@ function renderTeamEvents() {
     event.preventDefault();
     const index = incidents.findIndex(item => item.id === event.target.closest('[data-event]')?.dataset.event);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? incidents.length - 1 : Math.max(0,Math.min(incidents.length-1,index+(event.key === 'ArrowDown' ? 1 : -1)));
-    navigate({event:incidents[next].id}); document.querySelectorAll('[data-event]')[next].focus();
+    if (selected.event !== incidents[next].id) navigate({event:incidents[next].id}); document.querySelectorAll('[data-event]')[next].focus();
   };
   if (current || selected.event && !selected.q && !selected.status) renderTeamDetail(current?.id || selected.event);
   else $('detail').innerHTML = `<div class="empty"><h2>${selected.event ? 'Incident not in this inbox' : 'No saved incidents yet'}</h2><p>${selected.event ? 'Clear filters or choose an incident. Direct links remain available after reopening.' : 'Use Sync reports to import recorded history and process new reports. A stopped report alone does not establish failure.'}</p></div>`;
@@ -249,6 +252,7 @@ async function action(route, body) {
   } catch (error) { showError(error.message); }
 }
 function renderLive() {
+  renderOverviewAssets();
   const target = $('current-assessment');
   if (!target) return;
   const previous = target.querySelector('details')?.open;
@@ -267,7 +271,7 @@ async function refresh() {
   try {
     const params = new URLSearchParams(location.search), query = new URLSearchParams();
     for (const key of ['start', 'end', 'limit']) if (params.has(key)) query.set(key, params.get(key));
-    const results = await Promise.allSettled([readJSON('/api/workspace?' + query),readJSON('/api/incidents'),readJSON('/api/agents')]);
+    const results = await Promise.allSettled([readJSON('/api/workspace?' + query),readJSON('/api/incidents'),readJSON('/api/agents'),readJSON('/api/overview')]);
     if (results[0].status === 'fulfilled') {
       data = results[0].value; live = data.live; liveReceived = performance.now();
     } else {
@@ -278,6 +282,8 @@ async function refresh() {
     else showError('Saved workflow unavailable. ' + results[1].reason.message);
     if (results[2].status === 'fulfilled') agentData = results[2].value;
     else showError('Investigator status unavailable. ' + results[2].reason.message);
+    overviewData = results[3].status === 'fulfilled' ? results[3].value : null;
+    $('background-status').textContent = '';
     $('loading').hidden = true; $('workspace').hidden = false; render();
   } catch (error) {
     $('loading').hidden = true; $('error').hidden = false;
@@ -319,13 +325,53 @@ document.addEventListener('click', async event => {
   }
 });
 window.addEventListener('popstate', render);
+let backgroundPending = false;
 setInterval(async () => {
+  if (backgroundPending || pending) return;
+  backgroundPending = true;
   try {
-    const response = await fetch('/api/evidence', { cache: 'no-store', signal: AbortSignal.timeout(3000) });
-    if (!response.ok) throw new Error();
-    live = (await response.json()).live; liveReceived = performance.now();
+    const [evidence, workflow, agents, overview] = await Promise.all([
+      readJSON('/api/evidence'),readJSON('/api/incidents'),readJSON('/api/agents'),readJSON('/api/overview')]);
+    live = evidence.live; liveReceived = performance.now();
+    const changed = JSON.stringify(workflowData) !== JSON.stringify(workflow) ||
+      agentFingerprint(agentData) !== agentFingerprint(agents) || JSON.stringify(overviewData?.counts) !== JSON.stringify(overview.counts);
+    const editing = document.activeElement?.matches('input,textarea,select') || $('evidence-dialog').open;
+    if (changed && editing) $('background-status').textContent = 'New workflow updates · Refresh when ready';
+    else {
+      workflowData = workflow; agentData = agents; overviewData = overview;
+      if (changed) { $('background-status').textContent = ''; render(); }
+    }
+    // Current assessment remains separate and expires even while a team form is being edited.
+    if (!editing) overviewData = overview;
   } catch { live = null; }
-  renderLive();
+  finally { backgroundPending = false; renderLive(); }
 }, 2000);
 setInterval(renderLive, 1000);
 refresh();
+
+function renderOverviewAssets() {
+  const target = $('overview-assets');
+  if (!target) return;
+  const stale = !live || (performance.now() - liveReceived) / 1000 > (live.expiry_seconds || 6);
+  target.innerHTML = (overviewData?.assets || []).map(asset => `<article class="source-card"><div class="eyebrow">${asset.configured ? 'Configured asset' : 'Unconfigured observed source'}${asset.demo ? ' · FICTIONAL DEMO' : ''}</div><h3>${escape(asset.name)}</h3><p>${escape(asset.location || 'Location not configured')}</p><div class="live-states">${badge('Machine: ' + (stale ? 'Unknown' : asset.machine.label), !stale && asset.machine.state === 'fault' ? 'red' : 'gray')}${badge('Collection: ' + (stale ? 'Status unavailable' : asset.collection.label),'gray')}</div><p>${escape(stale ? 'Awaiting current monitored evidence.' : asset.machine.detail)}</p><small>${escape(asset.source)} · ${escape(asset.endpoint)}</small><a href="${escape(url({view:'incidents',q:asset.name,event:null}))}" data-route>Team incidents →</a></article>`).join('') || '<div class="empty"><h2>No assets configured</h2><p>Configure asset names and locations on the server. Unreported assets remain unknown.</p></div>';
+}
+function watchControls() {
+  const watch = agentData?.watch;
+  if (!watch) return '<p class="notice">Detection settings unavailable.</p>';
+  return `<section class="watch-controls"><div class="section-label"><h2>Detection & automatic investigation</h2>${badge(watchLabel(watch.status),'gray')}</div><p>Detection reads up to ${watch.sync_limit} new collected records every ${watch.interval_seconds}s, including when this browser is closed. Existing history stays recorded.</p><form id="watch-form"><label><input type="checkbox" name="enabled"${watch.enabled ? ' checked' : ''}> Watch new collected events</label><label><input type="checkbox" name="automatic"${watch.automatic ? ' checked' : ''}${agentData.availability !== 'configured' ? ' disabled' : ''}> Automatically investigate new eligible live episodes</label><label>Total automatic attempt allowance <input type="number" name="limit" min="1" max="100" value="${watch.limit}" required></label><button type="submit">Save watch settings</button></form><p role="status">${watch.used} attempts used · ${watch.remaining} remaining · ${watch.limit} total. Failures and interrupted attempts consume allowance. Manual starts use the shared queue and remain available when configured.</p><small>Enabling excludes earlier events. Allowance persists across restarts and toggles; increasing it permits future episodes. No automatic retries. ${escape(watch.last_sync ? 'Last sync: ' + time(watch.last_sync) : 'No background sync in this session.')}</small>${watch.error ? `<p class="source-warning" role="alert">${escape(watch.error)} · explicit attachment is required for replaced evidence.</p>` : ''}<details><summary>Automatic attempt receipts · ${watch.attempts.length}</summary>${watch.attempts.map(attempt => `<p><a href="${escape(url({view:'agents',event:attempt.incident_id}))}" data-route>Incident investigation</a> · ${escape(time(attempt.at))} · ${escape(attempt.error || (attempt.run_id ? 'Attempt dispatched; see persisted run status' : 'Claim retained; no automatic retry'))}</p>`).join('') || '<p>No automatic attempts.</p>'}</details></section>`;
+}
+function renderWatchForm() {
+  $('watch-form')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    await action('/api/watch', {enabled:form.has('enabled'),automatic:form.has('automatic'),limit:Number(form.get('limit'))});
+  });
+}
+
+function agentFingerprint(info) {
+  if (!info) return '';
+  const watch = {...info.watch}; delete watch.last_sync;
+  return JSON.stringify({availability:info.availability,watch,runs:info.runs.map(run => [run.id,run.status,run.rounds,run.tool_calls])});
+}
+
+function watchLabel(status) { return ({off:'Off',detection_only:'Detection only',automatic:'Automatic investigations enabled',automatic_unavailable:'Automatic investigation unavailable'})[status] || 'Unavailable'; }

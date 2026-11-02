@@ -26,6 +26,16 @@ Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/). From this repository
 uv sync --locked --group dev
 ```
 
+For the complete beginner walkthrough, run one command:
+
+```sh
+uv run python -m embodiq demo
+```
+
+Open its printed URL. The command owns a real fictional simulator, collector and dashboard on free ports, with fresh temporary data/config. Open Notifications → the fault incident → Plans, enter a local actor label, inspect the fictional source, create a shared checklist and complete the first review step. The fault clears after twelve seconds while team response stays open. **Exercise:** explain why source recovery does not resolve the incident or complete its remaining checklist; record your conclusion in the outcome note. The default investigator shows **Not configured**, ignores inherited provider settings and makes no provider calls. Ctrl-C stops its owned resources and retains the printed evidence directory. See the [connected walkthrough and automatic-mode contract](docs/OPERATIONS-017.md).
+
+The separate-process commands below are useful when inspecting collection independently.
+
 Terminal 1 — start the simulated conveyor:
 
 ```sh
@@ -51,7 +61,7 @@ Or open the operations workspace:
 uv run python -m embodiq dashboard
 ```
 
-Visit [http://127.0.0.1:8080](http://127.0.0.1:8080). **Sync reports** explicitly imports bounded source records into saved **Team incidents**; **Refresh** only reads. Existing history creates no live alerts. New monitored episodes can notify multiple configured stakeholders, and the team can acknowledge or resolve with a local actor label and outcome note. Recovery remains separate from team resolution. **Notifications** deep-link to incidents and retain read state. **Overview** and **Recorded source events** keep the recorded evidence view; **Plans** and **Checklists** show saved incident response and shared procedure-linked steps. Add `--procedure-catalog examples/procedures.demo.json` to review the clearly fictional demo source; missing/unsuitable sources show **Procedure needed**. **Agents** can run bounded real investigations after private server-side `OPENAI_API_KEY` and explicit `EMBODIQ_OPENAI_MODEL` configuration. Without either, it shows Not configured and makes no provider call. Reports retain scoped citations and source-linked suggestions awaiting human action. See [the checklist walkthrough](docs/OPERATIONS-016.md) and [investigator setup and opt-in live smoke](docs/OPERATIONS-008.md). No model result is simulated.
+Visit [http://127.0.0.1:8080](http://127.0.0.1:8080). **Sync reports** explicitly imports bounded source records into saved **Team incidents**; **Refresh** only reads. Existing history creates no live alerts. New monitored episodes can notify multiple configured stakeholders, and the team can acknowledge or resolve with a local actor label and outcome note. Recovery remains separate from team resolution. **Notifications** deep-link to incidents and retain read state. **Overview** shows configured assets, current known/unknown assessment and full workflow attention/progress counts; **Recorded source events** keeps the recorded evidence view; **Plans** and **Checklists** show saved incident response and shared procedure-linked steps. Add `--procedure-catalog examples/procedures.demo.json` to review the clearly fictional demo source; missing/unsuitable sources show **Procedure needed**. **Agents** exposes explicit server-owned detection and an optional persistent automatic attempt allowance, off by default. Enabling automatic mode excludes earlier history and uses each eligible live episode at most once; failures consume its allowance. Manual starts can run bounded real investigations after private server-side `OPENAI_API_KEY` and explicit `EMBODIQ_OPENAI_MODEL` configuration. Without either, it shows Not configured and makes no provider call. Reports retain scoped citations and source-linked suggestions awaiting human action. See [the checklist walkthrough](docs/OPERATIONS-016.md) and [investigator setup and opt-in live smoke](docs/OPERATIONS-008.md). No model result is simulated.
 
 For labelled fictional machine/location/team metadata and two notification recipients, run `uv run python -m embodiq dashboard --workspace-config examples/workspace.demo.json`. Set `--workflow-db PATH` to reuse a specific workflow file; the default is `<evidence-db>.workflow.sqlite`. See the [team incident walkthrough, HTTP contracts and learning exercise](docs/OPERATIONS-015.md).
 

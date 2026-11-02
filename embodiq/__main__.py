@@ -39,6 +39,9 @@ def main():
         command.add_argument("--db", default="data/observations.sqlite")
         if name in ("recent", "diagnostics"):
             command.add_argument("--limit", type=int, default=20)
+    walkthrough = commands.add_parser("demo", help="One owned fictional simulator/collector/workspace walkthrough (keyless by default)")
+    walkthrough.add_argument("--live-investigation", action="store_true", help="Explicit opt-in to the privately configured real provider, with one automatic attempt")
+    walkthrough.add_argument("--duration", type=positive, help="Stop this owned demo after this many seconds (default: Ctrl-C)")
     args = parser.parse_args()
     if hasattr(args, "endpoint"):
         endpoint = urlparse(args.endpoint)
@@ -55,7 +58,10 @@ def main():
         parser.error("--port must be between 1 and 65535")
     logging.basicConfig(level=logging.WARNING)
     try:
-        if args.command == "simulate":
+        if args.command == "demo":
+            from .demo import demo
+            asyncio.run(demo(args.live_investigation, args.duration))
+        elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario))
         elif args.command == "collect":
             async def run():

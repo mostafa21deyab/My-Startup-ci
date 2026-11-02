@@ -92,7 +92,7 @@ class OpenAIResponses:
                 if not 200 <= response.status < 300:
                     raise InvestigationFailure('Provider HTTP request failed')
                 data = bytearray()
-                while True:
+                while not response.isclosed():
                     transport_socket.settimeout(remaining())
                     chunk = response.read1(min(8192, 262145 - len(data)))
                     data.extend(chunk)
@@ -175,8 +175,10 @@ class Investigations:
 
     def interrupt(self):
         if self.has_runs():
-            with self.workflow.connection(True) as db:
-                db.execute("UPDATE investigation_runs SET status='interrupted', error='Application stopped; start a new run explicitly', finished_at=? WHERE status IN ('queued','running')", (utc_now(),))
+            with self.workflow.connection() as db:
+                identifiers = [row[0] for row in db.execute("SELECT id FROM investigation_runs WHERE status IN ('queued','running')")]
+            for identifier in identifiers:
+                self.update(identifier, status='interrupted', error='Application stopped; start a new run explicitly', finished_at=utc_now())
 
     def close(self):
         with self.lock:
@@ -287,8 +289,18 @@ class Investigations:
         with self.workflow.connection(True) as db:
             if deadline is not None and time.monotonic() >= deadline:
                 raise InvestigationFailure('Investigation deadline exceeded')
-            return db.execute('UPDATE investigation_runs SET ' + ','.join(key + '=?' for key in fields) +
+            changed = db.execute('UPDATE investigation_runs SET ' + ','.join(key + '=?' for key in fields) +
                               " WHERE id=? AND status IN ('queued','running')", (*fields.values(), run_id)).rowcount
+            if changed and 'status' in fields:
+                incident_id = db.execute('SELECT incident_id FROM investigation_runs WHERE id=?', (run_id,)).fetchone()[0]
+                for row in db.execute('SELECT * FROM notifications WHERE incident_id=?', (incident_id,)).fetchall():
+                    payload = json.loads(row['payload'])
+                    payload['investigation'] = {'run_id': run_id, 'status': fields['status']}
+                    db.execute('UPDATE notifications SET payload=?,version=version+1 WHERE id=?', (encode(payload), row['id']))
+                db.execute('INSERT INTO activity(incident_id,actor,action,at,note) VALUES(?,?,?,?,?)',
+                           (incident_id, 'Investigation agent', 'investigation ' + fields['status'], utc_now(),
+                            'Read-only model investigation; original factual alert retained.'))
+            return changed
 
     def tool(self, name, args, context):
         if name not in TOOL_ARGUMENTS:

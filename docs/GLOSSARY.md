@@ -58,3 +58,6 @@ An explicit team decision to close operational follow-up, with an actor and outc
 
 **Recorded import**:
 Evidence already present when a dataset is attached to the workspace. It remains historical context rather than a new live alert.
+
+**Automatic investigation allowance**:
+The total number of new live incident episodes the team has permitted the investigator to attempt automatically. A failed or interrupted attempt still uses that allowance; it does not imply a completed report or a financial spending limit.
