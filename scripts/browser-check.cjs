@@ -22,7 +22,8 @@ const { chromium } = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwrigh
     await page.waitForFunction(() => !document.getElementById('refresh').disabled);
     assert(await page.getByRole('heading', { name: 'Timeline and missing coverage' }).isVisible());
     assert(await page.locator('.timeline').count() > 0);
-    await page.locator('.timeline circle').first().click();
+    await page.locator('.timeline circle').first().focus();
+    await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.getElementById('inspection-data').textContent.includes('decoded_datavalue'));
     await page.getByRole('button', { name: 'Latest recorded window' }).click();
     await page.waitForFunction(() => !document.getElementById('refresh').disabled);

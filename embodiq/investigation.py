@@ -1,8 +1,77 @@
 """Present recorded evidence without converting missing coverage into a stop."""
 
 from datetime import datetime, timedelta, timezone
+import json
 
-from .store import latest_recorded_time, recorded_window, utc_now
+from .collector import HEARTBEAT_INTERVAL
+from .store import live_evidence, recorded_time, recorded_window, utc_now
+
+LIVENESS_EXPIRY = 6
+
+
+def live_assessment(path, available):
+    checked_at = utc_now()
+    now = parse_time(checked_at)
+    sources = []
+    for evidence in live_evidence(path) if available else []:
+        event, heartbeat = evidence["event"], evidence["heartbeat"]
+        source = {"source": evidence["source"], "endpoint": evidence["endpoint"],
+                  "session_id": event.get("session_id") if event else None,
+                  "collection": {"state": "unavailable", "label": "Collector status unavailable",
+                                 "last_heartbeat_at": heartbeat["recorded_at"] if heartbeat else None},
+                  "machine": unknown_machine("No usable monitored session", "unavailable")}
+        if event and event["kind"] in ("coverage_interrupted", "collector_stopped"):
+            lost = event["kind"] == "coverage_interrupted"
+            source["collection"].update(state="lost" if lost else "stopped",
+                                        label="Connection lost (reported)" if lost else "Collector stopped (reported)")
+        elif source["session_id"]:
+            age = (now - parse_time(heartbeat["recorded_at"])).total_seconds() if heartbeat else None
+            event_age = (now - parse_time(event["recorded_at"])).total_seconds()
+            if event["kind"] == "subscribed" and age is not None and 0 <= age <= LIVENESS_EXPIRY:
+                source["collection"].update(state="connected", label="Connected (monitored)")
+                source["machine"] = reported_machine(evidence["observations"])
+            elif event["kind"] in ("connection_started", "subscribed") and heartbeat is None and 0 <= event_age <= LIVENESS_EXPIRY:
+                source["collection"].update(state="connecting", label="Awaiting subscription monitoring")
+            else:
+                source["collection"].update(state="stale", label="Collector status out of date")
+        sources.append(source)
+    return {"checked_at": checked_at, "heartbeat_interval_seconds": HEARTBEAT_INTERVAL,
+            "expiry_seconds": LIVENESS_EXPIRY, "sources": sources}
+
+
+def unknown_machine(detail, reason):
+    return {"state": "unknown", "label": "Unknown", "reason": reason,
+            "detail": detail, "evidence_ids": []}
+
+
+def reported_machine(observations):
+    reports = {}
+    for name in ("Running", "FaultCode"):
+        candidates = [row for row in observations if row["signal"] == name]
+        if len(candidates) > 1:
+            return unknown_machine("Multiple signal identities require review", "conflicting_evidence")
+        if candidates:
+            reports[name] = candidates[0]
+    def usable(row):
+        return row.get("status_code") is not None and row["status_code"] >> 30 == 0
+    if any(not usable(row) or json.loads(row["value_json"]) is None for row in reports.values()):
+        return unknown_machine("Bad, uncertain or missing values require review", "unusable_evidence")
+    fault = json.loads(reports["FaultCode"]["value_json"]) if "FaultCode" in reports else None
+    running = json.loads(reports["Running"]["value_json"]) if "Running" in reports else None
+    if fault is not None and (type(fault) is not int or fault < 0):
+        return unknown_machine("Fault code value requires review", "unusable_evidence")
+    if fault:
+        return {"state": "fault", "label": "Fault reported", "fault_code": fault,
+                "detail": "A reported fault does not identify its physical cause.",
+                "evidence_ids": [reports["FaultCode"]["id"]]}
+    if running is None or fault is None:
+        return unknown_machine("Awaiting usable machine data from this subscription", "awaiting_data")
+    if type(running) is not bool:
+        return unknown_machine("Running value requires review", "unusable_evidence")
+    return {"state": "running" if running else "stopped",
+            "label": "Running (reported)" if running else "Stopped (reported)",
+            "detail": "Reported state; a stopped report alone does not establish failure.",
+            "evidence_ids": [reports["Running"]["id"], reports["FaultCode"]["id"]]}
 
 
 def parse_time(value):
@@ -18,8 +87,12 @@ def parse_time(value):
 def recorded_investigation(path, available, start=None, end=None, limit=500):
     if not 1 <= limit <= 2000:
         raise ValueError("Evidence limit must be between 1 and 2000")
-    end_time = parse_time(end or (latest_recorded_time(path) if available else None) or utc_now())
+    end_time = parse_time(end or (recorded_time(path) if available else None) or utc_now())
     start_time = parse_time(start) if start else end_time - timedelta(minutes=15)
+    if not start and available:
+        earliest = recorded_time(path, latest=False)
+        if earliest and parse_time(earliest) <= end_time:
+            start_time = max(start_time, parse_time(earliest))
     if start_time > end_time:
         raise ValueError("Evidence window start must not be after its end")
     start, end = start_time.isoformat(), end_time.isoformat()

@@ -139,6 +139,21 @@ def test_http_inspects_original_decoded_observation_without_writes(tmp_path):
             assert error.value.code == status
 
 
+def test_automatic_recorded_window_fits_a_short_experiment(tmp_path):
+    path = tmp_path / "short.sqlite"
+    store = Store(path)
+    for received_at, running in (("2026-11-02T10:00:00+00:00", True),
+                                 ("2026-11-02T10:02:00+00:00", False)):
+        store.observe("sim", "local", NAMESPACE, "Running", "Running",
+                      ua.DataValue(ua.Variant(running)), received_at)
+    store.close()
+    with dashboard(path) as url:
+        with urlopen(url + "/api/evidence") as response:
+            window = json.load(response)["investigation"]["window"]
+    assert window["start"] == "2026-11-02T10:00:00+00:00"
+    assert window["end"] == "2026-11-02T10:02:00+00:00"
+
+
 def test_http_window_keeps_original_gap_boundary_and_exposes_truncation(tmp_path, monkeypatch):
     path = tmp_path / "window.sqlite"
     store = Store(path)

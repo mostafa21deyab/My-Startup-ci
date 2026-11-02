@@ -81,8 +81,11 @@ async def test_http_gap_survives_transport_recovery_while_machine_keeps_operatin
                         with urlopen(url + "/api/evidence") as response:
                             return json.load(response)
                     await eventually(lambda: len(evidence()["latest"]) == 3)
+                    await eventually(lambda: evidence()["live"]["sources"][0]["machine"]["state"] == "running")
+                    initial_session = evidence()["live"]["sources"][0]["session_id"]
                     enable(False)
                     await eventually(lambda: any(row["kind"] == "coverage_interrupted" for row in evidence()["diagnostics"]))
+                    assert evidence()["live"]["sources"][0]["machine"]["state"] == "unknown"
                     # Internal machine updates remain possible while its collection link is cut.
                     await nodes["MotorTemperature"].write_value(ua.DataValue(ua.Variant(777.0, ua.VariantType.Double)))
                     await asyncio.sleep(0.2)
@@ -95,6 +98,8 @@ async def test_http_gap_survives_transport_recovery_while_machine_keeps_operatin
                     previous = max(row["id"] for row in source["observations"])
                     enable(True)
                     await eventually(lambda: any(row["id"] > previous for row in evidence()["latest"]))
+                    await eventually(lambda: evidence()["live"]["sources"][0]["machine"]["state"] == "running")
+                    assert evidence()["live"]["sources"][0]["session_id"] != initial_session
                     await eventually(lambda: any(row["end"] is not None for row in evidence()["investigation"]["sources"][0]["gaps"]))
             finally:
                 stop.set()

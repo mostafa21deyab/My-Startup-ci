@@ -45,11 +45,15 @@ class Store:
                 kind TEXT NOT NULL, recorded_at TEXT NOT NULL, detail TEXT NOT NULL
             );
         """)
+        for table in ("observations", "collection_diagnostics"):
+            if "session_id" not in {row[1] for row in self.db.execute(f"PRAGMA table_info({table})")}:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN session_id TEXT")
+        self.db.commit()
 
     def close(self):
         self.db.close()
 
-    def observe(self, source, endpoint, namespace, node_id, signal, value, received_at=None):
+    def observe(self, source, endpoint, namespace, node_id, signal, value, received_at=None, session_id=None):
         variant = value.Value
         displayed = variant.Value if variant else None
         if isinstance(displayed, float) and not math.isfinite(displayed):
@@ -57,20 +61,26 @@ class Store:
         with self.db:
             self.db.execute("""INSERT INTO observations
                 (source, endpoint, namespace_uri, node_id, signal, value_json, value_type,
-                 status_code, source_timestamp, server_timestamp, received_at, raw_datavalue)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
+                 status_code, source_timestamp, server_timestamp, received_at, raw_datavalue, session_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
                 source, endpoint, namespace, node_id, signal,
                 json.dumps(displayed, allow_nan=False),
                 variant.VariantType.name if variant else "Null",
                 value.StatusCode.value if value.StatusCode is not None else None,
                 timestamp(value.SourceTimestamp), timestamp(value.ServerTimestamp),
-                received_at or utc_now(), struct_to_binary(value)))
+                received_at or utc_now(), struct_to_binary(value), session_id))
 
-    def diagnostic(self, source, endpoint, kind, detail):
+    def diagnostic(self, source, endpoint, kind, detail, session_id=None):
         with self.db:
             self.db.execute("""INSERT INTO collection_diagnostics
-                (source, endpoint, kind, recorded_at, detail) VALUES (?, ?, ?, ?, ?)""",
-                (source, endpoint, kind, utc_now(), detail))
+                (source, endpoint, kind, recorded_at, detail, session_id) VALUES (?, ?, ?, ?, ?, ?)""",
+                (source, endpoint, kind, utc_now(), detail, session_id))
+
+
+def observation_columns(db):
+    # The dashboard can still inspect old saved databases without migrating them.
+    present = {row[1] for row in db.execute("PRAGMA table_info(observations)")}
+    return OBSERVATION_COLUMNS + (", session_id" if "session_id" in present else ", NULL AS session_id")
 
 
 def read_rows(path, table, limit=20, latest=False):
@@ -79,7 +89,7 @@ def read_rows(path, table, limit=20, latest=False):
     uri = Path(path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.row_factory = sqlite3.Row
-        columns = "*" if table == "collection_diagnostics" else OBSERVATION_COLUMNS
+        columns = "*" if table == "collection_diagnostics" else observation_columns(db)
         where = ""
         if latest and table == "observations":
             where = ("WHERE id IN (SELECT MAX(id) FROM observations "
@@ -97,7 +107,7 @@ def recorded_window(path, start, end, limit):
         result = {}
         truncated = False
         for table, column in (("observations", "received_at"), ("collection_diagnostics", "recorded_at")):
-            columns = OBSERVATION_COLUMNS if table == "observations" else "*"
+            columns = observation_columns(db) if table == "observations" else "*"
             rows = [dict(row) for row in db.execute(
                 f"SELECT {columns} FROM {table} WHERE julianday({column}) BETWEEN julianday(?) AND julianday(?) "
                 f"ORDER BY julianday({column}) DESC, id DESC LIMIT ?", (start, end, limit + 1))]
@@ -130,12 +140,46 @@ def recorded_window(path, start, end, limit):
         return result
 
 
-def latest_recorded_time(path):
+def live_evidence(path):
+    """A consistent latest session and its reports, independent of history caps."""
     uri = Path(path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        session_columns = all("session_id" in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                              for table in ("observations", "collection_diagnostics"))
+        identities = db.execute("SELECT source, endpoint FROM observations UNION "
+                                "SELECT source, endpoint FROM collection_diagnostics ORDER BY source, endpoint").fetchall()
+        result = []
+        for identity in identities:
+            source, endpoint = identity
+            event = db.execute("SELECT * FROM collection_diagnostics WHERE source=? AND endpoint=? "
+                               "AND kind IN ('collector_started','connection_started','subscribed',"
+                               "'coverage_interrupted','collector_stopped') ORDER BY id DESC LIMIT 1",
+                               (source, endpoint)).fetchone()
+            item = {"source": source, "endpoint": endpoint, "event": dict(event) if event else None,
+                    "heartbeat": None, "observations": []}
+            session = item["event"].get("session_id") if item["event"] else None
+            if session_columns and session:
+                heartbeat = db.execute("SELECT * FROM collection_diagnostics WHERE source=? AND endpoint=? "
+                                       "AND session_id=? AND kind='collector_heartbeat' ORDER BY id DESC LIMIT 1",
+                                       (source, endpoint, session)).fetchone()
+                item["heartbeat"] = dict(heartbeat) if heartbeat else None
+                item["observations"] = [dict(row) for row in db.execute(
+                    f"SELECT {observation_columns(db)} FROM observations WHERE id IN ("
+                    "SELECT MAX(id) FROM observations WHERE source=? AND endpoint=? AND session_id=? "
+                    "GROUP BY namespace_uri,node_id)", (source, endpoint, session))]
+            result.append(item)
+        return result
+
+
+def recorded_time(path, latest=True):
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        order = "DESC" if latest else "ASC"
         row = db.execute("SELECT time FROM (SELECT received_at AS time FROM observations UNION ALL "
                          "SELECT recorded_at AS time FROM collection_diagnostics) "
-                         "ORDER BY julianday(time) DESC LIMIT 1").fetchone()
+                         f"ORDER BY julianday(time) {order} LIMIT 1").fetchone()
         return row[0] if row else None
 
 

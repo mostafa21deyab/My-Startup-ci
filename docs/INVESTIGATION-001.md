@@ -32,7 +32,8 @@ and the label states that machine behavior there is unknown.
 Run the existing simulator and collector, then start the dashboard against their
 database. Select **Latest recorded window** to inspect the latest 15 minutes of
 stored evidence. This also works for a saved experiment whose last evidence is old.
-Window inputs use the browser's local time; the plotted axis and displayed evidence
+Short experiments automatically fit their actual recorded extent, up to the latest
+15 minutes. Explicitly entered windows are preserved. Window inputs use the browser's local time; the plotted axis and displayed evidence
 timestamps identify UTC and their clock domain.
 
 The evidence HTTP response preserves its existing fields and adds an
@@ -67,7 +68,7 @@ restoration closes this diagnostic interval; it is not proof that all machine
 observations had arrived by then or that coverage was complete. There is no
 backfill, exact interruption-start measurement, atomic signal snapshot or guarantee
 of complete change history. Current collector liveness and recovery eligibility
-are a separate increment in #10. These simulation results do not validate behavior
+are implemented separately in #10 as described below. These simulation results do not validate behavior
 on a real conveyor or establish a physical failure cause.
 
 ## Learning checkpoint
@@ -76,3 +77,41 @@ The user can change the expected screen wording for the missing interval or help
 write an assertion that recovery keeps the earlier gap visible. The important
 distinction is between a newly received running report and evidence of running
 throughout an unobserved interval.
+
+## Live collection and recovery · ticket #10
+
+The evidence response now also provides a separate `live` assessment. It is not an
+interpretation of the selected historical window. Collection and machine state are
+shown separately, with the assessment time and inspectable supporting report IDs.
+
+Each connection attempt has a new subscription-session identity. Observations and
+diagnostics retain this identity in nullable additive columns; the dashboard can
+still inspect older saved databases read-only without migrating them. Reports from
+an earlier session cannot establish machine state after a recovered connection.
+
+The collector records monitoring liveness every two seconds while checking its
+subscription. The display expires monitoring after six seconds. These are display
+parameters, not guarantees of exact detection or complete observation coverage.
+An unchanged signal can remain a usable latest report while collection monitoring
+continues; its age is distinct from collector liveness. Missing, bad, uncertain or
+conflicting state reports remain unresolved. Stopped is distinct from a reported
+fault, and a reported fault does not identify its physical cause.
+
+The compact live summary refreshes independently every two seconds while the
+recorded timeline stays on the chosen window. A local expiry timer prevents a
+connected badge from surviving indefinitely if requests stall. Failed status
+requests clear any current-state implication while leaving earlier evidence
+inspectable. Recovery never fills or removes the prior collection gap.
+
+The real TCP interruption check now verifies unknown state during loss, usable
+running reports after recovery, and a changed session identity. A separate test
+starts a real collector process, kills it without a shutdown report and checks
+expiry through the public HTTP interface using controlled display time. Focused
+HTTP cases cover awaiting recovered-session data, bad/uncertain quality, normal
+stopped and explicit fault reports, quiet signals with fresh monitoring, separate
+sources, conflicting identities and old saved-database compatibility.
+
+For a manageable coding contribution, the user can add an assertion to the
+recovery walkthrough that an awaiting-data assessment has no supporting report
+IDs. This checks that earlier-session evidence has not silently become evidence
+for a recovered machine state. Predict the result first, then run that test.

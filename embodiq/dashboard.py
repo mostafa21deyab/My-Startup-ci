@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .investigation import recorded_investigation
+from .investigation import live_assessment, recorded_investigation
 from .store import read_observation, read_rows, utc_now
 
 
@@ -19,6 +19,7 @@ def evidence(path, start=None, end=None, limit=500):
         "recent": read_rows(path, "observations") if available else [],
         "diagnostics": read_rows(path, "collection_diagnostics") if available else [],
         "investigation": recorded_investigation(path, available, start, end, limit),
+        "live": live_assessment(path, available),
     }
 
 

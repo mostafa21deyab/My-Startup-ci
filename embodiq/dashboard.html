@@ -21,6 +21,7 @@ input{background:white;border:1px solid #CCD2D3;border-radius:4px;padding:7px;ma
 .source{padding:20px;border-bottom:1px solid #CCD2D3;min-width:0}.source:last-child{border-bottom:0}.source-heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
 .timeline{display:block;width:100%;height:auto;min-width:620px}.timeline-scroll,.scroll{overflow:auto}
 .gap-list{display:grid;gap:8px;margin-top:10px}.gap-item{border-left:3px solid #65747A;padding:8px 12px;background:repeating-linear-gradient(135deg,#f2f4f4,#f2f4f4 5px,#e8ecec 5px,#e8ecec 7px);font-size:13px}
+.live-source{padding:12px 0;border-bottom:1px solid #CCD2D3}.live-source:last-child{border:0}.live-states{display:flex;flex-wrap:wrap;gap:12px;margin:8px 0}.live-states span{padding:5px 9px;background:#eaf1f4;border-radius:4px}.live-states .unknown{background:#e8ecec}.live-states .fault{color:#B13C32;background:#f9e9e7}.evidence-link{font-size:11px;padding:3px 6px;margin:3px}
 .legend{display:flex;flex-wrap:wrap;gap:16px;font-size:12px;color:#55636C}.legend span:before{content:'●';color:#2B5E78;margin-right:6px}.legend .fault:before{color:#B13C32}.legend .unknown:before{content:'▧';color:#65747A}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;margin:16px 0}.card{border:1px solid #CCD2D3;border-radius:7px;padding:18px;background:white;min-width:0}
 .quality{font:10px ui-monospace,monospace;padding:4px 7px;border-radius:3px;color:#2B5E78;background:#eaf1f4}
@@ -43,6 +44,7 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 </form>
 <div id="loaded" class="meta">Loading…</div><p id="error" class="error" role="alert"></p>
 <div class="notice"><strong id="collection">Recorded evidence · Current health unverified</strong><p>Historical connection records do not establish current machine or collector health. A quiet signal does not prove disconnection.</p></div>
+<div class="notice" aria-label="Live assessment"><strong>Live assessment · separate from selected history</strong><div id="live-status"><p>Awaiting collection status.</p></div><p class="meta" id="live-checked">Refreshes every two seconds. Monitoring is not a complete-history guarantee.</p></div>
 <section class="panel" aria-label="Aligned evidence timeline">
 <div class="panel-title"><h2>Timeline and missing coverage</h2><span class="tag">Collector receive / diagnostic time · UTC</span></div>
 <div style="padding:12px 20px" class="legend"><span>Reported observation</span><span class="fault">Reported fault / bad quality</span><span class="unknown">Missing coverage · Machine state unknown</span></div>
@@ -65,12 +67,39 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 <script>
 const $=id=>document.getElementById(id);
 const labels={Running:'Running',MotorTemperature:'Motor temperature',FaultCode:'Fault code'};
+let liveSnapshot=null,liveReceivedAt=0,liveRequestPending=false;
 function el(tag,text,css){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n}
 function quality(code){if(code===null)return ['UNKNOWN','unknown'];const severity=code>>>30;return severity===0?['GOOD','good']:severity===1?['UNCERTAIN','uncertain']:['BAD','bad']}
 function codeText(code){return code===null?'absent':'0x'+code.toString(16).padStart(8,'0')}
 function value(row){const v=JSON.parse(row.value_json);return v===null?'No value reported':String(v)}
 function svgEl(tag,attrs,text){const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [key,v]of Object.entries(attrs||{}))n.setAttribute(key,String(v));if(text!==undefined)n.textContent=text;return n}
 function localInput(iso){const d=new Date(iso);return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,19)}
+function renderLive(live,save=true){
+ if(save){liveSnapshot=live;liveReceivedAt=performance.now()}
+ $('live-status').replaceChildren();
+ if(!live||!live.sources.length){$('live-status').append(el('p','No monitored collection status available. Machine state unknown.'));return}
+ const elapsed=(performance.now()-liveReceivedAt)/1000;
+ for(const source of live.sources){
+  const panel=el('div',undefined,'live-source'),states=el('div',undefined,'live-states');
+  let collection=source.collection,machine=source.machine;
+  const heartbeatAge=collection.last_heartbeat_at?(Date.parse(live.checked_at)-Date.parse(collection.last_heartbeat_at))/1000:0;
+  if(elapsed>live.expiry_seconds||(collection.state==='connected'&&heartbeatAge+elapsed>live.expiry_seconds)){
+   collection={state:'stale',label:'Collector status out of date'};machine={state:'unknown',label:'Unknown',detail:'Refresh status before drawing a current assessment.',evidence_ids:[]};
+  }
+  panel.append(el('strong',source.source),el('div',source.endpoint,'meta'));
+  states.append(el('span','Collection: '+collection.label,collection.state==='connected'?'':'unknown'),el('span','Machine: '+machine.label,machine.state==='unknown'?'unknown':machine.state==='fault'?'fault':''));panel.append(states);
+  panel.append(el('div',machine.detail||'Usable machine evidence is unavailable.','meta'));
+  for(const id of machine.evidence_ids||[]){const button=el('button','Inspect supporting report #'+id,'secondary evidence-link');button.type='button';button.addEventListener('click',()=>inspect(id));panel.append(button)}
+  panel.append(el('div','Last collector heartbeat: '+(source.collection.last_heartbeat_at||'not available'),'meta'));$('live-status').append(panel);
+ }
+ $('live-checked').textContent='Assessment checked '+live.checked_at+' · refreshes every two seconds; monitoring expires after '+live.expiry_seconds+' seconds. Source report age and collector liveness are distinct.';
+}
+function unavailableLive(){liveSnapshot=null;$('live-status').replaceChildren(el('p','Live assessment unavailable. Machine state unknown.'));$('live-checked').textContent='Status refresh failed; earlier recorded evidence remains inspectable.'}
+async function refreshLive(){
+ if(liveRequestPending)return;liveRequestPending=true;const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),3000);
+ try{const response=await fetch('/api/evidence',{cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('Live status unavailable');renderLive((await response.json()).live)}
+ catch{unavailableLive()}finally{clearTimeout(timeout);liveRequestPending=false}
+}
 function renderTimeline(source,window,index){
  const panel=el('article',undefined,'source'),heading=el('div',undefined,'source-heading'),identity=el('div');
  identity.append(el('h3',source.source),el('div',source.endpoint,'meta'));heading.append(identity,el('span','Recorded evidence','tag'));panel.append(heading);
@@ -97,6 +126,7 @@ function renderTimeline(source,window,index){
 }
 function render(data){
  const investigation=data.investigation,window=investigation.window;
+ renderLive(data.live);
  $('loaded').textContent='Retrieved '+data.generated_at+' · Historical evidence view';
  $('start').value=localInput(window.start);$('end').value=localInput(window.end);
  $('window-info').textContent=window.start+' → '+window.end+' · Maximum '+window.limit+' observations and '+window.limit+' diagnostic records';
@@ -127,9 +157,10 @@ async function refresh(latest=false){
  $('refresh').disabled=true;$('latest-window').disabled=true;$('error').textContent='';
  try{const params=new URLSearchParams();if(!latest){if($('start').value)params.set('start',new Date($('start').value).toISOString());if($('end').value)params.set('end',new Date($('end').value).toISOString())}
  const response=await fetch('/api/evidence'+(params.size?'?'+params.toString():''),{cache:'no-store'});if(!response.ok)throw new Error('Evidence unavailable. Check the database and selected window, then retry.');render(await response.json())}
- catch(error){$('error').textContent=error.message+' Previous evidence, if shown, has not been refreshed.'}
+ catch(error){$('error').textContent=error.message+' Previous evidence, if shown, has not been refreshed.';unavailableLive()}
  finally{$('refresh').disabled=false;$('latest-window').disabled=false}
 }
 $('window-form').addEventListener('submit',event=>{event.preventDefault();refresh()});$('latest-window').addEventListener('click',()=>refresh(true));refresh(true);
+setInterval(refreshLive,2000);setInterval(()=>{if(liveSnapshot)renderLive(liveSnapshot,false)},1000);
 </script>
 </html>
