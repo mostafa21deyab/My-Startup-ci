@@ -181,11 +181,14 @@ window clears the candidate. Missing feedback evidence is insufficient; the
 scenario instead reports a usable explicit false feedback value.
 
 Live interpretation additionally requires current monitored collection. Recorded
-interpretation waits for a later delivered observation after the settling window,
-links that observation along with the supporting reports, resets across gaps and
-subscription changes, and emits nothing on truncated history. Bad or uncertain
-feedback cannot support the interpretation. An intentional command-off stop
-remains stopped, while an explicit fault report retains fault precedence.
+interpretation uses a later delivered observation or an actual same-session
+collector monitoring record after the settling window. Monitoring records are
+timing evidence, not additional machine observations: their diagnostic IDs are
+kept separate from the supporting report IDs. Replay resets across gaps,
+subscription changes and expired monitoring, and emits nothing on truncated
+history. Bad or uncertain feedback cannot support the interpretation. An
+intentional command-off stop remains stopped, while an explicit fault report
+retains fault precedence even if the running-state report is unusable.
 
 Repeat with `--scenario no-feedback-b`. The first mode stands for unavailable
 drive power and the second for a mechanical blockage. They deliberately emit
@@ -211,3 +214,22 @@ physical failure threshold.
 
 Local validation after this increment: **37 Python tests passed in 49.42 seconds**;
 the extracted browser JavaScript and the diff whitespace check also passed.
+
+## Review corrections
+
+The spec review reproduced two public HTTP failures. A settled mismatch disappeared
+from recorded history if the subscribed values stayed unchanged until recovery;
+and a usable FaultCode=42 report was hidden by an unusable Running report. New
+regressions failed before the fixes and passed afterward. Recorded replay now
+uses actual collector heartbeat timing records without inventing machine samples.
+A usable fault remains visible with running state and physical cause explicitly
+unknown where the independent evidence is insufficient.
+
+The standards review found duplicated gap/session replay in the two rule paths.
+They now share report selection and contiguous recorded replay while retaining
+separate downstream and feedback predicates. Existing transport/HTTP checks cover
+the refactoring; additional boundary checks prevent monitoring after a gap, session
+change or liveness expiry from settling old evidence.
+
+Local validation after review corrections: **43 Python tests passed in 51.76
+seconds**. Final integrated browser checks and CI are recorded with PR #13.

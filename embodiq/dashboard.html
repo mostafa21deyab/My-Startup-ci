@@ -64,7 +64,7 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 <p class="meta" style="padding:0 20px">Latest 20 observations returned in the selected window. Source/server timestamps and decoded DataValue are available through Inspect.</p>
 <div class="content" id="inspection" hidden><h3 id="inspection-title">Source observation</h3><pre id="inspection-data"></pre></div></details>
 <details class="panel"><summary>Collection diagnostics · separate from machine reports</summary>
-<div class="scroll"><table><thead><tr><th>Recorded · UTC</th><th>Kind</th><th>Source</th><th>Detail</th></tr></thead><tbody id="diagnostics"></tbody></table></div></details>
+<div class="scroll"><table><thead><tr><th>Record</th><th>Recorded · UTC</th><th>Kind</th><th>Source</th><th>Detail</th></tr></thead><tbody id="diagnostics"></tbody></table></div></details>
 <footer>Clearly labelled simulation. No physical-cause or complete-history guarantee. Source clocks may differ. Inspectable raw evidence is decoded OPC UA DataValue, not original network packets.</footer>
 </main>
 <script>
@@ -138,7 +138,7 @@ function render(data){
  $('rule-explanations').replaceChildren();
  for(const source of investigation.sources){
   const items=[...(source.explanations||[]),...(source.counter_events||[])].sort((a,b)=>Date.parse(a.recorded_at)-Date.parse(b.recorded_at));
-  for(const item of items){const entry=el('article');entry.append(el('strong',item.label),el('div',source.source+' · '+source.endpoint+' · '+item.recorded_at,'meta'));if(item.detail)entry.append(el('p',item.detail));for(const id of item.evidence_ids){const button=el('button','Inspect supporting report #'+id,'secondary evidence-link');button.type='button';button.addEventListener('click',()=>inspect(id));entry.append(button)}$('rule-explanations').append(entry)}
+  for(const item of items){const entry=el('article');entry.append(el('strong',item.label),el('div',source.source+' · '+source.endpoint+' · '+item.recorded_at,'meta'));if(item.detail)entry.append(el('p',item.detail));if(item.diagnostic_ids?.length)entry.append(el('p','Timing: collector record '+item.diagnostic_ids.map(id=>'#'+id).join(', ')+' · '+item.timing_basis,'meta'));for(const id of item.evidence_ids){const button=el('button','Inspect supporting report #'+id,'secondary evidence-link');button.type='button';button.addEventListener('click',()=>inspect(id));entry.append(button)}$('rule-explanations').append(entry)}
  }
  if(!$('rule-explanations').children.length)$('rule-explanations').append(el('p','No simulator-rule explanation supported by the returned records.'));
  $('empty').hidden=investigation.sources.some(s=>s.observations.length||s.diagnostics.length||s.gaps.length);
@@ -154,7 +154,7 @@ function render(data){
  }
  if(!latest.size)$('cards').append(el('div','No returned machine reports in this window.','card'));
  $('recent').replaceChildren();for(const row of observations.slice(-20).reverse()){const tr=el('tr');for(const text of [row.signal,value(row),quality(row.status_code)[0]+' / '+codeText(row.status_code),row.received_at,row.source])tr.append(el('td',text));const cell=el('td'),button=el('button','Inspect');button.type='button';button.addEventListener('click',()=>inspect(row.id));cell.append(button);tr.append(cell);$('recent').append(tr)}
- $('diagnostics').replaceChildren();for(const row of investigation.sources.flatMap(s=>s.diagnostics).sort((a,b)=>b.id-a.id)){const tr=el('tr');for(const text of [row.recorded_at,row.kind,row.source+' · '+row.endpoint,row.detail])tr.append(el('td',text));tr.lastChild.className='detail';$('diagnostics').append(tr)}
+ $('diagnostics').replaceChildren();for(const row of investigation.sources.flatMap(s=>s.diagnostics).sort((a,b)=>b.id-a.id)){const tr=el('tr');for(const text of ['#'+row.id,row.recorded_at,row.kind,row.source+' · '+row.endpoint,row.detail])tr.append(el('td',text));tr.lastChild.className='detail';$('diagnostics').append(tr)}
  $('inspection').hidden=true;
 }
 async function inspect(id){

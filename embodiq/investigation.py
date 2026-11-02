@@ -46,25 +46,32 @@ def unknown_machine(detail, reason):
 
 
 def reported_machine(observations, checked_at):
-    reports = {}
+    reports, conflicting = {}, False
     for name in ("Running", "FaultCode"):
         candidates = [row for row in observations if row["signal"] == name]
         if len(candidates) > 1:
-            return unknown_machine("Multiple signal identities require review", "conflicting_evidence")
-        if candidates:
+            conflicting = True
+        elif candidates:
             reports[name] = candidates[0]
     def usable(row):
         return row.get("status_code") is not None and row["status_code"] >> 30 == 0
-    if any(not usable(row) or json.loads(row["value_json"]) is None for row in reports.values()):
-        return unknown_machine("Bad, uncertain or missing values require review", "unusable_evidence")
     fault = json.loads(reports["FaultCode"]["value_json"]) if "FaultCode" in reports else None
     running = json.loads(reports["Running"]["value_json"]) if "Running" in reports else None
+    if type(fault) is int and fault > 0 and usable(reports["FaultCode"]):
+        running_state = ("running" if running else "stopped") if (
+            type(running) is bool and usable(reports["Running"])) else "unknown"
+        detail = "A reported fault does not identify its physical cause."
+        if running_state == "unknown":
+            detail += " Running state is unknown because its report is missing, ambiguous or unusable."
+        return {"state": "fault", "label": "Fault reported", "fault_code": fault,
+                "running_state": running_state, "detail": detail,
+                "evidence_ids": [reports["FaultCode"]["id"]]}
+    if conflicting:
+        return unknown_machine("Multiple signal identities require review", "conflicting_evidence")
+    if any(not usable(row) or json.loads(row["value_json"]) is None for row in reports.values()):
+        return unknown_machine("Bad, uncertain or missing values require review", "unusable_evidence")
     if fault is not None and (type(fault) is not int or fault < 0):
         return unknown_machine("Fault code value requires review", "unusable_evidence")
-    if fault:
-        return {"state": "fault", "label": "Fault reported", "fault_code": fault,
-                "detail": "A reported fault does not identify its physical cause.",
-                "evidence_ids": [reports["FaultCode"]["id"]]}
     if running is None or fault is None:
         return unknown_machine("Awaiting usable machine data from this subscription", "awaiting_data")
     if type(running) is not bool:
@@ -132,7 +139,8 @@ def recorded_investigation(path, available, start=None, end=None, limit=500):
         if opened is not None:
             source["gaps"].append(gap(opened, None, start, end))
         source["explanations"] = downstream_history(source["observations"], source["gaps"], rows["truncated"])
-        source["explanations"] += feedback_history(source["observations"], source["gaps"], rows["truncated"])
+        source["explanations"] += feedback_history(source["observations"], source["gaps"], rows["truncated"],
+                                                   source["diagnostics"], LIVENESS_EXPIRY)
         source["explanations"].sort(key=lambda item: parse_time(item["recorded_at"]))
         source["counter_events"] = counter_events(source["observations"])
     return {"mode": "recorded", "window": {"start": start, "end": end, "limit": limit,

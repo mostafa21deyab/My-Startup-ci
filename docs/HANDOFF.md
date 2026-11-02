@@ -5,8 +5,8 @@ Updated 2026-11-02. Read this before continuing planning or implementation in a 
 ## Start here
 
 1. Read this file, `README.md`, `docs/GLOSSARY.md`, the evidence-preservation ADR under `docs/adr/`, and applicable `AGENTS.md` instructions.
-2. Inspect the current branch and working tree. Continue `feat/day1-observation-slice`, whose application draft is [PR #5](https://github.com/mostafa21deyab/My-Startup/pull/5). Preserve existing local changes.
-3. Read [product brief #1](https://github.com/mostafa21deyab/My-Startup/issues/1) and [dashboard design #4](https://github.com/mostafa21deyab/My-Startup/issues/4) for current proposed scope and exact palette. Tickets/specs belong in `mostafa21deyab/My-Startup` via `gh`; verify the repository before writing.
+2. Inspect the current branch and working tree. Continue the integration branch `feat/incident-investigation`, reviewed in [PR #13](https://github.com/mostafa21deyab/My-Startup/pull/13), stacked on the original observation draft [PR #5](https://github.com/mostafa21deyab/My-Startup/pull/5). Preserve existing local changes, including untracked agent configuration.
+3. Read [roadmap #1](https://github.com/mostafa21deyab/My-Startup/issues/1), [investigation spec #7](https://github.com/mostafa21deyab/My-Startup/issues/7) and its child tickets #9–#12. [Dashboard design #4](https://github.com/mostafa21deyab/My-Startup/issues/4) records the broader screen direction and exact palette. Tickets/specs belong in `mostafa21deyab/My-Startup` via `gh`; verify the repository before writing.
 4. Give a short assessment and concrete next step. The focused grilling session is finished; do not restart a broad interview. Explain routine technical choices and proceed once the user's current prompt authorizes implementation.
 
 ## Latest user direction
@@ -17,6 +17,8 @@ SDA is a possible enabling infrastructure example and potential competitor, not 
 
 The user is new to industrial automation and product building, prefers concise explanations, visual examples, concrete failure scenarios and candid CTO/adviser feedback. Let them shape priorities; avoid a sequence of leading yes/no approvals. Provide reasons and counterarguments without making lack of novelty a reason to stop learning. Research only the next uncertainty, then design → code → test → review in small increments.
 
+The user has read the introductory PLC resource and project glossary. They chose **timeline and missing coverage** as the investigation screen's main focus and helped define the recovery behavior: connection loss leaves machine state unknown; usable recovered reports update the present assessment while the earlier gap stays unknown. A stopped report alone is not a failure. The public dashboard HTTP test boundary and four-ticket breakdown were confirmed, and the user invoked `implement-spec`. Keep one useful learning task active rather than requiring more skill selection or broad research. A hands-on coding exercise and personal demo walkthrough are still available in `docs/INVESTIGATION-001.md`; do not claim the user has completed them.
+
 ## Boundaries
 
 - Local-first, initially read-only; laptop first, Raspberry Pi later once its model is known.
@@ -26,18 +28,20 @@ The user is new to industrial automation and product building, prefers concise e
 
 ## What actually exists
 
-The application commits are `76fc3a9` and `ce8d6fe`. Python + pinned asyncua 2.1.0, standard-library SQLite/CLI/local HTTP, with a lockfile:
+The original observation commits are `76fc3a9` and `ce8d6fe`; the investigation builds on them in commits `992c218`, `c8ca6f9`, `46ce099` and `84d5c58`, followed by review fixes. Python + pinned asyncua 2.1.0, standard-library SQLite/CLI/local HTTP, with a lockfile:
 
-- Simulated read-only OPC UA conveyor: Running, MotorTemperature, FaultCode.
+- Simulated read-only OPC UA conveyor: Running, MotorTemperature, FaultCode, DownstreamAvailable, ParcelCount, RunCommand and MotorFeedback.
 - Data-change subscription collector, decoded binary DataValue retention, quality/timestamps, interruption diagnostics and subscription recreation.
-- `recent` and `diagnostics` CLI commands, plus a simple read-only browser view.
-- 14 Python tests passed locally. GitHub Actions passed on Ubuntu / Python 3.12 for the existing application draft, verified again on 2026-11-02.
+- `recent` and `diagnostics` CLI commands, plus a light industrial investigation view with source-separated timelines, explicit gaps, rule explanations, counter discontinuity notices and decoded-DataValue inspection.
+- Separate live collection and machine assessments. Two-second monitoring records expire after six seconds; recovery requires usable reports from the recovered subscription. Recorded history is separate from present liveness.
+- Deterministic `fault`, `downstream`, `no-feedback-a` and `no-feedback-b` simulator modes. The two feedback modes emit identical reports and leave the physical cause unresolved after a declared two-second receive-time settling window.
+- After review fixes, 43 Python tests passed locally in 51.76 seconds. Read the final PR checks and latest investigation notes for later validation. Real transport tests exercise interruption while the simulated machine continues, recovery, persisted evidence, downstream blocking and indistinguishable mismatch causes. The public HTTP boundary is the agreed behavioral test seam.
 - A 120.5-second process experiment stored 151 observations, including 11 scripted fault reports, and exercised simulator and collector restarts. See `docs/EXPERIMENT-001.md`.
 - Isolated browser QA covered normal/empty/bad-quality/error views, mobile width, escaping, and overflow warnings. Native browser access was denied; a fresh headless Chromium was used successfully.
 
-The existing dark dashboard is **provisional** and predates the agreed visual design. The current simulator has scheduled abrupt faults; it is not a credible degradation or life-prediction model. There is no parcel counter, facility-flow view, incident timeline, investigation agent, trained prognostics model, or tested Pi deployment yet. Do not describe those as implemented.
+The investigation page follows the selected light industrial palette and prioritizes the timeline/gaps. The simulator's scheduled behavior is experimental input, not a credible degradation or life-prediction model. There is no facility-flow view, LLM investigation agent, trained prognostics model or tested Pi deployment yet. Do not describe those as implemented.
 
-Run commands are in `README.md`; use `uv run python -m pytest -q` when application changes justify testing. `data/` contains ignored local evidence and is not required in a fresh clone. A Python listener was present on `127.0.0.1:8080` on 2026-11-02; inspect it before launching another dashboard or stopping processes.
+Run commands and scenario examples are in `README.md`; use `uv run python -m pytest -q` when application changes justify testing. `data/` contains ignored local evidence and is not required in a fresh clone. Check active listeners and process ownership before launching a dashboard or stopping processes; existing user sessions must be preserved. Temporary QA tooling and local preview processes are not deployment infrastructure.
 
 ## Agreed product and design direction
 
@@ -49,9 +53,9 @@ First scenario: warehouse conveyor moving parcels. One shared workspace serves e
 
 Visual reference: **DesignPrompts**, confirmed as the Reddit gallery the user meant. Use a **light industrial** direction. The user delegated palette choices: pale gray/white surfaces, graphite text, steel-blue observed data and controls, amber forecasts/review notices, red explicit faults/errors, gray unavailable evidence. Pair colors with labels/patterns. Exact values and screen notes live in #4. Share a concrete wireframe before a substantial UI rewrite so the user can steer the design.
 
-## Recommended next bounded build
+## Bounded investigation slice
 
-Proposed continuation, not a claim of prior approval: extend the existing pipeline into **one evidence-based stoppage investigation**. If the user's new-chat prompt explicitly asks to resume/build this slice, that resumes implementation within the boundaries above; avoid requesting the same authorization again.
+The user authorized and confirmed [spec #7](https://github.com/mostafa21deyab/My-Startup/issues/7), then the four vertical slices #9–#12. Their implementation is on the integration branch; check PR #13 and the tracker for final review/closure state. The focused design interview is finished. A concise wireframe was shared before the UI rewrite, and the user's timeline/gap preference was applied.
 
 Use three deterministic, clearly labelled simulated scenarios:
 
@@ -59,7 +63,7 @@ Use three deterministic, clearly labelled simulated scenarios:
 2. Run command present, motor feedback absent: identify the mismatch and missing evidence. Include indistinguishable hidden causes to verify the tool admits it cannot identify the exact physical cause.
 3. Collection connection lost while the simulated machine may still operate: show missing coverage without calling it a machine stop.
 
-Add only the signals needed for these cases and the parcel counter. Present a small timeline/evidence view, with observations separate from explanations based on declared simulator rules. Verify real transport and persistence, scenario outcomes, gap visibility and unsupported-cause rejection. This is not a general root-cause engine. After the path works, a later read-only investigation agent can query its evidence and draft a cited report; an agent/model/provider choice has not been made.
+The implementation adds the signals needed for these cases and the parcel counter, keeping source observations separate from declared-rule explanations. Review fixes retain a quiet settled mismatch using actual collector monitoring records as timing evidence, and preserve a usable fault report even when Running is unusable. This is not a general root-cause engine. The broader dashboard remains milestone M2/#4, and a read-only investigation assistant remains milestone M3/#8; an agent/model/provider choice has not been made.
 
 ## Evidence and open questions
 
@@ -69,4 +73,4 @@ Add only the signals needed for these cases and the parcel counter. Present a sm
 
 Open commercial questions can be investigated alongside building. Keep diagnosis, integration effort and management reporting distinct. No live customer workflow comparison, customer interview, willingness-to-pay test, or vendor hands-on trial has occurred.
 
-Further coding was paused when the user asked to finish design first. This handoff itself does not override that pause. A fresh user instruction to resume implementation does. Only documentation/research was changed during the later discussion.
+The earlier design pause was superseded by the user's `implement-spec` instruction. Continue from the actual implementation/review state, rather than restarting the original broad planning or grilling session. PR readiness and merging remain distinct; do not claim PR #13 or its base PR #5 has merged without checking.
