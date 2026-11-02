@@ -162,3 +162,52 @@ For a small learning task, predict why the counter stays at 3 during steps 4–6
 Then change the downstream test's expected recovery counter to 3, run the test and
 read its failure; restore the expected value to 4 and run it again. The assertion
 checks reported parcel progress, not a diagnosis of the motor.
+
+## Command / feedback mismatch · ticket #12
+
+Run `uv run python -m embodiq simulate --scenario no-feedback-a`, collect into a
+fresh database and inspect it with the dashboard. With the default one-second
+period, steps 0 and 3 are intentional command-off stops, steps 1–2 run, steps 4–7
+report a command with false motor feedback and false Running, and steps 8–9
+recover. FaultCode stays zero and downstream stays available. Parcel progress
+pauses while stopped. These are experimental inputs, not a physical model.
+
+The command / feedback interpretation uses a declared two-second receive-time
+settling window measured from the most recently delivered command, feedback or
+running-state report. It requires usable Boolean reports, zero fault, downstream
+available, a single source signal identity and one subscription session. Separate
+reports are not treated as an atomic snapshot. Feedback arriving within the
+window clears the candidate. Missing feedback evidence is insufficient; the
+scenario instead reports a usable explicit false feedback value.
+
+Live interpretation additionally requires current monitored collection. Recorded
+interpretation waits for a later delivered observation after the settling window,
+links that observation along with the supporting reports, resets across gaps and
+subscription changes, and emits nothing on truncated history. Bad or uncertain
+feedback cannot support the interpretation. An intentional command-off stop
+remains stopped, while an explicit fault report retains fault precedence.
+
+Repeat with `--scenario no-feedback-b`. The first mode stands for unavailable
+drive power and the second for a mechanical blockage. They deliberately emit
+identical observations, and those hidden causes are never transmitted or saved as
+machine evidence. The resulting assessment is identical: **Command / feedback
+mismatch (simulator rule)**, with **physical cause unknown**. The simulator does
+not claim to model the distinct physics of either cause. A faster simulator period
+may resolve the mismatch before two seconds and produce no classification.
+
+The real transport test runs both modes through collection, public HTTP inspection,
+settling, recovery and reopened storage, then compares observed values and the
+unresolved explanation. Focused HTTP checks cover transient delivery ordering,
+intentional stops, bad/uncertain feedback, a gap followed by a new session, and
+reported-fault precedence. The first test failed because the two scenarios were
+unsupported, then passed after the complete signal-to-investigation path was
+implemented.
+
+For a small learning exercise, open the settling-window test and change the
+pre-feedback time from 1.999 seconds to 2.001 seconds. Predict which first
+assertion should fail, then run it and inspect the evidence. Restore the original
+time afterward. This explores the declared display rule; it does not discover a
+physical failure threshold.
+
+Local validation after this increment: **37 Python tests passed in 49.42 seconds**;
+the extracted browser JavaScript and the diff whitespace check also passed.

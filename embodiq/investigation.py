@@ -5,7 +5,7 @@ import json
 
 from .collector import HEARTBEAT_INTERVAL
 from .store import live_evidence, recorded_time, recorded_window, utc_now
-from .rules import counter_events, downstream_history, downstream_interlock
+from .rules import command_feedback_mismatch, counter_events, downstream_history, downstream_interlock, feedback_history
 
 LIVENESS_EXPIRY = 6
 
@@ -30,7 +30,7 @@ def live_assessment(path, available):
             event_age = (now - parse_time(event["recorded_at"])).total_seconds()
             if event["kind"] == "subscribed" and age is not None and 0 <= age <= LIVENESS_EXPIRY:
                 source["collection"].update(state="connected", label="Connected (monitored)")
-                source["machine"] = reported_machine(evidence["observations"])
+                source["machine"] = reported_machine(evidence["observations"], checked_at)
             elif event["kind"] in ("connection_started", "subscribed") and heartbeat is None and 0 <= event_age <= LIVENESS_EXPIRY:
                 source["collection"].update(state="connecting", label="Awaiting subscription monitoring")
             else:
@@ -45,7 +45,7 @@ def unknown_machine(detail, reason):
             "detail": detail, "evidence_ids": []}
 
 
-def reported_machine(observations):
+def reported_machine(observations, checked_at):
     reports = {}
     for name in ("Running", "FaultCode"):
         candidates = [row for row in observations if row["signal"] == name]
@@ -72,6 +72,9 @@ def reported_machine(observations):
     interlock = downstream_interlock(observations)
     if interlock:
         return {"state": "blocked", **{key: interlock[key] for key in ("label", "detail", "evidence_ids")}}
+    mismatch = command_feedback_mismatch(observations, checked_at)
+    if mismatch:
+        return {"state": "mismatch", **{key: mismatch[key] for key in ("label", "detail", "evidence_ids")}}
     return {"state": "running" if running else "stopped",
             "label": "Running (reported)" if running else "Stopped (reported)",
             "detail": "Reported state; a stopped report alone does not establish failure.",
@@ -129,6 +132,8 @@ def recorded_investigation(path, available, start=None, end=None, limit=500):
         if opened is not None:
             source["gaps"].append(gap(opened, None, start, end))
         source["explanations"] = downstream_history(source["observations"], source["gaps"], rows["truncated"])
+        source["explanations"] += feedback_history(source["observations"], source["gaps"], rows["truncated"])
+        source["explanations"].sort(key=lambda item: parse_time(item["recorded_at"]))
         source["counter_events"] = counter_events(source["observations"])
     return {"mode": "recorded", "window": {"start": start, "end": end, "limit": limit,
             "truncated": rows["truncated"], "clock": "collector receive / diagnostic time"},

@@ -69,7 +69,7 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 </main>
 <script>
 const $=id=>document.getElementById(id);
-const labels={Running:'Running',MotorTemperature:'Motor temperature',FaultCode:'Fault code',DownstreamAvailable:'Downstream available',ParcelCount:'Parcel count'};
+const labels={Running:'Running',MotorTemperature:'Motor temperature',FaultCode:'Fault code',DownstreamAvailable:'Downstream available',ParcelCount:'Parcel count',RunCommand:'Run command',MotorFeedback:'Motor feedback'};
 let liveSnapshot=null,liveReceivedAt=0,liveRequestPending=false;
 function el(tag,text,css){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n}
 function quality(code){if(code===null)return ['UNKNOWN','unknown'];const severity=code>>>30;return severity===0?['GOOD','good']:severity===1?['UNCERTAIN','uncertain']:['BAD','bad']}

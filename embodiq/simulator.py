@@ -14,23 +14,29 @@ SIGNALS = {
     "FaultCode": (ua.VariantType.UInt16, ""),
     "DownstreamAvailable": (ua.VariantType.Boolean, ""),
     "ParcelCount": (ua.VariantType.UInt64, "parcels"),
+    "RunCommand": (ua.VariantType.Boolean, ""),
+    "MotorFeedback": (ua.VariantType.Boolean, ""),
 }
-SCENARIOS = ("fault", "downstream")
+SCENARIOS = ("fault", "downstream", "no-feedback-a", "no-feedback-b")
 
 
 def sample(tick, scenario="fault"):
     """A ten-step fault cycle, deliberately unrelated to real machine physics."""
     if scenario not in SCENARIOS:
         raise ValueError("Unknown simulated scenario")
-    blocked_steps = (4, 5, 6) if scenario == "downstream" else (6, 7)
+    no_feedback = scenario in ("no-feedback-a", "no-feedback-b")
+    # The two modes represent different hidden physical causes, but deliberately
+    # emit identical evidence. Nothing names a cause in the machine reports.
+    blocked_steps = (0, 3, 4, 5, 6, 7) if no_feedback else (4, 5, 6) if scenario == "downstream" else (6, 7)
     blocked = tick % 10 in blocked_steps
+    commanded = tick % 10 not in (0, 3) if no_feedback else True
     fault = scenario == "fault" and blocked
     parcels = (tick // 10) * (10 - len(blocked_steps)) + sum(
         step not in blocked_steps for step in range(1, tick % 10 + 1))
     return {"Running": not blocked, "MotorTemperature": 80.0 if fault else 35.0 + tick % 6,
             "FaultCode": 42 if fault else 0,
             "DownstreamAvailable": not blocked if scenario == "downstream" else True,
-            "ParcelCount": parcels}
+            "ParcelCount": parcels, "RunCommand": commanded, "MotorFeedback": not blocked}
 
 
 async def update(nodes, tick, scenario="fault"):
