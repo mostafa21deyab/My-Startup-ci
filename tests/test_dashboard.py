@@ -40,6 +40,86 @@ def test_http_empty_evidence_does_not_create_database(tmp_path):
     assert not path.exists()
 
 
+def test_http_workspace_exposes_recorded_faults_without_treating_stops_as_failures(tmp_path):
+    path = tmp_path / "recorded.sqlite"
+    store = Store(path)
+    for source, signal, value in [("line-a", "Running", False),
+                                   ("line-a", "FaultCode", 7),
+                                   ("line-b", "Running", False)]:
+        store.observe(source, "opc.tcp://" + source, NAMESPACE, signal, signal,
+                      ua.DataValue(ua.Variant(value)), "2026-11-02T10:00:00+00:00")
+    store.close()
+    before = path.read_bytes()
+    with dashboard(path) as url:
+        with urlopen(url + "/api/workspace") as response:
+            workspace = json.load(response)
+        assert workspace["mode"] == "recorded"
+        assert len(workspace["events"]) == 1
+        event = workspace["events"][0]
+        assert (event["kind"], event["source"], event["evidence_ids"]) == ("fault", "line-a", [2])
+        assert event["title"] == "Fault code 7 reported"
+        assert event["location"] is None
+        assert workspace["live"]["sources"][0]["machine"]["state"] == "unknown"
+        assert {source["source"] for source in workspace["sources"]} == {"line-a", "line-b"}
+    assert path.read_bytes() == before
+
+
+def test_http_workspace_keeps_gaps_quality_and_rule_interpretations_source_scoped(tmp_path, monkeypatch):
+    path = tmp_path / "workspace.sqlite"
+    now = ["2026-11-02T10:00:00+00:00"]
+    monkeypatch.setattr(storage, "utc_now", lambda: now[0])
+    store = Store(path)
+    for signal, value in (("Running", False), ("DownstreamAvailable", False), ("FaultCode", 0)):
+        store.observe("sim", "local", NAMESPACE, signal, signal, ua.DataValue(ua.Variant(value)), session_id="one")
+    now[0] = "2026-11-02T10:00:01+00:00"
+    store.diagnostic("other", "other-endpoint", "coverage_interrupted", "Connection lost")
+    now[0] = "2026-11-02T10:00:02+00:00"
+    store.diagnostic("other", "other-endpoint", "subscribed", "Restored")
+    store.observe("other", "other-endpoint", NAMESPACE, "Running", "Running",
+                  ua.DataValue(ua.Variant(None), StatusCode=ua.StatusCode(ua.StatusCodes.BadSensorFailure)))
+    store.close()
+    with dashboard(path) as url:
+        with urlopen(url + "/api/workspace") as response:
+            workspace = json.load(response)
+        events = {item["kind"]: item for item in workspace["events"]}
+        assert set(events) == {"rule", "coverage", "quality"}
+        assert events["rule"]["source"] == "sim"
+        assert events["rule"]["evidence_ids"] == [1, 2, 3]
+        assert "simulator rule" in events["rule"]["title"]
+        assert events["coverage"]["source"] == "other"
+        assert events["coverage"]["end"] == now[0]
+        assert events["coverage"]["evidence_ids"] == []
+        assert "unknown" in events["coverage"]["summary"].lower()
+        assert events["quality"]["evidence_ids"] == [4]
+        with urlopen(url + "/api/workspace?limit=1") as response:
+            bounded = json.load(response)
+        assert bounded["window"]["truncated"] is True
+        assert not any(item["kind"] == "rule" for item in bounded["events"])
+
+
+def test_http_workspace_and_detailed_evidence_are_shareable_and_read_only(tmp_path):
+    path = tmp_path / "absent.sqlite"
+    with dashboard(path) as url:
+        with urlopen(url + "/?view=incidents&event=fault-1&q=line-a&kind=fault") as response:
+            page = response.read().decode()
+        assert 'aria-label="Workspace navigation"' in page
+        assert 'src="/workspace.js"' in page
+        with urlopen(url + "/evidence?observation=1") as response:
+            assert b"Timeline and missing coverage" in response.read()
+        with urlopen(url + "/api/workspace") as response:
+            workspace = json.load(response)
+        assert workspace["available"] is False
+        assert workspace["events"] == workspace["sources"] == []
+        for query in ("?limit=0", "?start=bad"):
+            with pytest.raises(HTTPError) as error:
+                urlopen(url + "/api/workspace" + query)
+            assert error.value.code == 400
+        with pytest.raises(HTTPError) as error:
+            urlopen(Request(url + "/api/workspace", data=b"{}", method="POST"))
+        assert error.value.code == 501
+    assert not path.exists()
+
+
 def test_http_reads_latest_and_recent_quality_and_rejects_writes(tmp_path):
     path = tmp_path / "evidence.sqlite"
     store = Store(path)
@@ -70,12 +150,13 @@ def test_http_reads_latest_and_recent_quality_and_rejects_writes(tmp_path):
     assert read_rows(path, "observations", 1000) == before
 
 
-def test_http_unreadable_evidence_is_explicit(tmp_path):
+@pytest.mark.parametrize("route", ["/api/evidence", "/api/workspace"])
+def test_http_unreadable_evidence_is_explicit(tmp_path, route):
     path = tmp_path / "broken.sqlite"
     path.write_text("not a database")
     with dashboard(path) as url:
         with pytest.raises(HTTPError) as error:
-            urlopen(url + "/api/evidence")
+            urlopen(url + route)
         assert error.value.code == 503
         assert json.load(error.value)["error"] == "Evidence database unavailable"
 

@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .investigation import live_assessment, recorded_investigation
 from .store import read_observation, read_rows, utc_now
+from .workspace import recorded_workspace
 
 
 def evidence(path, start=None, end=None, limit=500):
@@ -29,12 +30,21 @@ def make_server(path, port=8080):
             parsed = urlsplit(self.path)
             if parsed.path == "/":
                 self.respond(200, "text/html; charset=utf-8",
+                             Path(__file__).with_name("workspace.html").read_bytes())
+            elif parsed.path == "/evidence":
+                self.respond(200, "text/html; charset=utf-8",
                              Path(__file__).with_name("dashboard.html").read_bytes())
-            elif parsed.path == "/api/evidence":
+            elif parsed.path in ("/workspace.js", "/workspace.css"):
+                kind = "text/javascript" if parsed.path.endswith(".js") else "text/css"
+                self.respond(200, kind + "; charset=utf-8",
+                             Path(__file__).with_name(parsed.path[1:]).read_bytes())
+            elif parsed.path in ("/api/evidence", "/api/workspace"):
                 try:
                     params = parse_qs(parsed.query)
                     payload = evidence(path, params.get("start", [None])[0], params.get("end", [None])[0],
                                        int(params.get("limit", [500])[0]))
+                    if parsed.path == "/api/workspace":
+                        payload = recorded_workspace(payload)
                 except ValueError as error:
                     self.respond(400, "application/json", json.dumps({"error": str(error)}).encode())
                 except sqlite3.Error:

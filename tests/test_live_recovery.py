@@ -154,7 +154,7 @@ async def test_abrupt_collector_exit_expires_without_a_shutdown_report(tmp_path,
 
 def test_page_separates_live_assessment_from_recorded_history(tmp_path):
     with dashboard(tmp_path / "missing.sqlite") as url:
-        with urlopen(url) as response:
+        with urlopen(url + "/evidence") as response:
             page = response.read().decode()
     assert "Live assessment" in page
     assert "Historical connection records do not establish" in page
@@ -195,4 +195,8 @@ def test_old_saved_database_remains_read_only_inspectable(tmp_path):
             payload = json.load(response)
         assert payload["latest"][0]["value_json"] == "true"
         assert payload["live"]["sources"][0]["machine"]["state"] == "unknown"
+        with urlopen(url + "/api/workspace") as response:
+            workspace = json.load(response)
+        assert workspace["sources"][0]["observations"][0]["value_json"] == "true"
+        assert workspace["events"] == []
     assert path.read_bytes() == before

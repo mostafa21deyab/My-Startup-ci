@@ -18,7 +18,7 @@ const { chromium } = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwrigh
     assert.equal(data.investigation.mode, 'recorded');
     assert(data.investigation.sources.some(source => source.observations.length >= 3),
       'Run against a collected conveyor database');
-    await page.goto(base);
+    await page.goto(base + '/evidence');
     await page.waitForFunction(() => !document.getElementById('refresh').disabled);
     assert(await page.getByRole('heading', { name: 'Timeline and missing coverage' }).isVisible());
     assert(await page.locator('.timeline').count() > 0);

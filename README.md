@@ -50,7 +50,11 @@ Or open the read-only dashboard:
 uv run python -m embodiq dashboard
 ```
 
-Visit [http://127.0.0.1:8080](http://127.0.0.1:8080). Use **Refresh evidence** to retrieve a new view. No frontend build or external assets are needed. The dashboard reads SQLite with a read-only connection; it does not connect to the simulator or control collection. Historical connection records do not prove the collector is currently running. It handles missing storage without creating a database.
+Visit [http://127.0.0.1:8080](http://127.0.0.1:8080). The compact workspace opens a source-derived recorded-event inbox with search, type filters and shareable selection. **Overview** shows the returned sources/events; **Agents**, **Plans** and **Checklists** explain their unavailable capabilities. No model or workflow action is simulated. Use **Refresh** to retrieve evidence again.
+
+**Machine evidence** opens the dedicated timeline at `/evidence`; report links include the selected window and open quality, timestamps and decoded DataValue inspection. Existing `/api/evidence` and `/api/observations/{id}` remain read only; `/api/workspace` adds a bounded recorded-event projection with the same `start`, `end` and `limit` query parameters. These recorded events are not persisted workflow incidents. See the [visual walkthrough and review exercise](docs/OPERATIONS-014.md).
+
+No frontend build or external assets are needed. The dashboard reads SQLite with a read-only connection; it does not connect to the simulator or control collection. Historical connection records do not prove the collector is currently running. It handles missing storage without creating a database.
 
 Stop each process with Ctrl-C. Observations remain in `data/observations.sqlite`. To collect for a fixed duration:
 

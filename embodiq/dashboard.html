@@ -35,7 +35,7 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 @media(max-width:700px){main{padding:20px 14px}h1{font-size:27px}header,.heading{align-items:flex-start}.panel-title{flex-wrap:wrap}.source{padding:14px}.cards{grid-template-columns:1fr}.tag{font-size:10px}.controls{gap:10px}.controls label{flex:1 1 200px}}
 </style>
 <main>
-<header><div class="brand">embodiq<span> / edge</span></div><span class="tag">Simulated conveyor · Read only</span></header>
+<header><div class="brand">embodiq<span> / edge</span></div><a href="/">Operations workspace</a><span class="tag">Simulated conveyor · Read only</span></header>
 <div class="heading"><div><div class="eyebrow">Machine evidence / Investigation</div><h1>Conveyor investigation</h1><p>Follow the reports. Keep missing evidence visible.</p></div></div>
 <form id="window-form" class="controls">
 <label>Window start · local time<input type="datetime-local" step="1" id="start"></label>
@@ -162,14 +162,16 @@ async function inspect(id){
  try{const response=await fetch('/api/observations/'+id,{cache:'no-store'});if(!response.ok)throw new Error('Source observation unavailable');const data=await response.json();$('inspection-data').textContent=JSON.stringify(data,null,2)}
  catch(error){$('inspection-data').textContent=error.message}
 }
-async function refresh(latest=false){
+async function refresh(latest=false,initialParams=null){
  $('refresh').disabled=true;$('latest-window').disabled=true;$('error').textContent='';
- try{const params=new URLSearchParams();if(!latest){if($('start').value)params.set('start',new Date($('start').value).toISOString());if($('end').value)params.set('end',new Date($('end').value).toISOString())}
+ try{const params=new URLSearchParams();if(initialParams){for(const key of ['start','end','limit'])if(initialParams.has(key))params.set(key,initialParams.get(key))}else if(!latest){if($('start').value)params.set('start',new Date($('start').value).toISOString());if($('end').value)params.set('end',new Date($('end').value).toISOString())}
  const response=await fetch('/api/evidence'+(params.size?'?'+params.toString():''),{cache:'no-store'});if(!response.ok)throw new Error('Evidence unavailable. Check the database and selected window, then retry.');render(await response.json())}
  catch(error){$('error').textContent=error.message+' Previous evidence, if shown, has not been refreshed.';unavailableLive()}
  finally{$('refresh').disabled=false;$('latest-window').disabled=false}
 }
-$('window-form').addEventListener('submit',event=>{event.preventDefault();refresh()});$('latest-window').addEventListener('click',()=>refresh(true));refresh(true);
+$('window-form').addEventListener('submit',event=>{event.preventDefault();refresh()});$('latest-window').addEventListener('click',()=>refresh(true));
+const selectedParams=new URLSearchParams(location.search);
+refresh(false,selectedParams).then(()=>{const id=selectedParams.get('observation');if(id&&/^\d+$/.test(id))inspect(id)});
 setInterval(refreshLive,2000);setInterval(()=>{if(liveSnapshot)renderLive(liveSnapshot,false)},1000);
 </script>
 </html>

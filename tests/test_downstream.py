@@ -61,7 +61,7 @@ async def test_downstream_block_and_recovery_are_investigable_after_reopening(tm
 
 def test_page_presents_rule_explanations_separately_from_observations(tmp_path):
     with dashboard(tmp_path / "missing.sqlite") as url:
-        with urlopen(url) as response:
+        with urlopen(url + "/evidence") as response:
             page = response.read().decode()
     assert "Rule explanations" in page
     assert "Parcel counter" in page
