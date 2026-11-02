@@ -23,6 +23,19 @@ A source report that a monitored signal's value or quality has changed, or an in
 **Collection gap**:
 A period for which observation coverage is known to be interrupted or incomplete. It does not establish that the machine stopped or that no signal changed.
 
+**Standard operating procedure (SOP)**:
+A reusable, approved set of instructions for a recurring operational activity.
+
+**Incident checklist**:
+A set of follow-up steps for one particular operational incident, drawn from an applicable approved SOP. Preparing a checklist does not create or approve a new SOP.
+_Avoid_: Generated SOP, new SOP
+
+**Incident stakeholder**:
+A person or role that needs visibility into an operational incident or participates in its response. An incident can have multiple stakeholders.
+
+**Response team**:
+The group of incident stakeholders that collectively handles an incident. Shared team ownership does not require a single named incident coordinator.
+
 **Throughput**:
 The number of parcels processed per unit of time, for a stated process boundary and measurement window.
 
