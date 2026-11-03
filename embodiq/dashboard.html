@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embodiq Edge · Evidence</title>
+<style>
+  :root { color-scheme:dark; font:15px/1.5 system-ui,sans-serif; color:#e0e7eb; background:#101719 }
+  * { box-sizing:border-box } body { margin:0 } button { font:inherit; cursor:pointer }
+  main { max-width:1440px; margin:auto; padding:36px 40px 60px }
+  header { display:flex; align-items:center; justify-content:space-between; gap:20px; margin-bottom:36px }
+  .brand { font-size:21px; letter-spacing:-.5px; font-weight:650 } .brand span { color:#70dbb6 }
+  .eyebrow { font:11px ui-monospace,monospace; letter-spacing:2px; text-transform:uppercase; color:#8ca0a6 }
+  h1 { font-size:34px; font-weight:550; letter-spacing:-1px; margin:8px 0 }
+  h2 { font-size:16px; font-weight:550; margin:0 } p { margin:8px 0; color:#9eafb5 }
+  button { padding:9px 18px; color:#c5f4e3; border:1px solid #426e60; background:#19352c; border-radius:6px }
+  button:focus-visible { outline:2px solid #70dbb6; outline-offset:4px }
+  .tag { border:1px solid #35464b; border-radius:4px; color:#a7bbc3; padding:4px 8px; font:11px ui-monospace,monospace }
+  .intro { margin-bottom:24px } .notice { padding:14px 18px; border-left:3px solid #768c94; background:#1b282d; margin:20px 0 }
+  .notice strong { font-size:13px } .notice p { font-size:13px; margin:4px 0 0 }
+  .cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin:24px 0 32px }
+  .card { border:1px solid #304047; border-radius:8px; padding:22px; background:#172226; min-width:0 }
+  .card-top { display:flex; justify-content:space-between; align-items:center; gap:8px }
+  .quality { font:11px ui-monospace,monospace; padding:3px 7px; border-radius:4px; color:#7fe2ba; background:#1e3b30 }
+  .quality.bad { color:#ffb3a8; background:#4b2d2a } .quality.uncertain { color:#f2d69b; background:#403829 }
+  .quality.unknown { color:#b5c0c4; background:#303b40 }
+  .value { margin:20px 0 14px; font:500 36px ui-monospace,monospace; letter-spacing:-1.5px; overflow-wrap:anywhere }
+  .unit { color:#8fa2aa; font-size:18px; margin-left:6px } .meta { font:11px/1.8 ui-monospace,monospace; color:#95a9b1; overflow-wrap:anywhere }
+  .panel { border:1px solid #304047; border-radius:8px; margin-bottom:24px; overflow:hidden }
+  .panel-title { padding:16px 20px; display:flex; justify-content:space-between; align-items:center; background:#172226 }
+  .scroll { overflow:auto } table { border-collapse:collapse; width:100%; text-align:left; white-space:nowrap; font:12px ui-monospace,monospace }
+  th { color:#90a5ad; font-size:10px; text-transform:uppercase; letter-spacing:.7px; font-weight:500; background:#152024 }
+  th,td { padding:12px 16px; border-top:1px solid #28383f } td { color:#c6d3d9 } td.detail { white-space:normal; min-width:300px }
+  .empty { padding:24px; color:#9eafb5 } footer { font-size:12px; color:#84969e } #error { color:#ffb3a8 }
+  @media(max-width:850px) { main { padding:22px 16px } .cards { grid-template-columns:1fr } h1 { font-size:28px } }
+</style>
+<main>
+  <header><div class="brand">embodiq<span> / edge</span></div><span class="tag">LOCAL EXPERIMENT · READ ONLY</span></header>
+  <div class="intro"><div class="eyebrow">Observation workspace / 001</div><h1>Machine evidence</h1>
+    <p>A fictional conveyor. Source reports preserved, explanations left open.</p></div>
+  <div style="display:flex;align-items:center;gap:18px"><button id="refresh" type="button">Refresh evidence</button><span id="loaded" class="meta">Loading…</span></div>
+  <p id="error" role="alert"></p>
+  <div class="notice"><strong id="collection">No collector report loaded</strong>
+    <p>These are historical records. Current collector health is unverified. A quiet signal does not prove disconnection.</p></div>
+  <section class="cards" id="cards" aria-label="Latest observed signals"></section>
+  <section class="panel"><div class="panel-title"><h2>Recent observations</h2><span class="tag">LATEST 20</span></div>
+    <div class="scroll"><table><thead><tr><th>Signal</th><th>Reported value</th><th>Type</th><th>Quality / code</th><th>Source time</th><th>Server time</th><th>Received</th><th>Source / node</th></tr></thead><tbody id="recent"></tbody></table></div>
+    <div id="empty" class="empty" hidden>No observations yet. Start the simulator and collector, then refresh.</div></section>
+  <section class="panel"><div class="panel-title"><h2>Collection diagnostics</h2><span class="tag">SEPARATE FROM MACHINE REPORTS</span></div>
+    <div class="scroll"><table><thead><tr><th>Recorded</th><th>Kind</th><th>Source</th><th>Detail</th></tr></thead><tbody id="diagnostics"></tbody></table></div></section>
+  <footer>Simulation data does not establish industrial realism or customer value. Source clocks may differ. Raw decoded DataValues remain in SQLite.</footer>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const labels = {Running:'Running',MotorTemperature:'Motor temperature',FaultCode:'Fault code'};
+  function el(tag, text, css) { const n=document.createElement(tag); if(text!==undefined) n.textContent=text; if(css) n.className=css; return n; }
+  function quality(code) { if(code===null) return ['UNKNOWN','unknown']; const severity=code>>>30; return severity===0?['GOOD','good']:severity===1?['UNCERTAIN','uncertain']:['BAD','bad']; }
+  function codeText(code) { return code===null?'absent':'0x'+code.toString(16).padStart(8,'0'); }
+  function value(row) { const v=JSON.parse(row.value_json); return v===null?'No value reported':String(v); }
+  function age(time) { const seconds=Math.floor((Date.now()-Date.parse(time))/1000); return seconds<0?'collector clock ahead':seconds+' s ago'; }
+  function render(data) {
+    $('loaded').textContent='Retrieved '+data.generated_at;
+    $('collection').textContent=data.diagnostics.length?'Last collector report: '+data.diagnostics[0].kind+' · '+data.diagnostics[0].recorded_at:'No collector reports yet';
+    $('cards').replaceChildren();
+    for(const row of data.latest) {
+      const [q,css]=quality(row.status_code), card=el('article',undefined,'card'), top=el('div',undefined,'card-top');
+      top.append(el('h2',labels[row.signal]||row.signal),el('span',q,'quality '+css)); card.append(top);
+      const v=el('div',value(row),'value'); if(row.signal==='MotorTemperature' && JSON.parse(row.value_json)!==null) v.append(el('span','°C','unit')); card.append(v);
+      for(const text of ['Type: '+row.value_type+' · '+codeText(row.status_code), 'Source time: '+(row.source_timestamp||'not provided'), 'Server time: '+(row.server_timestamp||'not provided'), 'Received: '+row.received_at, 'Observation age: '+age(row.received_at), 'Source: '+row.source+' · '+row.endpoint, row.namespace_uri+' · '+row.node_id]) card.append(el('div',text,'meta'));
+      if(css!=='good') card.append(el('p','Reported value requires quality review; do not treat it as valid machine state.'));
+      if(row.status_code!==null && (row.status_code & 0xC80)===0x480) card.append(el('p','Queue overflow reported. Change history is incomplete.'));
+      $('cards').append(card);
+    }
+    if(!data.latest.length) $('cards').append(el('div','No observed signals yet.','card'));
+    $('empty').hidden=data.recent.length>0;
+    $('recent').replaceChildren();
+    for(const row of data.recent) {
+      const tr=el('tr'), fields=[row.signal,value(row),row.value_type,quality(row.status_code)[0]+' / '+codeText(row.status_code),row.source_timestamp||'not provided',row.server_timestamp||'not provided',row.received_at,row.source+' / '+row.node_id];
+      for(const field of fields) tr.append(el('td',field)); $('recent').append(tr);
+    }
+    $('diagnostics').replaceChildren();
+    for(const row of data.diagnostics) {
+      const tr=el('tr'); for(const field of [row.recorded_at,row.kind,row.source,row.detail]) tr.append(el('td',field)); tr.lastChild.className='detail'; $('diagnostics').append(tr);
+    }
+  }
+  async function refresh() {
+    $('refresh').disabled=true; $('error').textContent='';
+    try { const response=await fetch('/api/evidence',{cache:'no-store'}); if(!response.ok) throw new Error('Evidence unavailable. Check the database and retry.'); render(await response.json()); }
+    catch(error) { $('error').textContent=error.message+' Previous evidence, if shown, has not been refreshed.'; }
+    finally { $('refresh').disabled=false; }
+  }
+  $('refresh').addEventListener('click',refresh); refresh();
+</script>
+</html>
