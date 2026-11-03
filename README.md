@@ -1,6 +1,6 @@
 # Embodiq Edge
 
-A local, read-only industrial observation experiment for a 14-day research-driven prototype. One simulated conveyor reports signals over OPC UA; a subscription collector retains evidence in SQLite; a CLI and small dashboard inspect it. No machine actuation or safety-system control.
+A local industrial observation and team-response experiment. One simulated conveyor reports signals over OPC UA; a read-only subscription collector retains evidence in SQLite; a compact workspace keeps team incidents and local notifications in a separate workflow database. No machine actuation or safety-system control.
 
 **Working software establishes technical feasibility. Integration savings and faster failure investigation remain unvalidated hypotheses.**
 
@@ -12,7 +12,8 @@ flowchart LR
     C -->|Values + identity + times + quality| D[(SQLite evidence)]
     C -->|Separate collection diagnostics| D
     D --> T[Recent-observations CLI]
-    D --> B[Read-only dashboard]
+    D --> B[Operations workspace]
+    B <-->|Explicit local team workflow| W[(Workflow SQLite)]
 ```
 
 Picture a conveyor operator's logbook: the machine reports “fault code 42,” and we keep that report with its origin and time. “The motor overheated” would be an explanation requiring evidence; we do not silently turn the report into that conclusion.
@@ -24,6 +25,16 @@ Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/). From this repository
 ```sh
 uv sync --locked --group dev
 ```
+
+For the complete beginner walkthrough, run one command:
+
+```sh
+uv run python -m embodiq demo
+```
+
+Open its printed URL. The command owns a real fictional simulator, collector and dashboard on free ports, with fresh temporary data/config. Open Notifications → the fault incident → Plans, enter a local actor label, inspect the fictional source, create a shared checklist and complete the first review step. The fault clears after twelve seconds while team response stays open. **Exercise:** explain why source recovery does not resolve the incident or complete its remaining checklist; record your conclusion in the outcome note. The default investigator shows **Not configured**, ignores inherited provider settings and makes no provider calls. Ctrl-C stops its owned resources and retains the printed evidence directory. See the [connected walkthrough and automatic-mode contract](docs/OPERATIONS-017.md).
+
+The separate-process commands below are useful when inspecting collection independently.
 
 Terminal 1 — start the simulated conveyor:
 
@@ -44,13 +55,19 @@ uv run python -m embodiq recent --limit 20
 uv run python -m embodiq diagnostics --limit 20
 ```
 
-Or open the read-only dashboard:
+Or open the operations workspace:
 
 ```sh
 uv run python -m embodiq dashboard
 ```
 
-Visit [http://127.0.0.1:8080](http://127.0.0.1:8080). Use **Refresh evidence** to retrieve a new view. No frontend build or external assets are needed. The dashboard reads SQLite with a read-only connection; it does not connect to the simulator or control collection. Historical connection records do not prove the collector is currently running. It handles missing storage without creating a database.
+Visit [http://127.0.0.1:8080](http://127.0.0.1:8080). **Sync reports** explicitly imports bounded source records into saved **Team incidents**; **Refresh** only reads. Existing history creates no live alerts. New monitored episodes can notify multiple configured stakeholders, and the team can acknowledge or resolve with a local actor label and outcome note. Recovery remains separate from team resolution. **Notifications** deep-link to incidents and retain read state. **Overview** shows configured assets, current known/unknown assessment and full workflow attention/progress counts; **Recorded source events** keeps the recorded evidence view; **Plans** and **Checklists** show saved incident response and shared procedure-linked steps. Add `--procedure-catalog examples/procedures.demo.json` to review the clearly fictional demo source; missing/unsuitable sources show **Procedure needed**. **Agents** exposes explicit server-owned detection and an optional persistent automatic attempt allowance, off by default. Enabling automatic mode excludes earlier history and uses each eligible live episode at most once; failures consume its allowance. Manual starts can run bounded real investigations after private server-side `OPENAI_API_KEY` and explicit `EMBODIQ_OPENAI_MODEL` configuration. Without either, it shows Not configured and makes no provider call. Reports retain scoped citations and source-linked suggestions awaiting human action. See [the checklist walkthrough](docs/OPERATIONS-016.md) and [investigator setup and opt-in live smoke](docs/OPERATIONS-008.md). No model result is simulated.
+
+For labelled fictional machine/location/team metadata and two notification recipients, run `uv run python -m embodiq dashboard --workspace-config examples/workspace.demo.json`. Set `--workflow-db PATH` to reuse a specific workflow file; the default is `<evidence-db>.workflow.sqlite`. See the [team incident walkthrough, HTTP contracts and learning exercise](docs/OPERATIONS-015.md).
+
+**Machine evidence** opens the dedicated timeline at `/evidence`; report links include the selected window and open quality, timestamps and decoded DataValue inspection. Existing `/api/evidence` and `/api/observations/{id}` remain read only; `/api/workspace` adds a bounded recorded-event projection with the same `start`, `end` and `limit` query parameters. These recorded events are not persisted workflow incidents. See the [visual walkthrough and review exercise](docs/OPERATIONS-014.md).
+
+No frontend build or external assets are needed. The dashboard reads source SQLite with a read-only connection and writes team actions only to separate workflow storage; it does not connect to the simulator or control collection. Historical connection records do not prove the collector is currently running. GET inspection handles missing storage without creating either database.
 
 Stop each process with Ctrl-C. Observations remain in `data/observations.sqlite`. To collect for a fixed duration:
 
@@ -158,6 +175,6 @@ We reuse [asyncua 2.1.0](https://pypi.org/project/asyncua/) for both OPC UA role
 
 Primary references: [OPC UA monitored items and queues](https://reference.opcfoundation.org/specs/OPC-10000-4/5.13.1), [DataValue and timestamps](https://reference.opcfoundation.org/specs/OPC-10000-4/7.11), [security modes](https://reference.opcfoundation.org/specs/OPC-10000-2/4.8), and [asyncua source](https://github.com/FreeOpcUa/opcua-asyncio/tree/v2.1.0).
 
-Use the [glossary](docs/GLOSSARY.md), [evidence decision](docs/adr/0001-preserve-observations-without-diagnoses.md), and [hypothesis ledger](docs/HYPOTHESES.md) to keep vocabulary, irreversible choices, and claims explicit. Work in small research → design → code → test → review increments. Next: review the laptop evidence, select a representative engineer task and baseline, then confirm the Pi model and deploy the relevant components. Investigate MQTT, ROS 2, semantics, correlation, replay, verification, and AI interfaces only when the next experiment needs them. No foundation model is planned in this sprint.
+Use the [glossary](docs/GLOSSARY.md), [evidence decision](docs/adr/0001-preserve-observations-without-diagnoses.md), and [hypothesis ledger](docs/HYPOTHESES.md) to keep vocabulary, irreversible choices, and claims explicit. Work in small research → design → code → test → review increments. Next: review the laptop evidence, select a representative engineer task and baseline, then confirm the Pi model and deploy the relevant components. Investigate MQTT, ROS 2, semantics, correlation, replay, verification, and AI interfaces only when the next experiment needs them. The current local operations slice uses an explicitly configured hosted model for read-only investigation; foundation model training is out of scope.
 
 See [Experiment 001](docs/EXPERIMENT-001.md) for measured results, a dashboard screenshot, and optional isolated browser QA commands. GitHub Actions runs the Python suite on Ubuntu / Python 3.12 for pushed changes and pull requests.

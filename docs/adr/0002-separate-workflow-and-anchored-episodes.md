@@ -1,0 +1,7 @@
+# Keep team workflow separate and anchor episodes to retained reports
+
+Persist app-local incidents, team actions and notifications in a separate SQLite database; only an explicit bounded synchronization action reads retained evidence and advances independent observation/diagnostic cursors. Each dataset attachment has a durable generation and import baseline, and each episode keeps its opening evidence anchor, so refresh, restart, connection retries and changing history windows do not manufacture new work or replay imported history as live alerts.
+
+A usable zero fault code clears a node-scoped fault episode; changing positive codes or reconnecting without clearance remains one episode because neither proves a distinct failure. Coverage retries remain one interval until subscription restoration, and declared simulator rules retain incremental report/timing state across sync pages without filling gaps. Observed recovery is separate from actor-labelled, versioned team resolution.
+
+The evidence format has no intrinsic dataset identifier. Keep provenance and immutable row signatures outside it, require explicit reattachment after detected replacement/change, and verify every scoped citation against its original row before inspection; never redirect a retained reference to a bare ID in another generation. A bounded rotating integrity sweep detects edits to retained rows, while exact citation verification is immediate; this is local provenance protection, not authenticated machine identity or cryptographic origin proof.

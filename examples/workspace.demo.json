@@ -1,0 +1,13 @@
+{
+  "assets": [
+    {
+      "source": "conveyor-sim",
+      "endpoint": "opc.tcp://127.0.0.1:4840/embodiq/",
+      "name": "Fictional parcel conveyor",
+      "location": "Demo receiving area",
+      "demo": true,
+      "response_team": "Demo conveyor response",
+      "stakeholders": ["Demo operators", "Demo maintenance"]
+    }
+  ]
+}

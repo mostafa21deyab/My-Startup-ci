@@ -31,11 +31,17 @@ def main():
     collector.add_argument("--seconds", type=positive)
     dashboard = commands.add_parser("dashboard")
     dashboard.add_argument("--port", type=int, default=8080)
+    dashboard.add_argument("--workflow-db", help="Separate workflow SQLite path (default: <db>.workflow.sqlite)")
+    dashboard.add_argument("--procedure-catalog", help="Read-only JSON approved-procedure catalog (no default instructions)")
+    dashboard.add_argument("--workspace-config", help="JSON file with asset, team and stakeholder labels")
     for name in ("collect", "recent", "diagnostics", "dashboard"):
         command = collector if name == "collect" else dashboard if name == "dashboard" else commands.add_parser(name)
         command.add_argument("--db", default="data/observations.sqlite")
         if name in ("recent", "diagnostics"):
             command.add_argument("--limit", type=int, default=20)
+    walkthrough = commands.add_parser("demo", help="One owned fictional simulator/collector/workspace walkthrough (keyless by default)")
+    walkthrough.add_argument("--live-investigation", action="store_true", help="Explicit opt-in to the privately configured real provider, with one automatic attempt")
+    walkthrough.add_argument("--duration", type=positive, help="Stop this owned demo after this many seconds (default: Ctrl-C)")
     args = parser.parse_args()
     if hasattr(args, "endpoint"):
         endpoint = urlparse(args.endpoint)
@@ -52,7 +58,10 @@ def main():
         parser.error("--port must be between 1 and 65535")
     logging.basicConfig(level=logging.WARNING)
     try:
-        if args.command == "simulate":
+        if args.command == "demo":
+            from .demo import demo
+            asyncio.run(demo(args.live_investigation, args.duration))
+        elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario))
         elif args.command == "collect":
             async def run():
@@ -65,13 +74,17 @@ def main():
                         timer.cancel()
             asyncio.run(run())
         elif args.command == "dashboard":
-            serve(args.db, args.port)
+            config = None
+            if args.workspace_config:
+                from pathlib import Path
+                config = json.loads(Path(args.workspace_config).read_text())
+            serve(args.db, args.port, workflow_path=args.workflow_db, workspace_config=config, procedure_catalog=args.procedure_catalog)
         else:
             table = "observations" if args.command == "recent" else "collection_diagnostics"
             print(json.dumps(read_rows(args.db, table, args.limit), indent=2))
     except KeyboardInterrupt:
         pass
-    except (sqlite3.Error, ValueError) as error:
+    except (sqlite3.Error, ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")
 
 

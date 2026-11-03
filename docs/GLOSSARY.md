@@ -23,6 +23,19 @@ A source report that a monitored signal's value or quality has changed, or an in
 **Collection gap**:
 A period for which observation coverage is known to be interrupted or incomplete. It does not establish that the machine stopped or that no signal changed.
 
+**Standard operating procedure (SOP)**:
+A reusable, approved set of instructions for a recurring operational activity.
+
+**Incident checklist**:
+A set of follow-up steps for one particular operational incident, drawn from an applicable approved SOP. Preparing a checklist does not create or approve a new SOP.
+_Avoid_: Generated SOP, new SOP
+
+**Incident stakeholder**:
+A person or role that needs visibility into an operational incident or participates in its response. An incident can have multiple stakeholders.
+
+**Response team**:
+The group of incident stakeholders that collectively handles an incident. Shared team ownership does not require a single named incident coordinator.
+
 **Throughput**:
 The number of parcels processed per unit of time, for a stated process boundary and measurement window.
 
@@ -32,3 +45,19 @@ _Avoid_: Observed fact, guaranteed outcome
 
 **Remaining useful life (RUL)**:
 The time or usage remaining until an asset reaches a defined end-of-life condition. A predicted RUL depends on available evidence and assumptions about future operation.
+
+**Incident episode**:
+A continuous source-scoped condition requiring operational review, anchored to its first supporting report. Repeated reports belong to the same episode until usable clearing evidence establishes a boundary.
+
+**Observed recovery**:
+A recorded restoration of collection or usable evidence that clears a reported condition. It does not establish what happened during missing coverage or complete the team's response.
+_Avoid_: Resolution
+
+**Incident resolution**:
+An explicit team decision to close operational follow-up, with an actor and outcome note. Resolution is independent of observed recovery.
+
+**Recorded import**:
+Evidence already present when a dataset is attached to the workspace. It remains historical context rather than a new live alert.
+
+**Automatic investigation allowance**:
+The total number of new live incident episodes the team has permitted the investigator to attempt automatically. A failed or interrupted attempt still uses that allowance; it does not imply a completed report or a financial spending limit.
