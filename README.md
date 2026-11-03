@@ -84,8 +84,61 @@ For a manual interruption experiment, stop Terminal 1 while leaving the collecto
 | Running | Boolean | False during the scripted fault |
 | MotorTemperature | Double | Fictional °C, 35–40 normally and 80 during fault |
 | FaultCode | UInt16 | 0 = none; 42 = scripted fault |
+| DownstreamAvailable | Boolean | False during the downstream-interlock scenario's blocked steps |
+| ParcelCount | UInt64 | Cumulative scripted parcels in this simulator process; resets on restart |
+| RunCommand | Boolean | Whether operation is commanded in the declared scenario |
+| MotorFeedback | Boolean | Reported motor-running feedback; false is a value, not a missing observation |
 
 The simulator advances once per second. Steps 6 and 7 of each ten-step cycle represent the scripted fault. This is repeatable experimental input, not a physical model or a causal diagnosis. External clients cannot write these variables; internal simulator code can update them. Namespace URI `urn:embodiq:simulated-conveyor` and string node identifiers are stable; the collector resolves the namespace index on each connection.
+
+### Investigate a downstream block
+
+The default `--scenario fault` preserves that original fault cycle. For a repeatable
+downstream interlock, start the simulator with:
+
+```sh
+uv run python -m embodiq simulate --scenario downstream
+```
+
+Use the existing collector and dashboard commands with a fresh evidence database,
+for example `--db data/downstream.sqlite`. Run one simulator on the chosen endpoint.
+The downstream scenario reports availability false and Running false at steps 4,
+5 and 6 of each ten-step cycle, with FaultCode zero. At step 3 the parcel counter
+is 3; it stays 3 through the block, then reaches 4 at recovery step 7.
+
+In the investigation, **Rule explanations** links the observed stopped state,
+downstream condition and zero fault report. This is consistency with a declared
+simulator rule, not proof of a physical motor failure. Missing coverage, unusable
+supporting reports or truncated history suppress unsupported explanations. A flat
+counter alone never establishes a failure. Counter decreases and subscription
+session changes are labelled as continuity questions; no negative throughput or
+rate is calculated. See [the investigation walkthrough](docs/INVESTIGATION-001.md).
+
+### Investigate a command / feedback mismatch
+
+```sh
+uv run python -m embodiq simulate --scenario no-feedback-a
+```
+
+Collect and inspect a fresh database using the same commands above. Use the default
+one-second period for the walkthrough. Steps 0 and 3 are intentional commanded-off
+stops. Steps 1–2 run normally. Steps 4–7 report RunCommand true, MotorFeedback false,
+Running false, FaultCode zero and downstream available. Steps 8–9 recover.
+
+The investigation waits **two seconds after the latest received command, feedback
+or running-state report** before showing a mismatch. This conservative receive-time
+rule avoids diagnosing transient delivery ordering; it is not a physical motor
+timing standard. With a faster simulator period, the absence may resolve before
+the settling window and correctly remain unclassified. A connected collector with
+a missing or unusable feedback report cannot establish this mismatch.
+
+Repeat with `--scenario no-feedback-b` and another fresh database. The two modes
+stand for different hidden simulated causes (unavailable drive power versus a
+mechanical blockage) but deliberately emit identical observations. Hidden cause
+labels are not transmitted or stored as machine evidence. Both must produce the
+same **Command / feedback mismatch (simulator rule)** assessment with **physical
+cause unknown**, not a definite failure diagnosis. No automatic corrective action
+is taken. Actual fault reports remain separately labelled faults.
 
 ## Evidence and limits
 

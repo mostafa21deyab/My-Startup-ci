@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 from .collector import collect
 from .dashboard import serve
-from .simulator import ENDPOINT, simulate
+from .simulator import ENDPOINT, SCENARIOS, simulate
 from .store import read_rows
 
 
@@ -24,6 +24,7 @@ def main():
     sim = commands.add_parser("simulate")
     sim.add_argument("--endpoint", default=ENDPOINT)
     sim.add_argument("--period", type=positive, default=1.0)
+    sim.add_argument("--scenario", choices=SCENARIOS, default="fault")
     collector = commands.add_parser("collect")
     collector.add_argument("--endpoint", default=ENDPOINT)
     collector.add_argument("--source", default="conveyor-sim")
@@ -52,7 +53,7 @@ def main():
     logging.basicConfig(level=logging.WARNING)
     try:
         if args.command == "simulate":
-            asyncio.run(simulate(args.endpoint, args.period))
+            asyncio.run(simulate(args.endpoint, args.period, args.scenario))
         elif args.command == "collect":
             async def run():
                 stop = asyncio.Event()
