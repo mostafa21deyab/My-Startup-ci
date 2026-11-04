@@ -39,6 +39,23 @@ def main():
         command.add_argument("--db", default="data/observations.sqlite")
         if name in ("recent", "diagnostics"):
             command.add_argument("--limit", type=int, default=20)
+    broker = commands.add_parser("broker", help="Run the demo Mosquitto config (loopback, demo credentials, ACL)")
+    broker.add_argument("--port", type=int, default=1883)
+    robot = commands.add_parser("simulate-robot", help="Fictional Sparkplug B robot (experimental input)")
+    robot.add_argument("--scenario", choices=("normal",), default="normal")
+    robot.add_argument("--ticks", type=int, help="Stop after this many data reports (default: run until stopped)")
+    robot.add_argument("--group", default="embodiq-demo")
+    robot.add_argument("--edge-node", default="robot-cell-1")
+    robot.add_argument("--device", default="robot-1")
+    robot.add_argument("--period", type=positive, default=1.0)
+    mqtt_collector = commands.add_parser("collect-mqtt", help="Record every Sparkplug B robot report on a broker")
+    mqtt_collector.add_argument("--source", default="robot-sim")
+    mqtt_collector.add_argument("--seconds", type=positive)
+    mqtt_collector.add_argument("--db", default="data/observations.sqlite")
+    for command, user in ((robot, "robot-sim"), (mqtt_collector, "embodiq-host")):
+        command.add_argument("--broker", default="127.0.0.1:1883", help="Loopback broker HOST:PORT")
+        command.add_argument("--username", default=user)
+        command.add_argument("--password", default=user + "-demo", help="Demo credential from examples/mosquitto")
     walkthrough = commands.add_parser("demo", help="One owned fictional simulator/collector/workspace walkthrough (keyless by default)")
     walkthrough.add_argument("--live-investigation", action="store_true", help="Explicit opt-in to the privately configured real provider, with one automatic attempt")
     walkthrough.add_argument("--duration", type=positive, help="Stop this owned demo after this many seconds (default: Ctrl-C)")
@@ -52,6 +69,14 @@ def main():
         if (endpoint.scheme != "opc.tcp" or endpoint.hostname != "127.0.0.1"
                 or not port or endpoint.username or endpoint.password):
             parser.error("This simulation-only experiment requires an opc.tcp://127.0.0.1:PORT/path endpoint")
+    if hasattr(args, "broker"):
+        from .robot import parse_broker
+        try:
+            parse_broker(args.broker)
+        except ValueError as error:
+            parser.error(str(error))
+    if getattr(args, "ticks", None) is not None and args.ticks < 0:
+        parser.error("--ticks must not be negative")
     if hasattr(args, "limit") and not 1 <= args.limit <= 1000:
         parser.error("--limit must be between 1 and 1000")
     if hasattr(args, "port") and not 1 <= args.port <= 65535:
@@ -63,6 +88,16 @@ def main():
             asyncio.run(demo(args.live_investigation, args.duration))
         elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario))
+        elif args.command == "broker":
+            from .broker import run
+            raise SystemExit(run(args.port))
+        elif args.command == "simulate-robot":
+            from .robot import simulate as simulate_robot
+            simulate_robot(args.broker, args.username, args.password, args.scenario, args.period, args.ticks,
+                           args.group, args.edge_node, args.device)
+        elif args.command == "collect-mqtt":
+            from .mqtt_recorder import record
+            record(args.db, args.broker, args.source, args.username, args.password, args.seconds)
         elif args.command == "collect":
             async def run():
                 stop = asyncio.Event()

@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .investigation import live_assessment, recorded_investigation
+from .robot_store import read_robot_report, robot_reports
 from .store import read_observation, read_rows, utc_now
 from .workspace import recorded_workspace
 from .workflow import Workflow, WorkflowError
@@ -23,6 +24,7 @@ def evidence(path, start=None, end=None, limit=500):
         "diagnostics": read_rows(path, "collection_diagnostics") if available else [],
         "investigation": recorded_investigation(path, available, start, end, limit),
         "live": live_assessment(path, available),
+        "robot_reports": robot_reports(path) if available else [],
     }
 
 
@@ -91,6 +93,20 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                     self.respond(503, "application/json", b'{"error":"Evidence database unavailable"}')
                 else:
                     self.respond(200, "application/json", json.dumps(payload).encode())
+            elif parsed.path.startswith("/api/robot-reports/"):
+                identifier = parsed.path.removeprefix("/api/robot-reports/")
+                if not identifier.isdecimal() or len(identifier) > 18:
+                    self.respond(404, "text/plain", b"Not found")
+                    return
+                try:
+                    payload = read_robot_report(path, int(identifier))
+                except sqlite3.Error:
+                    self.respond(503, "application/json", b'{"error":"Evidence database unavailable"}')
+                else:
+                    if payload is None:
+                        self.respond(404, "application/json", b'{"error":"Robot report not found"}')
+                    else:
+                        self.respond(200, "application/json", json.dumps(payload).encode())
             elif parsed.path.startswith("/api/observations/"):
                 identifier = parsed.path.removeprefix("/api/observations/")
                 if not identifier.isdecimal() or len(identifier) > 19 or not 0 < int(identifier) < 2**63:
