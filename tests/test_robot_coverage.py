@@ -218,3 +218,15 @@ def test_our_broker_disconnect_is_a_collector_interruption_not_robot_offline(tmp
     assert gap["scope"] == "collector" and gap["cause"] == "collector_interrupted"
     assert "not robot offline" in gap["detail"] and not gap["open"]
     assert gap["edge_node"] is None
+
+
+def test_evidence_page_shows_robot_gaps_and_outgoing_publications(tmp_path):
+    with dashboard(tmp_path / "none.sqlite") as url:
+        with urlopen(url + "/evidence") as response:
+            page = response.read().decode()
+        data = evidence(url)
+    assert data["robot_coverage"] == {"diagnostics": [], "gaps": []} and data["outgoing_publications"] == []
+    assert 'id="robot-coverage"' in page and 'id="outgoing-publications"' in page
+    assert "Robot coverage gaps" in page and "Outgoing publications" in page
+    assert "not a robot fault or stop" in page
+    assert "data.robot_coverage" in page and "data.outgoing_publications" in page

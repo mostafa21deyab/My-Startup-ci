@@ -69,6 +69,12 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 <p class="meta" style="padding:0 20px">Latest 100 recorded robot reports, independent of the selected window. Identity is the configured broker plus the Sparkplug topic, not an authenticated machine. Robot reports carry no OPC UA status code or source/server time. Signal quality is unknown ("quality: not reported") unless the robot sends a Sparkplug Quality property.Payload and metric times are publisher-asserted (the robot's claim, not verified); only the receive time is the collector's clock.</p>
 <div class="scroll"><table><thead><tr><th>Report</th><th>Received · UTC</th><th>Type</th><th>Topic</th><th>Reported metrics</th><th>Quality</th><th>Payload time · publisher-asserted</th><th>Decode · birth</th><th>Evidence</th></tr></thead><tbody id="robot-reports"></tbody></table></div>
 <div class="content" id="robot-inspection" hidden><h3 id="robot-inspection-title">Robot report</h3><pre id="robot-inspection-data"></pre></div></details>
+<details class="panel" id="robot-coverage-panel"><summary>Robot coverage gaps · robot-only, separate from the conveyor</summary>
+<p class="meta" style="padding:0 20px">A robot gap (death, missed sequence numbers, or data without a valid birth) means robot reports are missing; it is not a robot fault or stop. A collector gap means Embodiq itself stopped listening. A gap closes only when a new valid birth arrives (observed recovery); reports during the gap stay missing.</p>
+<div class="scroll"><table><thead><tr><th>Scope</th><th>Cause</th><th>Edge node</th><th>Start · UTC</th><th>End · UTC</th><th>Machine state</th></tr></thead><tbody id="robot-coverage"></tbody></table></div></details>
+<details class="panel" id="outgoing-panel"><summary>Outgoing publications · everything Embodiq tried to send</summary>
+<p class="meta" style="padding:0 20px">Every attempt through the publish gate, allowed or refused. Only rebirth requests and STATE can ever be allowed, and only when configured. A rebirth stays unconfirmed until a new birth arrives.</p>
+<div class="scroll"><table><thead><tr><th>Attempt</th><th>Attempted · UTC</th><th>Topic</th><th>Kind</th><th>Reason</th><th>Decision</th><th>Outcome</th></tr></thead><tbody id="outgoing-publications"></tbody></table></div></details>
 <footer>Clearly labelled simulation. No physical-cause or complete-history guarantee. Source clocks may differ. Inspectable raw evidence is decoded OPC UA DataValue, not original network packets.</footer>
 </main>
 <script>
@@ -161,6 +167,16 @@ function render(data){
  $('diagnostics').replaceChildren();for(const row of investigation.sources.flatMap(s=>s.diagnostics).sort((a,b)=>b.id-a.id)){const tr=el('tr');for(const text of ['#'+row.id,row.recorded_at,row.kind,row.source+' · '+row.endpoint,row.detail])tr.append(el('td',text));tr.lastChild.className='detail';$('diagnostics').append(tr)}
  $('inspection').hidden=true;
  renderRobot(data.robot_reports||[]);
+ renderRobotCoverage((data.robot_coverage||{}).gaps||[],data.outgoing_publications||[]);
+}
+function fillRows(id,rows,cells,empty,span){
+ $(id).replaceChildren();
+ for(const row of rows){const tr=el('tr');for(const text of cells(row))tr.append(el('td',text));$(id).append(tr)}
+ if(!rows.length){const tr=el('tr'),td=el('td',empty);td.colSpan=span;tr.append(td);$(id).append(tr)}
+}
+function renderRobotCoverage(gaps,publications){
+ fillRows('robot-coverage',[...gaps].reverse(),g=>[g.scope==='robot'?'Robot':'Collector (Embodiq)',g.label,g.edge_node||'—',g.start,g.open?'open':g.end,g.machine_state],'No robot coverage gaps recorded.',6);
+ fillRows('outgoing-publications',publications,p=>['#'+p.id,p.attempted_at,p.topic,p.kind,p.reason,p.decision+(p.refusal_reason?' · '+p.refusal_reason:''),p.outcome+(p.confirmed_by_report_id?' by robot report #'+p.confirmed_by_report_id:'')],'Nothing published or attempted.',7);
 }
 function robotQuality(metrics){const labels=[...new Set(metrics.map(m=>m.quality_label))];return labels.length?labels.map(l=>'quality: '+l).join(', '):'no metrics'}
 function renderRobot(reports){
