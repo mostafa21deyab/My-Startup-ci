@@ -3,7 +3,11 @@ name = "embodiq-edge"
 version = "0.1.0"
 description = "Local industrial observation experiment"
 requires-python = ">=3.10"
-dependencies = ["asyncua==2.1.0"]
+dependencies = [
+    "asyncua==2.1.0",
+    "paho-mqtt==2.1.0",
+    "protobuf==7.36.2",
+]
 
 [dependency-groups]
 dev = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2"]
