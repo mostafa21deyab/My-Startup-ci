@@ -7,6 +7,9 @@ Vocabulary for observing industrial machines and investigating their behavior.
 **Simulated conveyor**:
 A fictional machine used in experiments, with running state, motor temperature, and fault code signals. Its scripted behavior is experimental input, not evidence about a real machine.
 
+**Simulated robot**:
+A fictional pick-and-place robot at the simulated conveyor's infeed, reporting its mode, fault code, pick-cycle count and liveness. Like the simulated conveyor, its scripted behavior is experimental input, not evidence about a real machine.
+
 **Signal**:
 A named property reported by a machine or its interface, such as running state or motor temperature.
 
@@ -15,7 +18,11 @@ A recorded report of a signal, with its source identity, available timestamps, a
 _Avoid_: Explanation, diagnosis
 
 **Signal quality**:
-The source's reported assessment of a signal value's usability. A reported value and a usable value are not necessarily the same.
+The source's reported assessment of a signal value's usability. A reported value and a usable value are not necessarily the same. When a source reports no quality, quality is unknown; it is neither good nor bad.
+
+**Publisher-asserted time**:
+A time a source includes inside its own report, such as a timestamp in a message payload, that the collector cannot verify. It is recorded as the source's claim, never as a verified source timestamp or as the collector's receive time.
+_Avoid_: Source timestamp (unless the protocol defines one)
 
 **Data-change notification**:
 A source report that a monitored signal's value or quality has changed, or an initial report when monitoring starts. It is distinct from a structured alarm or an explanation of a machine failure.
