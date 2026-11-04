@@ -32,6 +32,11 @@ th,td{padding:11px 14px;border-bottom:1px solid #e5e8e8}th{font-size:10px;text-t
 td button{padding:4px 8px;font-size:11px}.empty{padding:22px;color:#55636C}
 details summary{cursor:pointer;padding:16px 20px;font-weight:600}details .content{padding:0 20px 20px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f6;padding:16px;font:12px/1.7 ui-monospace,monospace}
 footer{font-size:12px;color:#55636C}.muted{color:#65747A}
+.combined{list-style:none;margin:12px 0 0;padding:0}.combined li{display:grid;grid-template-columns:minmax(0,250px) minmax(0,1fr) auto;gap:6px 16px;align-items:start;padding:12px 20px;border-top:1px solid #e5e8e8;min-width:0}
+.combined li.robot{background:#fafaf6}.combined .when{font:12px ui-monospace,monospace;overflow-wrap:anywhere}.combined .what{min-width:0;overflow-wrap:anywhere}.combined .what strong{font:500 13px ui-monospace,monospace}
+.source-label{display:inline-block;margin-bottom:4px}.combined li.robot .source-label{border-color:#8A5B12;color:#8A5B12}
+.caveat{display:inline-block;margin-top:6px;font-size:12px;padding:3px 8px;border-left:3px solid #8A5B12;background:#fbf3e3;color:#5c3d0c}
+@media(max-width:700px){.combined li{grid-template-columns:minmax(0,1fr);padding:12px 14px}}
 @media(max-width:700px){main{padding:20px 14px}h1{font-size:27px}header,.heading{align-items:flex-start}.panel-title{flex-wrap:wrap}.source{padding:14px}.cards{grid-template-columns:1fr}.tag{font-size:10px}.controls{gap:10px}.controls label{flex:1 1 200px}}
 </style>
 <main>
@@ -51,6 +56,13 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 <div id="window-info" class="meta" style="padding:0 20px 12px"></div>
 <div id="truncation" class="notice warning" hidden><strong>Evidence response truncated</strong><p>Some records are omitted. Narrow the window to investigate the missing detail. Absence from this response is not proof that an event did not occur.</p></div>
 <div id="timelines"></div><div id="empty" class="empty" hidden>No observations or diagnostics in this window. Choose another window, or start collection and select Latest recorded window.</div>
+</section>
+<section class="panel" id="combined-panel" aria-label="Conveyor and robot timeline">
+<div class="panel-title"><h2>Conveyor and robot · one timeline</h2><span class="tag">Collector receive time · UTC</span></div>
+<p class="meta" id="combined-order" style="padding:12px 20px 0;margin:0">Ordered by collector receive time, the only clock both sources share. Each row keeps its own source's time meaning. Rows from different sources received within a few seconds of each other are marked; that closeness establishes no causal link.</p>
+<p class="meta" id="combined-window" style="padding:0 20px;margin:4px 0 0"></p>
+<div id="combined-truncation" class="notice warning" hidden style="margin:12px 20px"><strong>Timeline truncated</strong><p>Some reports are omitted. Narrow the window. Absence here is not proof that nothing was reported.</p></div>
+<ol id="combined-timeline" class="combined"></ol>
 </section>
 <section class="panel"><div class="panel-title"><h2>What this evidence supports</h2><span class="tag">Separate from observations</span></div>
 <div class="content" style="padding:16px 20px"><p id="explanation">Missing coverage leaves machine behavior unknown. A stopped report alone does not establish failure.</p><p class="meta">Interruption boundaries are detection times. Subscription restoration does not guarantee complete coverage or fill the earlier gap.</p>
@@ -177,6 +189,29 @@ async function inspectRobot(id){
  try{const response=await fetch('/api/robot-reports/'+id,{cache:'no-store'});if(!response.ok)throw new Error('Robot report unavailable');$('robot-inspection-data').textContent=JSON.stringify(await response.json(),null,2)}
  catch(error){$('robot-inspection-data').textContent=error.message}
 }
+async function loadCombined(params){
+ const query=new URLSearchParams();for(const key of ['start','end'])if(params.has(key))query.set(key,params.get(key));
+ try{const response=await fetch('/api/timeline'+(query.size?'?'+query.toString():''),{cache:'no-store'});if(!response.ok)throw new Error();renderCombined(await response.json())}
+ catch{$('combined-timeline').replaceChildren(el('li','Combined timeline unavailable. Each source remains inspectable below.','empty'))}
+}
+function renderCombined(timeline){
+ const w=timeline.window;
+ $('combined-window').textContent=(w.start||w.end?(w.start||'earliest')+' → '+(w.end||'latest'):'Latest recorded reports from each source')+' · Maximum '+w.limit+' per source · "Nearby" means received within '+timeline.nearby_seconds+' s of a report from the other source.';
+ $('combined-truncation').hidden=!timeline.truncated;$('combined-timeline').replaceChildren();
+ for(const entry of timeline.entries){
+  const robot=entry.source_kind==='sparkplug',li=el('li',undefined,robot?'robot':'conveyor'),what=el('div',undefined,'what'),cell=el('div');
+  li.append(el('div','Received '+entry.received_at,'when'));
+  what.append(el('span',entry.source_label,'tag source-label'),el('div',entry.source+' · '+entry.endpoint+(entry.message_type?' · '+entry.message_type:''),'meta'),el('strong',entry.summary));
+  const own=robot?['Payload time: '+(entry.own_times.publisher_asserted_time?entry.own_times.publisher_asserted_time+' (publisher-asserted, not verified)':'not provided')]
+   :['Source time: '+(entry.own_times.source_timestamp||'not provided'),'Server time: '+(entry.own_times.server_timestamp||'not provided')];
+  for(const text of own)what.append(el('div',text,'meta'));
+  what.lastChild.title=entry.time_semantics;
+  if(entry.caveat)what.append(el('div',entry.caveat,'caveat'));
+  const button=el('button','Inspect','secondary');button.type='button';button.setAttribute('aria-label','Inspect '+entry.source_label+' report #'+entry.id);button.addEventListener('click',()=>robot?inspectRobot(entry.id):inspect(entry.id));cell.append(button);
+  li.append(what,cell);$('combined-timeline').append(li);
+ }
+ if(!timeline.entries.length)$('combined-timeline').append(el('li','No conveyor or robot reports recorded for this window.','empty'));
+}
 async function inspect(id){
  $('raw-evidence').open=true;$('inspection').hidden=false;$('inspection-title').textContent='Source observation #'+id;$('inspection-data').textContent='Loading decoded source evidence…';
  try{const response=await fetch('/api/observations/'+id,{cache:'no-store'});if(!response.ok)throw new Error('Source observation unavailable');const data=await response.json();$('inspection-data').textContent=JSON.stringify(data,null,2)}
@@ -185,7 +220,7 @@ async function inspect(id){
 async function refresh(latest=false,initialParams=null){
  $('refresh').disabled=true;$('latest-window').disabled=true;$('error').textContent='';
  try{const params=new URLSearchParams();if(initialParams){for(const key of ['start','end','limit'])if(initialParams.has(key))params.set(key,initialParams.get(key))}else if(!latest){if($('start').value)params.set('start',new Date($('start').value).toISOString());if($('end').value)params.set('end',new Date($('end').value).toISOString())}
- const response=await fetch('/api/evidence'+(params.size?'?'+params.toString():''),{cache:'no-store'});if(!response.ok)throw new Error('Evidence unavailable. Check the database and selected window, then retry.');render(await response.json())}
+ const response=await fetch('/api/evidence'+(params.size?'?'+params.toString():''),{cache:'no-store'});if(!response.ok)throw new Error('Evidence unavailable. Check the database and selected window, then retry.');render(await response.json());await loadCombined(params)}
  catch(error){$('error').textContent=error.message+' Previous evidence, if shown, has not been refreshed.';unavailableLive()}
  finally{$('refresh').disabled=false;$('latest-window').disabled=false}
 }

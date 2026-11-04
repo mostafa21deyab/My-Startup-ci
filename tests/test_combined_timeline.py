@@ -125,6 +125,15 @@ def test_timeline_window_and_limit(tmp_path, monkeypatch):
     assert not (tmp_path / "absent.sqlite").exists()
 
 
+def test_evidence_page_offers_the_combined_timeline_and_caveat(tmp_path):
+    with dashboard(tmp_path / "none.sqlite") as url:
+        with urlopen(url + "/evidence") as response:
+            page = response.read().decode()
+    assert "Conveyor and robot · one timeline" in page
+    assert "/api/timeline" in page
+    assert "Ordered by collector receive time" in page
+
+
 def test_workspace_incidents_and_overview_ignore_robot_reports(tmp_path, monkeypatch):
     path = tmp_path / "evidence.sqlite"
     record(path, monkeypatch)
