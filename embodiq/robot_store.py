@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .sparkplug import quality_label
-from .store import Store
+from .store import Store, utc_now
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sparkplug_reports (
@@ -26,6 +26,12 @@ CREATE TABLE IF NOT EXISTS sparkplug_metrics (
     id INTEGER PRIMARY KEY, report_id INTEGER NOT NULL REFERENCES sparkplug_reports(id), position INTEGER NOT NULL,
     name TEXT, alias INTEGER, datatype TEXT, value_json TEXT NOT NULL, is_null INTEGER NOT NULL,
     is_historical INTEGER NOT NULL, is_transient INTEGER NOT NULL, publisher_asserted_time TEXT, quality INTEGER
+);
+CREATE TABLE IF NOT EXISTS outgoing_publications (
+    id INTEGER PRIMARY KEY, source TEXT NOT NULL, broker_endpoint TEXT NOT NULL, attempted_at TEXT NOT NULL,
+    topic TEXT NOT NULL, kind TEXT NOT NULL, reason TEXT NOT NULL, edge_node TEXT, payload BLOB NOT NULL,
+    decision TEXT NOT NULL, refusal_reason TEXT, outcome TEXT NOT NULL, confirmed_at TEXT,
+    confirmed_by_report_id INTEGER REFERENCES sparkplug_reports(id), session_id TEXT NOT NULL
 );
 """
 REPORT_COLUMNS = ("id, source, broker_endpoint, topic, message_type, group_id, edge_node_id, device_id, host_id, "
@@ -42,7 +48,8 @@ class RobotStore:
         # The same evidence file also holds the (unchanged) OPC UA tables that the
         # existing readers expect, even when only the robot is being recorded.
         Store(path).close()
-        self.db = sqlite3.connect(path)
+        # The recorder writes from the MQTT network thread and its reorder timers, under its own lock.
+        self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
         self.db.commit()
@@ -66,6 +73,29 @@ class RobotStore:
                   json.dumps(item["value"]), item["is_null"], item["is_historical"], item["is_transient"],
                   item["publisher_asserted_time"], item["quality"]) for position, item in enumerate(metrics)])
             return cursor.lastrowid
+
+
+    def diagnostic(self, source, endpoint, kind, message, session_id, **facts):
+        """A robot coverage/lifecycle event in the shared collection_diagnostics table (MQTT-scoped kind)."""
+        with self.db:
+            self.db.execute("INSERT INTO collection_diagnostics (source, endpoint, kind, recorded_at, detail, session_id) "
+                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            (source, endpoint, kind, utc_now(), json.dumps({"message": message, **facts}), session_id))
+
+    def outgoing(self, record):
+        with self.db:
+            return self.db.execute(
+                "INSERT INTO outgoing_publications (source, broker_endpoint, attempted_at, topic, kind, reason, "
+                "edge_node, payload, decision, refusal_reason, outcome, session_id) VALUES (:source, "
+                ":broker_endpoint, :attempted_at, :topic, :kind, :reason, :edge_node, :payload, :decision, "
+                ":refusal_reason, :outcome, :session_id)", {"attempted_at": utc_now(), **record}).lastrowid
+
+    def confirm(self, publication_id, report_id):
+        """A new birth is the only evidence that a rebirth request worked."""
+        with self.db:
+            self.db.execute("UPDATE outgoing_publications SET outcome='confirmed', confirmed_at=?, "
+                            "confirmed_by_report_id=? WHERE id=? AND outcome='unconfirmed'",
+                            (utc_now(), report_id, publication_id))
 
 
 def _connect(path):
@@ -129,3 +159,81 @@ def read_robot_report(path, report_id):
             "raw_payload_base64": base64.b64encode(raw).decode("ascii"),
         }
         return report
+
+
+MQTT_ENDPOINTS = "endpoint LIKE 'mqtt://%' AND kind LIKE 'mqtt\\_%' ESCAPE '\\'"
+GAP_OPENERS = {"mqtt_robot_death": "robot_death", "mqtt_sequence_gap": "sequence_gap",
+               "mqtt_data_without_birth": "no_valid_birth"}
+GAP_LABELS = {"robot_death": "Robot reports unavailable (robot death reported)",
+              "sequence_gap": "Robot reports missed (Sparkplug sequence gap)",
+              "no_valid_birth": "Robot reports not interpretable (no valid birth)",
+              "collector_interrupted": "Embodiq stopped listening (collector interruption, not a robot event)"}
+
+
+def _diagnostic(row):
+    item = dict(row)
+    try:
+        item["facts"] = json.loads(item["detail"])
+    except ValueError:
+        item["facts"] = {"message": item["detail"]}
+    return item
+
+
+def _gaps(rows):
+    """Coverage gaps derived only from MQTT diagnostics; historical reports never close one."""
+    gaps, robot_open, collector_open = [], {}, {}
+
+    def close(gap, row):
+        gap.update(end=row["recorded_at"], open=False, closed_by=row["kind"])
+
+    for row in rows:
+        scope = (row["source"], row["endpoint"])
+        node = row["facts"].get("edge_node")
+        if row["kind"] in GAP_OPENERS and (scope, node) not in robot_open:
+            cause = GAP_OPENERS[row["kind"]]
+            robot_open[(scope, node)] = gap = {
+                "scope": "robot", "source": row["source"], "endpoint": row["endpoint"], "edge_node": node,
+                "cause": cause, "label": GAP_LABELS[cause], "start": row["recorded_at"], "end": None,
+                "open": True, "closed_by": None, "machine_state": "unknown",
+                "detail": "Missing robot reports do not establish a robot fault or stop."}
+            gaps.append(gap)
+        elif row["kind"] == "mqtt_observed_recovery" and (scope, node) in robot_open:
+            close(robot_open.pop((scope, node)), row)
+        elif row["kind"] == "mqtt_host_interrupted" and scope not in collector_open:
+            collector_open[scope] = gap = {
+                "scope": "collector", "source": row["source"], "endpoint": row["endpoint"], "edge_node": None,
+                "cause": "collector_interrupted", "label": GAP_LABELS["collector_interrupted"],
+                "start": row["recorded_at"], "end": None, "open": True, "closed_by": None,
+                "machine_state": "unknown", "detail": "Embodiq's own broker connection was lost; the robot may "
+                                                      "have kept reporting. This is not robot offline."}
+            gaps.append(gap)
+        elif row["kind"] in ("mqtt_host_connected", "mqtt_host_stopped") and scope in collector_open:
+            close(collector_open.pop(scope), row)
+    return gaps
+
+
+def robot_coverage(path, limit=200):
+    """Robot lifecycle diagnostics (newest first) and the robot/collector gaps derived from them."""
+    if not Path(path).exists():
+        return {"diagnostics": [], "gaps": []}
+    with closing(_connect(path)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='collection_diagnostics'").fetchone():
+            return {"diagnostics": [], "gaps": []}
+        rows = [_diagnostic(row) for row in db.execute(
+            f"SELECT * FROM collection_diagnostics WHERE {MQTT_ENDPOINTS} ORDER BY id")]
+    return {"diagnostics": list(reversed(rows))[:limit], "gaps": _gaps(rows)}
+
+
+def outgoing_publications(path, limit=200):
+    """Every publication Embodiq attempted, allowed or refused, newest first."""
+    if not Path(path).exists():
+        return []
+    with closing(_connect(path)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='outgoing_publications'").fetchone():
+            return []
+        result = []
+        for row in db.execute("SELECT * FROM outgoing_publications ORDER BY id DESC LIMIT ?", (limit,)):
+            item = dict(row)
+            item["payload_hex"] = item.pop("payload").hex()
+            result.append(item)
+        return result

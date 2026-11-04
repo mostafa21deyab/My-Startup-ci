@@ -1,45 +1,92 @@
-"""Record every Sparkplug B report seen on a broker as robot evidence.
+"""Record every Sparkplug B report seen on a broker as robot evidence, and robot coverage.
 
-This version only subscribes: it publishes nothing (no STATE, no rebirth
-requests), so it is not yet a Sparkplug Primary Host Application.
+The recorder tracks each edge node's births, deaths and sequence numbers. Robot
+deaths, sequence gaps and data without a valid birth become robot-only
+collection gaps; losing our own broker connection is a collector interruption.
+It may publish only through the publish gate (ADR 0004): with `rebirth` in the
+allowlist it sends one Node Control/Rebirth request per gap, and recovery is
+recorded only when a new valid birth arrives. STATE (Primary Host) is not yet
+published.
 """
 
 import signal
-import sys
 import threading
 from uuid import uuid4
 
 import paho.mqtt.client as mqtt
+from paho.mqtt.subscribeoptions import SubscribeOptions
 
+from .publish_gate import PublishGate
 from .robot import parse_broker
 from .robot_store import RobotStore
 from .sparkplug import DecodeError, decode, parse_topic
 from .store import utc_now
 
 SUBSCRIPTION = "spBv1.0/#"
+# How long a sequence gap may persist (for late, reordered messages or a
+# spontaneous birth) before one rebirth is requested. Sparkplug leaves the value
+# to the host; short so tests and the demo recover quickly.
+REORDER_TIMEOUT = 2.0
+SEQUENCED = ("NBIRTH", "NDATA", "DBIRTH", "DDATA", "DDEATH")
+
+
+class Node:
+    """What the recorder knows about one edge node during this session."""
+
+    def __init__(self):
+        self.born = False
+        self.bd_seq = None
+        self.expected_seq = None
+        self.gap = None            # cause of the open robot gap, if any
+        self.rebirth_sent = None   # outgoing publication id awaiting a new birth
+        self.rebirth_tried = False  # one attempt per gap, allowed or refused
+        self.timer = None
+
+    def cancel_timer(self):
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
 
 
 class Recorder:
-    def __init__(self, store, source, broker):
+    def __init__(self, store, source, broker, allow=(), reorder_timeout=REORDER_TIMEOUT):
         self.store, self.source = store, source
         self.endpoint = "mqtt://" + broker
         self.session_id = uuid4().hex
-        # What each edge node / device declared in its births during this session.
-        self.node_births = set()
+        self.reorder_timeout = reorder_timeout
+        self.lock = threading.RLock()
+        self.gate = None
+        self.allow = allow
+        self.nodes = {}
+        # What each device declared in its births during this session.
         self.declared = {}
 
+    def attach(self, client):
+        self.gate = PublishGate(client, self.store, self.source, self.endpoint, self.session_id, self.allow)
+
+    def diagnostic(self, kind, message, **facts):
+        self.store.diagnostic(self.source, self.endpoint, kind, message, self.session_id, **facts)
+
+    def node(self, key):
+        return self.nodes.setdefault(key, Node())
+
     def birth_status(self, kind, node, device):
-        if kind in ("NBIRTH", "DBIRTH") and (kind == "NBIRTH" or node in self.node_births):
+        born = node in self.nodes and self.nodes[node].born
+        if kind == "NBIRTH" or (kind == "DBIRTH" and born):
             return "birth"
         if kind == "DBIRTH":
             return "before_birth"
         if kind == "NDATA":
-            return "after_birth" if node in self.node_births else "before_birth"
+            return "after_birth" if born else "before_birth"
         if kind == "DDATA":
-            return "after_birth" if (node, device) in self.declared else "before_birth"
+            return "after_birth" if born and (node, device) in self.declared else "before_birth"
         return "not_applicable"
 
     def record(self, topic, raw, qos, retain):
+        with self.lock:
+            self._record(topic, raw, qos, retain)
+
+    def _record(self, topic, raw, qos, retain):
         received_at = utc_now()
         parts = parse_topic(topic)
         kind = parts["message_type"] if parts else None
@@ -73,43 +120,165 @@ class Recorder:
                 bd_seq = [item["value"] for item in metrics if item["name"] == "bdSeq"]
                 report["bd_seq"] = bd_seq[0] if bd_seq and isinstance(bd_seq[0], int) else None
                 if kind == "NBIRTH":
-                    self.node_births.add(node)
                     self.declared = {key: value for key, value in self.declared.items() if key[0] != node}
                 elif kind == "DBIRTH" and report["birth_status"] == "birth":
                     self.declared[(node, device)] = {item["name"]: item["datatype_code"] for item in metrics}
-        self.store.report(report, metrics)
+        report_id = self.store.report(report, metrics)
+        if parts and kind not in ("STATE", "NCMD", "DCMD"):
+            self.track(kind, node, device, report, report_id)
+
+    def track(self, kind, key, device, report, report_id):
+        """Coverage bookkeeping for one robot report (reports are stored first, whatever happens here)."""
+        node = self.node(key)
+        name = "/".join(key)
+        decoded = report["decode_status"] == "decoded"
+        if kind == "NBIRTH" and decoded:
+            node.cancel_timer()
+            node.born, node.bd_seq = True, report["bd_seq"]
+            node.expected_seq = ((report["seq"] or 0) + 1) % 256
+            self.diagnostic("mqtt_robot_birth", "Robot announced its metrics (NBIRTH).", edge_node=name,
+                            report_id=report_id, bd_seq=report["bd_seq"])
+            if node.rebirth_sent is not None:
+                self.store.confirm(node.rebirth_sent, report_id)
+            if node.gap:
+                self.diagnostic("mqtt_observed_recovery", "A new valid birth arrived; robot coverage resumed. "
+                                "Reports during the gap remain missing.", edge_node=name, report_id=report_id,
+                                gap_cause=node.gap, rebirth_publication_id=node.rebirth_sent)
+            node.gap, node.rebirth_sent, node.rebirth_tried = None, None, False
+            return
+        if kind == "NDEATH":
+            if not node.born or (decoded and node.bd_seq is not None and report["bd_seq"] != node.bd_seq):
+                return  # A death for a birth we did not see, or an old session's Will: nothing to close.
+            node.cancel_timer()
+            node.born, node.expected_seq = False, None
+            self.diagnostic("mqtt_robot_death", "Robot reports became unavailable (NDEATH). This is not a "
+                            "robot fault or stop.", edge_node=name, report_id=report_id, bd_seq=report["bd_seq"])
+            self.mark_stale(key, None)
+            self.open_gap(node, name, "robot_death")
+            for declared in [item for item in self.declared if item[0] == key]:
+                self.declared.pop(declared)
+            return
+        if report["birth_status"] == "before_birth":
+            if not node.gap:
+                self.diagnostic("mqtt_data_without_birth", f"{kind} arrived without a valid birth; its metrics "
+                                "cannot be interpreted.", edge_node=name, report_id=report_id)
+                self.open_gap(node, name, "no_valid_birth")
+            self.request_rebirth(key, f"{kind} arrived without a valid birth")
+            return
+        seq = report["seq"]
+        if kind in SEQUENCED and seq is not None and node.expected_seq is not None:
+            if seq != node.expected_seq:
+                self.diagnostic("mqtt_sequence_gap", f"Expected seq {node.expected_seq}, received {seq}: robot "
+                                "reports were missed.", edge_node=name, report_id=report_id,
+                                expected_seq=node.expected_seq, received_seq=seq)
+                self.open_gap(node, name, "sequence_gap")
+                if not node.timer and not node.rebirth_tried:
+                    node.timer = threading.Timer(self.reorder_timeout, self.reorder_expired, (key,))
+                    node.timer.daemon = True
+                    node.timer.start()
+            node.expected_seq = (seq + 1) % 256
+        if kind == "DDEATH":
+            self.diagnostic("mqtt_robot_death", "Robot device reports became unavailable (DDEATH). This is not "
+                            "a robot fault or stop.", edge_node=name, device=device, report_id=report_id)
+            self.mark_stale(key, device)
+            self.declared.pop((key, device), None)
+            self.open_gap(node, name, "robot_death")
+
+    def mark_stale(self, key, device):
+        names = sorted({metric for (node, dev), declared in self.declared.items()
+                        if node == key and (device is None or dev == device) for metric in declared})
+        self.diagnostic("mqtt_stale_marked", "Last reported robot values are stale as of the collector's time.",
+                        edge_node="/".join(key), device=device, metrics=names)
+
+    def open_gap(self, node, name, cause):
+        if not node.gap:
+            node.gap = cause
+
+    def reorder_expired(self, key):
+        with self.lock:
+            node = self.node(key)
+            node.timer = None
+            if node.gap == "sequence_gap":
+                self.request_rebirth(key, f"Sequence gap persisted past the {self.reorder_timeout:g}s reorder timeout")
+
+    def request_rebirth(self, key, reason):
+        node = self.node(key)
+        if node.rebirth_tried or self.gate is None:
+            return
+        node.rebirth_tried = True
+        node.cancel_timer()
+        record = self.gate.request_rebirth(key[0], key[1], reason)
+        if record["decision"] == "allowed":
+            node.rebirth_sent = record["id"] if record["outcome"] == "unconfirmed" else None
+            self.diagnostic("mqtt_rebirth_requested", "One Node Control/Rebirth request sent; unconfirmed until a "
+                            "new birth arrives.", edge_node="/".join(key), publication_id=record["id"], reason=reason)
+        else:
+            self.diagnostic("mqtt_rebirth_refused", "Rebirth was needed but the publish gate refused it.",
+                            edge_node="/".join(key), publication_id=record["id"], reason=record["refusal_reason"])
+
+    def connected(self, resumed):
+        with self.lock:
+            self.diagnostic("mqtt_host_connected", "Embodiq resumed listening to the broker." if resumed else
+                            "Embodiq started listening to the broker.", subscription=SUBSCRIPTION)
+
+    def interrupted(self, reason):
+        with self.lock:
+            self.diagnostic("mqtt_host_interrupted", "Embodiq lost its broker connection and stopped listening. "
+                            "This is a collector interruption, not robot offline.", reason=reason)
+
+    def stopped(self):
+        with self.lock:
+            for node in self.nodes.values():
+                node.cancel_timer()
+            self.diagnostic("mqtt_host_stopped", "Embodiq stopped listening (collector stopped on purpose).")
 
 
-def record(path, broker, source, username, password, seconds=None):
+def record(path, broker, source, username, password, seconds=None, allow=(), reorder_timeout=REORDER_TIMEOUT):
     host, port = parse_broker(broker)
     store = RobotStore(path)
-    recorder = Recorder(store, source, broker)
+    recorder = Recorder(store, source, broker, allow, reorder_timeout)
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"embodiq-recorder-{recorder.session_id[:8]}",
                          protocol=mqtt.MQTTv5)
     client.username_pw_set(username, password)
-    failure = []
+    client.reconnect_delay_set(1, 2)
+    recorder.attach(client)
+    failure, state = [], {"subscribed": 0, "stopping": False}
+
+    def stop():
+        state["stopping"] = True
+        client.disconnect()
 
     def on_connect(client, _userdata, _flags, reason_code, _properties):
         if reason_code.is_failure:
             failure.append(f"Broker refused the recorder connection: {reason_code}")
-            client.disconnect()
+            stop()
         else:
-            client.subscribe(SUBSCRIPTION, qos=1)
+            # No Local: never receive (and record as robot evidence) our own publications.
+            client.subscribe(SUBSCRIPTION, options=SubscribeOptions(qos=1, noLocal=True))
 
     def on_subscribe(_client, _userdata, _mid, reason_codes, _properties):
         if any(code.is_failure for code in reason_codes):
             failure.append(f"Subscription refused: {reason_codes}")
-            client.disconnect()
-        else:
+            stop()
+            return
+        recorder.connected(resumed=state["subscribed"] > 0)
+        if not state["subscribed"]:
+            allowed = ", ".join(sorted(recorder.gate.allowed)) or "nothing (empty allowlist)"
             print(f"Subscribed to {SUBSCRIPTION} at {recorder.endpoint} as {source}; "
-                  "recording every report, publishing nothing.", flush=True)
+                  f"recording every report; may publish: {allowed}.", flush=True)
+        state["subscribed"] += 1
+
+    def on_disconnect(_client, _userdata, _flags, reason_code, _properties):
+        if not state["stopping"] and state["subscribed"]:
+            recorder.interrupted(str(reason_code))
 
     def on_message(_client, _userdata, message):
         recorder.record(message.topic, message.payload, message.qos, message.retain)
 
     client.on_connect, client.on_subscribe, client.on_message = on_connect, on_subscribe, on_message
-    signal.signal(signal.SIGTERM, lambda *_: client.disconnect())
-    timer = threading.Timer(seconds, client.disconnect) if seconds else None
+    client.on_disconnect = on_disconnect
+    signal.signal(signal.SIGTERM, lambda *_: stop())
+    timer = threading.Timer(seconds, stop) if seconds else None
     try:
         client.connect(host, port, keepalive=5, clean_start=True)
         if timer:
@@ -118,6 +287,8 @@ def record(path, broker, source, username, password, seconds=None):
     finally:
         if timer:
             timer.cancel()
+        if state["subscribed"]:
+            recorder.stopped()
         store.close()
     if failure:
         raise ConnectionError(failure[0])

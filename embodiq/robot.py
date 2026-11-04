@@ -1,26 +1,30 @@
 """A fictional pick-and-place robot reporting as a Sparkplug B 3.0 Edge Node.
 
 Experimental input only: its scripted values are not real machine evidence.
-In this version it does not wait for a Primary Host and ignores commands.
+It answers a Node Control/Rebirth command with new births and ignores every
+other command. It does not yet wait for a Primary Host's STATE.
 """
 
 import signal
 import sys
+import threading
 import time
 
 import paho.mqtt.client as mqtt
 
-from .sparkplug import NAMESPACE, DataType, Payload, metric, now_ms
+from .sparkplug import NAMESPACE, DataType, DecodeError, Payload, metric, now_ms
 
 GROUP, EDGE_NODE, DEVICE = "embodiq-demo", "robot-cell-1", "robot-1"
-SCENARIOS = ("normal",)
+# dropout: the network connection drops abruptly mid-run (the broker sends the
+# NDEATH Will), then the robot reconnects with the next bdSeq and births again.
+# skip_seq: one data report's seq number is skipped, as if a message were lost.
+SCENARIOS = ("normal", "dropout", "skip_seq")
+INCIDENT_TICK = 2
 METRICS = {"Mode": DataType.String, "FaultCode": DataType.UInt16, "PickCount": DataType.UInt64}
 
 
-def sample(tick, scenario="normal"):
+def sample(tick):
     """Scripted, deliberately unrelated to real robot physics."""
-    if scenario not in SCENARIOS:
-        raise ValueError("Unknown robot scenario")
     return {"Mode": "picking" if tick else "idle", "FaultCode": 0, "PickCount": tick}
 
 
@@ -42,6 +46,18 @@ class EdgeNode:
         self.client.username_pw_set(username, password)
         # Sparkplug §5.4: NDEATH is the Will, QoS 1, not retained, carrying only bdSeq.
         self.client.will_set(self.topic("NDEATH"), self.death(), qos=1, retain=False)
+        self.rebirth_requested = threading.Event()
+        self.client.on_message = self.on_command
+
+    def on_command(self, _client, _userdata, message):
+        """Only Node Control/Rebirth=true is acted on; every other command is ignored."""
+        payload = Payload()
+        try:
+            payload.ParseFromString(message.payload)
+        except DecodeError:
+            return
+        if any(item.name == "Node Control/Rebirth" and item.boolean_value for item in payload.metrics):
+            self.rebirth_requested.set()
 
     def topic(self, kind, device=None):
         return "/".join([NAMESPACE, self.group, kind, self.edge_node] + ([device] if device else []))
@@ -72,6 +88,12 @@ class EdgeNode:
             if time.monotonic() > deadline:
                 raise ConnectionError("Broker did not accept the robot connection (check credentials)")
             time.sleep(0.02)
+        self.client.subscribe(self.topic("NCMD"), qos=1)
+
+    def drop(self):
+        """Lose the network abruptly: no DISCONNECT, so the broker publishes the NDEATH Will."""
+        self.client.loop_stop()
+        self.client.socket().close()
 
     def birth(self, values):
         self.seq = 0
@@ -101,16 +123,31 @@ class EdgeNode:
 def simulate(broker, username, password, scenario="normal", period=1.0, ticks=None,
              group=GROUP, edge_node=EDGE_NODE, device=DEVICE):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    if scenario not in SCENARIOS:
+        raise ValueError("Unknown robot scenario")
     node = EdgeNode(broker, username, password, group, edge_node, device)
     node.connect()
     try:
         print(f"Simulated robot ({scenario}; experimental input, not machine evidence) "
               f"reporting as {group}/{edge_node}/{device} via mqtt://{broker}", flush=True)
-        node.birth(sample(0, scenario))
+        node.birth(sample(0))
         tick = 0
         while ticks is None or tick < ticks:
             time.sleep(period)
             tick += 1
-            node.data(sample(tick, scenario))
+            if scenario == "dropout" and tick == INCIDENT_TICK:
+                node.drop()
+                time.sleep(period)
+                node = EdgeNode(broker, username, password, group, edge_node, device, node.bd_seq + 1)
+                node.connect()
+                node.birth(sample(tick))
+                continue
+            if node.rebirth_requested.is_set():
+                node.rebirth_requested.clear()
+                node.birth(sample(tick))
+                continue
+            if scenario == "skip_seq" and tick == INCIDENT_TICK:
+                node.seq = (node.seq + 1) % 256
+            node.data(sample(tick))
     finally:
         node.stop()

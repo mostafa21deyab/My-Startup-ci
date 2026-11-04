@@ -42,7 +42,7 @@ def main():
     broker = commands.add_parser("broker", help="Run the demo Mosquitto config (loopback, demo credentials, ACL)")
     broker.add_argument("--port", type=int, default=1883)
     robot = commands.add_parser("simulate-robot", help="Fictional Sparkplug B robot (experimental input)")
-    robot.add_argument("--scenario", choices=("normal",), default="normal")
+    robot.add_argument("--scenario", choices=("normal", "dropout", "skip_seq"), default="normal")
     robot.add_argument("--ticks", type=int, help="Stop after this many data reports (default: run until stopped)")
     robot.add_argument("--group", default="embodiq-demo")
     robot.add_argument("--edge-node", default="robot-cell-1")
@@ -51,6 +51,10 @@ def main():
     mqtt_collector = commands.add_parser("collect-mqtt", help="Record every Sparkplug B robot report on a broker")
     mqtt_collector.add_argument("--source", default="robot-sim")
     mqtt_collector.add_argument("--seconds", type=positive)
+    mqtt_collector.add_argument("--allow-publish", action="append", choices=("state", "rebirth"), default=[],
+                                help="Publish kind the gate may send (repeatable; default: none, publish nothing)")
+    mqtt_collector.add_argument("--reorder-timeout", type=positive, default=2.0,
+                                help="Seconds a sequence gap may persist before one rebirth request (default 2)")
     mqtt_collector.add_argument("--db", default="data/observations.sqlite")
     for command, user in ((robot, "robot-sim"), (mqtt_collector, "embodiq-host")):
         command.add_argument("--broker", default="127.0.0.1:1883", help="Loopback broker HOST:PORT")
@@ -97,7 +101,8 @@ def main():
                            args.group, args.edge_node, args.device)
         elif args.command == "collect-mqtt":
             from .mqtt_recorder import record
-            record(args.db, args.broker, args.source, args.username, args.password, args.seconds)
+            record(args.db, args.broker, args.source, args.username, args.password, args.seconds,
+                   args.allow_publish, args.reorder_timeout)
         elif args.command == "collect":
             async def run():
                 stop = asyncio.Event()

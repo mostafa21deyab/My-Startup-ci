@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .investigation import live_assessment, recorded_investigation
-from .robot_store import read_robot_report, robot_reports
+from .robot_store import outgoing_publications, read_robot_report, robot_coverage, robot_reports
 from .store import read_observation, read_rows, utc_now
 from .workspace import recorded_workspace
 from .workflow import Workflow, WorkflowError
@@ -21,10 +21,12 @@ def evidence(path, start=None, end=None, limit=500):
         "generated_at": utc_now(),
         "latest": read_rows(path, "observations", 1000, latest=True) if available else [],
         "recent": read_rows(path, "observations") if available else [],
-        "diagnostics": read_rows(path, "collection_diagnostics") if available else [],
+        "diagnostics": read_rows(path, "collection_diagnostics", exclude_mqtt=True) if available else [],
         "investigation": recorded_investigation(path, available, start, end, limit),
         "live": live_assessment(path, available),
         "robot_reports": robot_reports(path) if available else [],
+        "robot_coverage": robot_coverage(path) if available else {"diagnostics": [], "gaps": []},
+        "outgoing_publications": outgoing_publications(path) if available else [],
     }
 
 
