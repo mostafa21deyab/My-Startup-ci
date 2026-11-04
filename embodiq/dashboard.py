@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from .investigation import live_assessment, recorded_investigation
 from .robot_store import outgoing_publications, read_robot_report, robot_coverage, robot_reports
 from .store import read_observation, read_rows, utc_now
+from .timeline import combined_timeline
 from .workspace import recorded_workspace
 from .workflow import Workflow, WorkflowError
 
@@ -89,6 +90,17 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                                        int(params.get("limit", [500])[0]))
                     if parsed.path == "/api/workspace":
                         payload = recorded_workspace(payload)
+                except ValueError as error:
+                    self.respond(400, "application/json", json.dumps({"error": str(error)}).encode())
+                except sqlite3.Error:
+                    self.respond(503, "application/json", b'{"error":"Evidence database unavailable"}')
+                else:
+                    self.respond(200, "application/json", json.dumps(payload).encode())
+            elif parsed.path == "/api/timeline":
+                try:
+                    params = parse_qs(parsed.query)
+                    payload = combined_timeline(path, params.get("start", [None])[0], params.get("end", [None])[0],
+                                                int(params.get("limit", [200])[0]))
                 except ValueError as error:
                     self.respond(400, "application/json", json.dumps({"error": str(error)}).encode())
                 except sqlite3.Error:
