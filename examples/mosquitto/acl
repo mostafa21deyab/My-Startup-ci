@@ -1,0 +1,20 @@
+# Demo ACL for the simulated robot experiment. Each client may publish only
+# its own Sparkplug B topics. Anything not listed is denied by Mosquitto.
+
+# Simulated robot (Sparkplug Edge Node embodiq-demo/robot-cell-1).
+user robot-sim
+topic write spBv1.0/embodiq-demo/NBIRTH/robot-cell-1
+topic write spBv1.0/embodiq-demo/NDEATH/robot-cell-1
+topic write spBv1.0/embodiq-demo/NDATA/robot-cell-1
+topic write spBv1.0/embodiq-demo/DBIRTH/robot-cell-1/+
+topic write spBv1.0/embodiq-demo/DDEATH/robot-cell-1/+
+topic write spBv1.0/embodiq-demo/DDATA/robot-cell-1/+
+topic read spBv1.0/STATE/embodiq-host
+topic read spBv1.0/embodiq-demo/NCMD/robot-cell-1
+
+# Embodiq recorder (Sparkplug Host Application embodiq-host). It may read all
+# Sparkplug traffic but write only its STATE and rebirth requests (ADR 0004).
+user embodiq-host
+topic read spBv1.0/#
+topic write spBv1.0/STATE/embodiq-host
+topic write spBv1.0/embodiq-demo/NCMD/robot-cell-1
