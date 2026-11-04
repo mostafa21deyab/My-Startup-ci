@@ -65,6 +65,10 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 <div class="content" id="inspection" hidden><h3 id="inspection-title">Source observation</h3><pre id="inspection-data"></pre></div></details>
 <details class="panel"><summary>Collection diagnostics · separate from machine reports</summary>
 <div class="scroll"><table><thead><tr><th>Record</th><th>Recorded · UTC</th><th>Kind</th><th>Source</th><th>Detail</th></tr></thead><tbody id="diagnostics"></tbody></table></div></details>
+<details class="panel" id="robot-evidence"><summary>Robot reports · Sparkplug B over MQTT · simulated robot</summary>
+<p class="meta" style="padding:0 20px">Latest 100 recorded robot reports, independent of the selected window. Identity is the configured broker plus the Sparkplug topic, not an authenticated machine. Robot reports carry no OPC UA status code or source/server time. Signal quality is unknown ("quality: not reported") unless the robot sends a Sparkplug Quality property.Payload and metric times are publisher-asserted (the robot's claim, not verified); only the receive time is the collector's clock.</p>
+<div class="scroll"><table><thead><tr><th>Report</th><th>Received · UTC</th><th>Type</th><th>Topic</th><th>Reported metrics</th><th>Quality</th><th>Payload time · publisher-asserted</th><th>Decode · birth</th><th>Evidence</th></tr></thead><tbody id="robot-reports"></tbody></table></div>
+<div class="content" id="robot-inspection" hidden><h3 id="robot-inspection-title">Robot report</h3><pre id="robot-inspection-data"></pre></div></details>
 <footer>Clearly labelled simulation. No physical-cause or complete-history guarantee. Source clocks may differ. Inspectable raw evidence is decoded OPC UA DataValue, not original network packets.</footer>
 </main>
 <script>
@@ -156,6 +160,22 @@ function render(data){
  $('recent').replaceChildren();for(const row of observations.slice(-20).reverse()){const tr=el('tr');for(const text of [row.signal,value(row),quality(row.status_code)[0]+' / '+codeText(row.status_code),row.received_at,row.source])tr.append(el('td',text));const cell=el('td'),button=el('button','Inspect');button.type='button';button.addEventListener('click',()=>inspect(row.id));cell.append(button);tr.append(cell);$('recent').append(tr)}
  $('diagnostics').replaceChildren();for(const row of investigation.sources.flatMap(s=>s.diagnostics).sort((a,b)=>b.id-a.id)){const tr=el('tr');for(const text of ['#'+row.id,row.recorded_at,row.kind,row.source+' · '+row.endpoint,row.detail])tr.append(el('td',text));tr.lastChild.className='detail';$('diagnostics').append(tr)}
  $('inspection').hidden=true;
+ renderRobot(data.robot_reports||[]);
+}
+function robotQuality(metrics){const labels=[...new Set(metrics.map(m=>m.quality_label))];return labels.length?labels.map(l=>'quality: '+l).join(', '):'no metrics'}
+function renderRobot(reports){
+ $('robot-reports').replaceChildren();
+ for(const row of reports){
+  const tr=el('tr'),metrics=row.metrics.map(m=>(m.name??'(alias '+m.alias+')')+'='+JSON.stringify(m.value)+(m.is_historical?' (historical)':'')).join(', ');
+  for(const text of ['#'+row.id,row.received_at,row.message_type||'unrecognized',row.topic,metrics||'—',robotQuality(row.metrics),row.publisher_asserted_time?row.publisher_asserted_time+' (publisher-asserted)':'not provided',row.decode_status+' · '+row.birth_status])tr.append(el('td',text));
+  const cell=el('td'),button=el('button','Inspect');button.type='button';button.addEventListener('click',()=>inspectRobot(row.id));cell.append(button);tr.append(cell);$('robot-reports').append(tr)
+ }
+ if(!reports.length){const tr=el('tr'),td=el('td','No robot reports recorded. Run collect-mqtt with a broker to record them.');td.colSpan=9;tr.append(td);$('robot-reports').append(tr)}
+}
+async function inspectRobot(id){
+ $('robot-evidence').open=true;$('robot-inspection').hidden=false;$('robot-inspection-title').textContent='Robot report #'+id+' · raw payload and decoded metrics';$('robot-inspection-data').textContent='Loading robot report…';
+ try{const response=await fetch('/api/robot-reports/'+id,{cache:'no-store'});if(!response.ok)throw new Error('Robot report unavailable');$('robot-inspection-data').textContent=JSON.stringify(await response.json(),null,2)}
+ catch(error){$('robot-inspection-data').textContent=error.message}
 }
 async function inspect(id){
  $('raw-evidence').open=true;$('inspection').hidden=false;$('inspection-title').textContent='Source observation #'+id;$('inspection-data').textContent='Loading decoded source evidence…';

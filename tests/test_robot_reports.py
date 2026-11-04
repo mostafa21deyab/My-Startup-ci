@@ -91,7 +91,9 @@ def inspect(url, report_id):
         return json.load(response)
 
 
-def test_robot_reports_are_received_with_topic_type_raw_payload_and_decoded_metrics(tmp_path, broker):
+def test_reception_tck_id_topics_dbirth_metrics(tmp_path, broker):
+    """Spec test 1. Also tck-id-topics-nbirth-seq-num, tck-id-topics-ddata-seq-num,
+    tck-id-topics-nbirth-bdseq-included and tck-id-topics-ndeath-payload, as seen by the recorder."""
     path = tmp_path / "evidence.sqlite"
     with recorder(path, broker):
         robot(broker, "--scenario", "normal", "--ticks", "3", "--period", "0.05")
@@ -119,3 +121,114 @@ def test_robot_reports_are_received_with_topic_type_raw_payload_and_decoded_metr
     assert metrics["Mode"]["datatype"] == "String" and metrics["Mode"]["value"] == "idle"
     assert metrics["FaultCode"]["datatype"] == "UInt16" and metrics["FaultCode"]["value"] == 0
     assert metrics["PickCount"]["datatype"] == "UInt64"
+
+
+def publish_as_robot(broker_address, topic, payload):
+    """A misbehaving or hand-written robot message, sent through the real broker with robot credentials."""
+    import paho.mqtt.client as mqtt
+    host, port = broker_address.split(":")
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+    client.username_pw_set("robot-sim", "robot-sim-demo")
+    client.connect(host, int(port))
+    client.loop_start()
+    try:
+        client.publish(topic, payload, qos=1).wait_for_publish(5)
+    finally:
+        client.disconnect()
+        client.loop_stop()
+
+
+def keys(value):
+    if isinstance(value, dict):
+        return set(value) | {key for item in value.values() for key in keys(item)}
+    if isinstance(value, list):
+        return {key for item in value for key in keys(item)}
+    return set()
+
+
+def test_no_invented_facts_robot_reports_have_no_opc_ua_metadata_and_unknown_quality(tmp_path, broker):
+    """Spec test 4. tck-id-topics-ddata-timestamp: the DDATA timestamp is the robot's claim."""
+    path = tmp_path / "evidence.sqlite"
+    with recorder(path, broker):
+        robot(broker, "--ticks", "1", "--period", "0.05")
+        with dashboard(path) as url:
+            data = wait_until(lambda: [r for r in evidence(url)["robot_reports"] if r["message_type"] == "DDATA"])[0]
+            detail = inspect(url, data["id"])
+    assert not {"status_code", "source_timestamp", "server_timestamp"} & (keys(data) | keys(detail))
+    assert detail["publisher_asserted_time"]
+    assert "not verified" in detail["time_basis"]["publisher_asserted_time"]
+    for metric in detail["metrics"]:
+        assert metric["quality"] is None and metric["quality_label"] == "not reported"
+        assert metric["publisher_asserted_time"]
+        assert metric["is_historical"] is False
+    assert {m["name"]: m["value"] for m in detail["metrics"]} == {"Mode": "picking", "FaultCode": 0, "PickCount": 1}
+
+
+def test_sparkplug_quality_is_shown_only_when_the_robot_sends_it(tmp_path, broker):
+    from embodiq.sparkplug import DataType, Payload
+    payload = Payload(timestamp=1_700_000_000_000, seq=5)
+    item = payload.metrics.add(name="FaultCode", datatype=DataType.UInt16, timestamp=1_700_000_000_000, int_value=3)
+    item.properties.keys.append("Quality")
+    item.properties.values.add(type=DataType.Int32, int_value=500)
+    path = tmp_path / "evidence.sqlite"
+    with recorder(path, broker):
+        publish_as_robot(broker, "spBv1.0/embodiq-demo/DDATA/robot-cell-1/robot-1", payload.SerializeToString())
+        with dashboard(path) as url:
+            report = wait_until(lambda: evidence(url)["robot_reports"])[0]
+            detail = inspect(url, report["id"])
+    assert detail["metrics"][0]["quality"] == 500
+    assert detail["metrics"][0]["quality_label"] == "STALE"
+    assert detail["publisher_asserted_time"] == "2023-11-14T22:13:20.000+00:00"
+
+
+def test_undecodable_reports_and_data_before_any_birth_are_recorded_not_dropped(tmp_path, broker):
+    from embodiq.sparkplug import DataType, Payload
+    early = Payload(timestamp=1_700_000_000_000, seq=7)
+    early.metrics.add(name="PickCount", datatype=DataType.UInt64, timestamp=1_700_000_000_000, long_value=9)
+    garbage = b"not a sparkplug payload \xff"
+    path = tmp_path / "evidence.sqlite"
+    with recorder(path, broker):
+        publish_as_robot(broker, "spBv1.0/embodiq-demo/DDATA/robot-cell-1/robot-1", early.SerializeToString())
+        publish_as_robot(broker, "spBv1.0/embodiq-demo/NDATA/robot-cell-1", garbage)
+        with dashboard(path) as url:
+            early_report, bad_report = reversed(wait_until(lambda: len(evidence(url)["robot_reports"]) == 2
+                                                          and evidence(url)["robot_reports"]))
+            bad = inspect(url, bad_report["id"])
+    assert early_report["birth_status"] == "before_birth"
+    assert early_report["decode_status"] == "decoded"
+    assert early_report["metrics"][0]["value"] == 9
+    assert bad_report["decode_status"] == "undecodable"
+    assert bad["metrics"] == [] and bad["seq"] is None
+    assert bytes.fromhex(bad["raw_payload_hex"]) == garbage
+
+
+def test_broker_acl_stops_the_robot_publishing_outside_its_own_topics(tmp_path, broker):
+    path = tmp_path / "evidence.sqlite"
+    with recorder(path, broker):
+        publish_as_robot(broker, "spBv1.0/embodiq-demo/DDATA/other-node/robot-1", b"spoofed")
+        publish_as_robot(broker, "spBv1.0/STATE/embodiq-host", b'{"online":true}')
+        publish_as_robot(broker, "spBv1.0/embodiq-demo/NDATA/robot-cell-1", b"own topic")
+        with dashboard(path) as url:
+            wait_until(lambda: evidence(url)["robot_reports"])
+            time.sleep(0.3)
+            reports = evidence(url)["robot_reports"]
+    assert [report["topic"] for report in reports] == ["spBv1.0/embodiq-demo/NDATA/robot-cell-1"]
+
+
+def test_missing_mosquitto_fails_with_install_hint(tmp_path):
+    process = embodiq("broker", "--port", str(free_port()), env={**os.environ, "MOSQUITTO": str(tmp_path / "none")})
+    _, err = process.communicate(timeout=20)
+    assert process.returncode == 1
+    assert "brew install mosquitto" in err and "apt install mosquitto" in err
+
+
+def test_evidence_page_labels_robot_quality_and_publisher_asserted_times(tmp_path):
+    with dashboard(tmp_path / "none.sqlite") as url:
+        with urlopen(url + "/evidence") as response:
+            page = response.read().decode()
+        with urlopen(url + "/api/evidence") as response:
+            assert json.load(response)["robot_reports"] == []
+    assert "Robot reports" in page
+    assert "quality: not reported" in page
+    assert "publisher-asserted" in page
+    assert "/api/robot-reports/" in page
