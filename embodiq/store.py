@@ -18,8 +18,34 @@ OBSERVATION_COLUMNS = (
 )
 
 
+# Robot (MQTT) lifecycle events share collection_diagnostics but are read only by
+# robot_store; the conveyor's coverage, live state and recorded windows exclude them.
+MQTT_SCHEME = "mqtt://"
+NOT_MQTT = f"endpoint NOT LIKE '{MQTT_SCHEME}%'"
+MQTT_ONLY = f"endpoint LIKE '{MQTT_SCHEME}%'"
+
+
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def instant(iso):
+    """An ISO 8601 time (a trailing Z allowed) as an aware datetime; None for a missing or malformed value."""
+    try:
+        return datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def connect_readonly(path):
+    """A read-only connection to an existing evidence file (never creates it), rows as sqlite3.Row."""
+    db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
 def timestamp(value):
@@ -83,14 +109,12 @@ def observation_columns(db):
     return OBSERVATION_COLUMNS + (", session_id" if "session_id" in present else ", NULL AS session_id")
 
 
-def read_rows(path, table, limit=20, latest=False):
+def read_rows(path, table, limit=20, latest=False, exclude_mqtt=False):
     if table not in ("observations", "collection_diagnostics"):
         raise ValueError("Unknown evidence table")
-    uri = Path(path).resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
-        db.row_factory = sqlite3.Row
+    with closing(connect_readonly(path)) as db:
         columns = "*" if table == "collection_diagnostics" else observation_columns(db)
-        where = ""
+        where = f"WHERE {NOT_MQTT}" if exclude_mqtt and table == "collection_diagnostics" else ""
         if latest and table == "observations":
             where = ("WHERE id IN (SELECT MAX(id) FROM observations "
                      "GROUP BY source, endpoint, namespace_uri, signal)")
@@ -100,22 +124,20 @@ def read_rows(path, table, limit=20, latest=False):
 
 def recorded_window(path, start, end, limit):
     """Read a bounded evidence window and its preceding collection state."""
-    uri = Path(path).resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
-        db.row_factory = sqlite3.Row
+    with closing(connect_readonly(path)) as db:
         db.execute("BEGIN")
         result = {}
         truncated = False
         for table, column in (("observations", "received_at"), ("collection_diagnostics", "recorded_at")):
             columns = observation_columns(db) if table == "observations" else "*"
             rows = [dict(row) for row in db.execute(
-                f"SELECT {columns} FROM {table} WHERE julianday({column}) BETWEEN julianday(?) AND julianday(?) "
+                f"SELECT {columns} FROM {table} WHERE {NOT_MQTT} AND julianday({column}) BETWEEN julianday(?) AND julianday(?) "
                 f"ORDER BY julianday({column}) DESC, id DESC LIMIT ?", (start, end, limit + 1))]
             truncated = truncated or len(rows) > limit
             result[table] = list(reversed(rows[:limit]))
         kinds = "'coverage_interrupted','collector_stopped','collector_started','subscribed'"
         context = [dict(row) for row in db.execute(
-            f"SELECT d.* FROM collection_diagnostics d WHERE d.kind IN ({kinds}) "
+            f"SELECT d.* FROM collection_diagnostics d WHERE d.kind IN ({kinds}) AND d.{NOT_MQTT} "
             "AND julianday(d.recorded_at) < julianday(?) AND d.id = ("
             f"SELECT p.id FROM collection_diagnostics p WHERE p.kind IN ({kinds}) "
             "AND p.source=d.source AND p.endpoint=d.endpoint AND julianday(p.recorded_at)<julianday(?) "
@@ -142,14 +164,12 @@ def recorded_window(path, start, end, limit):
 
 def live_evidence(path):
     """A consistent latest session and its reports, independent of history caps."""
-    uri = Path(path).resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
-        db.row_factory = sqlite3.Row
+    with closing(connect_readonly(path)) as db:
         db.execute("BEGIN")
         session_columns = all("session_id" in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
                               for table in ("observations", "collection_diagnostics"))
         identities = db.execute("SELECT source, endpoint FROM observations UNION "
-                                "SELECT source, endpoint FROM collection_diagnostics ORDER BY source, endpoint").fetchall()
+                                f"SELECT source, endpoint FROM collection_diagnostics WHERE {NOT_MQTT} ORDER BY source, endpoint").fetchall()
         result = []
         for identity in identities:
             source, endpoint = identity
@@ -174,19 +194,16 @@ def live_evidence(path):
 
 
 def recorded_time(path, latest=True):
-    uri = Path(path).resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
+    with closing(connect_readonly(path)) as db:
         order = "DESC" if latest else "ASC"
         row = db.execute("SELECT time FROM (SELECT received_at AS time FROM observations UNION ALL "
-                         "SELECT recorded_at AS time FROM collection_diagnostics) "
+                         f"SELECT recorded_at AS time FROM collection_diagnostics WHERE {NOT_MQTT}) "
                          f"ORDER BY julianday(time) {order} LIMIT 1").fetchone()
         return row[0] if row else None
 
 
 def read_observation(path, observation_id):
-    uri = Path(path).resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
-        db.row_factory = sqlite3.Row
+    with closing(connect_readonly(path)) as db:
         row = db.execute("SELECT * FROM observations WHERE id=?", (observation_id,)).fetchone()
         if row is None:
             return None

@@ -1,3 +1,19 @@
+# Current M4 state — industrial connectivity (spec #20)
+
+Branch `feat/industrial-connectivity`. A fictional robot reports as a Sparkplug B 3.0 edge node through a loopback Mosquitto (`examples/mosquitto`, ACL, per-client passwords). Embodiq records every report (#21), derives robot-only coverage gaps and sends at most one rebirth per gap through the publish gate (#22, ADR 0004), acts as Primary Host with STATE and shows held historical data as "arrived late" without filling gaps (#23), and shows conveyor and robot on one receive-ordered timeline with the no-causal-link caveat (#24). `embodiq demo --with-robot` runs the five-step story end to end (#25). Walkthroughs and learning notes: [CONNECTIVITY-021](CONNECTIVITY-021.md) to [CONNECTIVITY-025](CONNECTIVITY-025.md). Open: #26 (one manual TCK host-profile run); no conformance is claimed. Robot data does not feed incidents, notifications, checklists or agents.
+
+**Review fixes** (branch `fix/m4-review`; each finding, resolution and red/green evidence in [CONNECTIVITY-REVIEW](CONNECTIVITY-REVIEW.md)):
+
+- Embodiq's own broker outage is no longer blamed on the robot: after a reconnect, sequence tracking restarts, and one rebirth is sent if allowed.
+- A real Sparkplug §5.9 reorder timeout: reordered messages are not a gap, and only a persisting hole is recorded and gets one rebirth.
+- A crashed recorder leaves a "coverage unknown since last activity" Collection gap.
+- The cross-source caveat marks only nearby *changes*.
+- New `simulate-robot` scenarios `fault`, `stopped` and `held`, which the demo reuses.
+- The served-browser check of the timeline and late strip is a pytest that CI requires (Playwright + Chromium).
+- Spec test 7 is documented, the glossary has new terms, and duplicated helpers and constants were consolidated.
+
+Full suite: 135 passed locally (Playwright + Chromium present, browser check required).
+
 # Current operations state — ticket #17
 
 The complete local incident loop is implemented on the operations integration work: persisted facts-first stakeholder alerts, optional bounded real Responses investigation, shared source-linked checklists/team lifecycle, genuine configured-asset Overview and one-command keyless demo. Start with `uv run python -m embodiq demo` and [OPERATIONS-017](OPERATIONS-017.md) for the walkthrough, HTTP/lifecycle/allowance contract and measured validation. Default normal dashboard startup remains passive; default demo explicitly enables detection while keeping the provider **Not configured**. Provider keys/models remain private server settings. No genuine live-provider smoke occurred.

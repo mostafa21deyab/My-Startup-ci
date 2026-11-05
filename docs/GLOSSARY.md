@@ -7,6 +7,9 @@ Vocabulary for observing industrial machines and investigating their behavior.
 **Simulated conveyor**:
 A fictional machine used in experiments, with running state, motor temperature, and fault code signals. Its scripted behavior is experimental input, not evidence about a real machine.
 
+**Simulated robot**:
+A fictional pick-and-place robot at the simulated conveyor's infeed, reporting its mode, fault code, pick-cycle count and liveness. Like the simulated conveyor, its scripted behavior is experimental input, not evidence about a real machine.
+
 **Signal**:
 A named property reported by a machine or its interface, such as running state or motor temperature.
 
@@ -15,13 +18,33 @@ A recorded report of a signal, with its source identity, available timestamps, a
 _Avoid_: Explanation, diagnosis
 
 **Signal quality**:
-The source's reported assessment of a signal value's usability. A reported value and a usable value are not necessarily the same.
+The source's reported assessment of a signal value's usability. A reported value and a usable value are not necessarily the same. When a source reports no quality, quality is unknown; it is neither good nor bad.
+
+**Publisher-asserted time**:
+A time a source includes inside its own report, such as a timestamp in a message payload, that the collector cannot verify. It is recorded as the source's claim, never as a verified source timestamp or as the collector's receive time.
+_Avoid_: Source timestamp (unless the protocol defines one)
 
 **Data-change notification**:
 A source report that a monitored signal's value or quality has changed, or an initial report when monitoring starts. It is distinct from a structured alarm or an explanation of a machine failure.
 
 **Collection gap**:
 A period for which observation coverage is known to be interrupted or incomplete. It does not establish that the machine stopped or that no signal changed.
+
+**Late report**:
+An observation delivered after the period it describes, such as data a source held while nobody was listening. It is shown as arrived late (historical) at the source's claimed time, beside the time it was actually received, and never fills a collection gap.
+_Avoid_: Backfill, recovered data
+
+**Stale**:
+The status of a source's last reported values once its reports have become unavailable. A stale value is what was last reported, not what is true now.
+
+**Primary host application**:
+The listener a source is configured to depend on. The source reports only while that listener declares itself online, and holds its reports until it sees it online again.
+
+**Rebirth request**:
+A request asking a source to re-announce its full current state after reports were missed or could not be interpreted. Sending it does not establish that the source responded; only a new announcement does.
+
+**Outgoing publication**:
+Any message the observing system attempts to send toward a source, whether allowed or refused. Its effect remains unconfirmed until the source's own reports show it.
 
 **Standard operating procedure (SOP)**:
 A reusable, approved set of instructions for a recurring operational activity.

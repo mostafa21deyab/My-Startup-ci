@@ -34,6 +34,8 @@ uv run python -m embodiq demo
 
 Open its printed URL. The command owns a real fictional simulator, collector and dashboard on free ports, with fresh temporary data/config. Open Notifications → the fault incident → Plans, enter a local actor label, inspect the fictional source, create a shared checklist and complete the first review step. The fault clears after twelve seconds while team response stays open. **Exercise:** explain why source recovery does not resolve the incident or complete its remaining checklist; record your conclusion in the outcome note. The default investigator shows **Not configured**, ignores inherited provider settings and makes no provider calls. Ctrl-C stops its owned resources and retains the printed evidence directory. See the [connected walkthrough and automatic-mode contract](docs/OPERATIONS-017.md).
 
+For the conveyor plus a fictional MQTT/Sparkplug B robot, run `uv run python -m embodiq demo --with-robot` (needs `mosquitto` installed). In about two minutes it shows both machines on one timeline, a robot fault next to a conveyor stop with the no-causal-link caveat, a robot-only gap, rebirth recovery, and held data arriving late after Embodiq restarts. See the [robot demo walkthrough and M4 learning note](docs/CONNECTIVITY-025.md).
+
 The separate-process commands below are useful when inspecting collection independently.
 
 Terminal 1 — start the simulated conveyor:

@@ -7,6 +7,7 @@ import socket
 import signal
 import tempfile
 from threading import Thread
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from .collector import collect
@@ -27,6 +28,16 @@ class DemoStopped(Exception):
     pass
 
 
+def poll(check):
+    """Run a readiness check; a 503 (the collector is still creating the evidence file) means not ready yet."""
+    try:
+        return check()
+    except HTTPError as error:
+        if error.code != 503:
+            raise
+        return None
+
+
 async def ready(check, task, exit_event, timeout=15):
     deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
@@ -35,20 +46,24 @@ async def ready(check, task, exit_event, timeout=15):
         if task.done():
             await task
             raise RuntimeError('Demo collector stopped before readiness')
-        result = await asyncio.to_thread(check)
+        result = await asyncio.to_thread(poll, check)
         if result:
             return result
         await asyncio.sleep(.1)
     raise RuntimeError('Demo did not receive the required real collected reports before its readiness deadline')
 
 
-async def demo(live_investigation=False, duration=None):
+async def demo(live_investigation=False, duration=None, with_robot=False, step_seconds=20.0):
     exit_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for name in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(name, exit_event.set)
     try:
-        await _demo(live_investigation, duration, exit_event)
+        if with_robot:
+            from .robot_demo import robot_demo
+            await robot_demo(duration, step_seconds, exit_event)
+        else:
+            await _demo(live_investigation, duration, exit_event)
     finally:
         for name in (signal.SIGINT, signal.SIGTERM):
             loop.remove_signal_handler(name)

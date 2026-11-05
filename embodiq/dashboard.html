@@ -32,6 +32,11 @@ th,td{padding:11px 14px;border-bottom:1px solid #e5e8e8}th{font-size:10px;text-t
 td button{padding:4px 8px;font-size:11px}.empty{padding:22px;color:#55636C}
 details summary{cursor:pointer;padding:16px 20px;font-weight:600}details .content{padding:0 20px 20px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f6;padding:16px;font:12px/1.7 ui-monospace,monospace}
 footer{font-size:12px;color:#55636C}.muted{color:#65747A}
+.combined{list-style:none;margin:12px 0 0;padding:0}.combined li{display:grid;grid-template-columns:minmax(0,250px) minmax(0,1fr) auto;gap:6px 16px;align-items:start;padding:12px 20px;border-top:1px solid #e5e8e8;min-width:0}
+.combined li.robot{background:#fafaf6}.combined .when{font:12px ui-monospace,monospace;overflow-wrap:anywhere}.combined .what{min-width:0;overflow-wrap:anywhere}.combined .what strong{font:500 13px ui-monospace,monospace}
+.source-label{display:inline-block;margin-bottom:4px}.combined li.robot .source-label{border-color:#8A5B12;color:#8A5B12}
+.caveat{display:inline-block;margin-top:6px;font-size:12px;padding:3px 8px;border-left:3px solid #8A5B12;background:#fbf3e3;color:#5c3d0c}
+@media(max-width:700px){.combined li{grid-template-columns:minmax(0,1fr);padding:12px 14px}}
 @media(max-width:700px){main{padding:20px 14px}h1{font-size:27px}header,.heading{align-items:flex-start}.panel-title{flex-wrap:wrap}.source{padding:14px}.cards{grid-template-columns:1fr}.tag{font-size:10px}.controls{gap:10px}.controls label{flex:1 1 200px}}
 </style>
 <main>
@@ -52,6 +57,18 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 <div id="truncation" class="notice warning" hidden><strong>Evidence response truncated</strong><p>Some records are omitted. Narrow the window to investigate the missing detail. Absence from this response is not proof that an event did not occur.</p></div>
 <div id="timelines"></div><div id="empty" class="empty" hidden>No observations or diagnostics in this window. Choose another window, or start collection and select Latest recorded window.</div>
 </section>
+<section class="panel" id="combined-panel" aria-label="Conveyor and robot timeline">
+<div class="panel-title"><h2>Conveyor and robot · one timeline</h2><span class="tag">Collector receive time · UTC</span></div>
+<p class="meta" id="combined-order" style="padding:12px 20px 0;margin:0">Ordered by collector receive time, the only clock both sources share. Each row keeps its own source's time meaning. A change (a new Running, FaultCode or Mode value, or a robot birth or death) received within a few seconds of a change from the other source is marked; that closeness establishes no causal link. Periodic reports that repeat a state are not marked.</p>
+<p class="meta" id="combined-window" style="padding:0 20px;margin:4px 0 0"></p>
+<div id="combined-truncation" class="notice warning" hidden style="margin:12px 20px"><strong>Timeline truncated</strong><p>Some reports are omitted. Narrow the window. Absence here is not proof that nothing was reported.</p></div>
+<ol id="combined-timeline" class="combined"></ol>
+</section>
+<section class="panel" id="late-panel" aria-label="Robot reports that arrived late">
+<div class="panel-title"><h2>Arrived late · robot held data</h2><span class="tag">Robot's claimed time · time not verified</span></div>
+<p class="meta" style="padding:12px 20px 0;margin:0">Reports the robot held until it saw Embodiq online and sent later, marked historical. Placed at the time the robot claims (time not verified), with the time Embodiq actually received them. They are kept out of the live timeline and never fill or close a collection gap. A row says so when its claimed time falls inside one.</p>
+<ol id="late-strip" class="combined"></ol>
+</section>
 <section class="panel"><div class="panel-title"><h2>What this evidence supports</h2><span class="tag">Separate from observations</span></div>
 <div class="content" style="padding:16px 20px"><p id="explanation">Missing coverage leaves machine behavior unknown. A stopped report alone does not establish failure.</p><p class="meta">Interruption boundaries are detection times. Subscription restoration does not guarantee complete coverage or fill the earlier gap.</p>
 <h3>Rule explanations</h3><div id="rule-explanations"></div>
@@ -65,6 +82,16 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 <div class="content" id="inspection" hidden><h3 id="inspection-title">Source observation</h3><pre id="inspection-data"></pre></div></details>
 <details class="panel"><summary>Collection diagnostics · separate from machine reports</summary>
 <div class="scroll"><table><thead><tr><th>Record</th><th>Recorded · UTC</th><th>Kind</th><th>Source</th><th>Detail</th></tr></thead><tbody id="diagnostics"></tbody></table></div></details>
+<details class="panel" id="robot-evidence"><summary>Robot reports · Sparkplug B over MQTT · simulated robot</summary>
+<p class="meta" style="padding:0 20px">Latest 100 recorded robot reports, independent of the selected window. Identity is the configured broker plus the Sparkplug topic, not an authenticated machine. Robot reports carry no OPC UA status code or source/server time. Signal quality is unknown ("quality: not reported") unless the robot sends a Sparkplug Quality property.Payload and metric times are publisher-asserted (the robot's claim, not verified); only the receive time is the collector's clock.</p>
+<div class="scroll"><table><thead><tr><th>Report</th><th>Received · UTC</th><th>Type</th><th>Topic</th><th>Reported metrics</th><th>Quality</th><th>Payload time · publisher-asserted</th><th>Decode · birth</th><th>Evidence</th></tr></thead><tbody id="robot-reports"></tbody></table></div>
+<div class="content" id="robot-inspection" hidden><h3 id="robot-inspection-title">Robot report</h3><pre id="robot-inspection-data"></pre></div></details>
+<details class="panel" id="robot-coverage-panel"><summary>Robot collection gaps · robot-only, separate from the conveyor</summary>
+<p class="meta" style="padding:0 20px">A robot gap (death, missed sequence numbers, or data without a valid birth) means robot reports are missing; it is not a robot fault or stop. A collector gap means Embodiq itself stopped listening (lost the broker, or was stopped until its next start). A robot gap closes only when a new valid birth arrives (observed recovery); reports during the gap stay missing.</p>
+<div class="scroll"><table><thead><tr><th>Scope</th><th>Cause</th><th>Edge node</th><th>Start · UTC</th><th>End · UTC</th><th>Machine state</th></tr></thead><tbody id="robot-coverage"></tbody></table></div></details>
+<details class="panel" id="outgoing-panel"><summary>Outgoing publications · everything Embodiq tried to send</summary>
+<p class="meta" style="padding:0 20px">Every attempt through the publish gate, allowed or refused. Only rebirth requests and STATE can ever be allowed, and only when configured. A rebirth stays unconfirmed until a new birth arrives.</p>
+<div class="scroll"><table><thead><tr><th>Attempt</th><th>Attempted · UTC</th><th>Topic</th><th>Kind</th><th>Reason</th><th>Decision</th><th>Outcome</th></tr></thead><tbody id="outgoing-publications"></tbody></table></div></details>
 <footer>Clearly labelled simulation. No physical-cause or complete-history guarantee. Source clocks may differ. Inspectable raw evidence is decoded OPC UA DataValue, not original network packets.</footer>
 </main>
 <script>
@@ -156,6 +183,69 @@ function render(data){
  $('recent').replaceChildren();for(const row of observations.slice(-20).reverse()){const tr=el('tr');for(const text of [row.signal,value(row),quality(row.status_code)[0]+' / '+codeText(row.status_code),row.received_at,row.source])tr.append(el('td',text));const cell=el('td'),button=el('button','Inspect');button.type='button';button.addEventListener('click',()=>inspect(row.id));cell.append(button);tr.append(cell);$('recent').append(tr)}
  $('diagnostics').replaceChildren();for(const row of investigation.sources.flatMap(s=>s.diagnostics).sort((a,b)=>b.id-a.id)){const tr=el('tr');for(const text of ['#'+row.id,row.recorded_at,row.kind,row.source+' · '+row.endpoint,row.detail])tr.append(el('td',text));tr.lastChild.className='detail';$('diagnostics').append(tr)}
  $('inspection').hidden=true;
+ renderRobot(data.robot_reports||[]);
+ renderRobotCoverage((data.robot_coverage||{}).gaps||[],data.outgoing_publications||[]);
+ renderLate(data.late_reports||[]);
+}
+function renderLate(reports){
+ $('late-strip').replaceChildren();
+ for(const row of reports){
+  const li=el('li',undefined,'robot'),what=el('div',undefined,'what'),cell=el('div');
+  li.append(el('div','Claimed '+(row.claimed_time||'not provided')+' (time not verified)','when'));
+  what.append(el('span',row.label,'tag source-label'),el('strong',row.metrics.map(m=>(m.name??'(alias '+m.alias+')')+' = '+JSON.stringify(m.value)).join(', ')||'no metrics'),
+   el('div','Received by Embodiq '+row.received_at+' · '+row.message_type+' · '+row.topic,'meta'));
+  if(row.during_recorded_gap)what.append(el('div','Claimed time falls inside a recorded collection gap; the gap stays recorded.','caveat'));
+  const button=el('button','Inspect','secondary');button.type='button';button.setAttribute('aria-label','Inspect late robot report #'+row.id);button.addEventListener('click',()=>inspectRobot(row.id));cell.append(button);
+  li.append(what,cell);$('late-strip').append(li);
+ }
+ if(!reports.length)$('late-strip').append(el('li','No late (historical) robot reports recorded.','empty'));
+}
+function fillRows(id,rows,cells,empty,span){
+ $(id).replaceChildren();
+ for(const row of rows){const tr=el('tr');for(const text of cells(row))tr.append(el('td',text));$(id).append(tr)}
+ if(!rows.length){const tr=el('tr'),td=el('td',empty);td.colSpan=span;tr.append(td);$(id).append(tr)}
+}
+function renderRobotCoverage(gaps,publications){
+ fillRows('robot-coverage',[...gaps].reverse(),g=>[g.scope==='robot'?'Robot':'Collector (Embodiq)',g.label,g.edge_node||'—',g.start,g.open?'open':g.end,g.machine_state],'No robot collection gaps recorded.',6);
+ fillRows('outgoing-publications',publications,p=>['#'+p.id,p.attempted_at,p.topic,p.kind,p.reason,p.decision+(p.refusal_reason?' · '+p.refusal_reason:''),p.outcome+(p.confirmed_by_report_id?' by robot report #'+p.confirmed_by_report_id:'')],'Nothing published or attempted.',7);
+}
+function robotQuality(metrics){const labels=[...new Set(metrics.map(m=>m.quality_label))];return labels.length?labels.map(l=>'quality: '+l).join(', '):'no metrics'}
+function renderRobot(reports){
+ $('robot-reports').replaceChildren();
+ for(const row of reports){
+  const tr=el('tr'),metrics=row.metrics.map(m=>(m.name??'(alias '+m.alias+')')+'='+JSON.stringify(m.value)+(m.is_historical?' (historical)':'')).join(', ');
+  for(const text of ['#'+row.id,row.received_at,row.message_type||'unrecognized',row.topic,metrics||'—',robotQuality(row.metrics),row.publisher_asserted_time?row.publisher_asserted_time+' (publisher-asserted)':'not provided',row.decode_status+' · '+row.birth_status])tr.append(el('td',text));
+  const cell=el('td'),button=el('button','Inspect');button.type='button';button.addEventListener('click',()=>inspectRobot(row.id));cell.append(button);tr.append(cell);$('robot-reports').append(tr)
+ }
+ if(!reports.length){const tr=el('tr'),td=el('td','No robot reports recorded. Run collect-mqtt with a broker to record them.');td.colSpan=9;tr.append(td);$('robot-reports').append(tr)}
+}
+async function inspectRobot(id){
+ $('robot-evidence').open=true;$('robot-inspection').hidden=false;$('robot-inspection-title').textContent='Robot report #'+id+' · raw payload and decoded metrics';$('robot-inspection-data').textContent='Loading robot report…';
+ try{const response=await fetch('/api/robot-reports/'+id,{cache:'no-store'});if(!response.ok)throw new Error('Robot report unavailable');$('robot-inspection-data').textContent=JSON.stringify(await response.json(),null,2)}
+ catch(error){$('robot-inspection-data').textContent=error.message}
+}
+async function loadCombined(params){
+ const query=new URLSearchParams();for(const key of ['start','end'])if(params.has(key))query.set(key,params.get(key));
+ try{const response=await fetch('/api/timeline'+(query.size?'?'+query.toString():''),{cache:'no-store'});if(!response.ok)throw new Error();renderCombined(await response.json())}
+ catch{$('combined-timeline').replaceChildren(el('li','Combined timeline unavailable. Each source remains inspectable below.','empty'))}
+}
+function renderCombined(timeline){
+ const w=timeline.window;
+ $('combined-window').textContent=(w.start||w.end?(w.start||'earliest')+' → '+(w.end||'latest'):'Latest recorded reports from each source')+' · Maximum '+w.limit+' per source · "Nearby" means received within '+timeline.nearby_seconds+' s of a change from the other source.';
+ $('combined-truncation').hidden=!timeline.truncated;$('combined-timeline').replaceChildren();
+ for(const entry of timeline.entries){
+  const robot=entry.source_kind==='sparkplug',li=el('li',undefined,robot?'robot':'conveyor'),what=el('div',undefined,'what'),cell=el('div');
+  li.append(el('div','Received '+entry.received_at,'when'));
+  what.append(el('span',entry.source_label,'tag source-label'),el('div',entry.source+' · '+entry.endpoint+(entry.message_type?' · '+entry.message_type:''),'meta'),el('strong',entry.summary));
+  const own=robot?['Payload time: '+(entry.own_times.publisher_asserted_time?entry.own_times.publisher_asserted_time+' (publisher-asserted, not verified)':'not provided')]
+   :['Source time: '+(entry.own_times.source_timestamp||'not provided'),'Server time: '+(entry.own_times.server_timestamp||'not provided')];
+  for(const text of own)what.append(el('div',text,'meta'));
+  what.lastChild.title=entry.time_semantics;
+  if(entry.caveat)what.append(el('div',entry.caveat,'caveat'));
+  const button=el('button','Inspect','secondary');button.type='button';button.setAttribute('aria-label','Inspect '+entry.source_label+' report #'+entry.id);button.addEventListener('click',()=>robot?inspectRobot(entry.id):inspect(entry.id));cell.append(button);
+  li.append(what,cell);$('combined-timeline').append(li);
+ }
+ if(!timeline.entries.length)$('combined-timeline').append(el('li','No conveyor or robot reports recorded for this window.','empty'));
 }
 async function inspect(id){
  $('raw-evidence').open=true;$('inspection').hidden=false;$('inspection-title').textContent='Source observation #'+id;$('inspection-data').textContent='Loading decoded source evidence…';
@@ -165,7 +255,7 @@ async function inspect(id){
 async function refresh(latest=false,initialParams=null){
  $('refresh').disabled=true;$('latest-window').disabled=true;$('error').textContent='';
  try{const params=new URLSearchParams();if(initialParams){for(const key of ['start','end','limit'])if(initialParams.has(key))params.set(key,initialParams.get(key))}else if(!latest){if($('start').value)params.set('start',new Date($('start').value).toISOString());if($('end').value)params.set('end',new Date($('end').value).toISOString())}
- const response=await fetch('/api/evidence'+(params.size?'?'+params.toString():''),{cache:'no-store'});if(!response.ok)throw new Error('Evidence unavailable. Check the database and selected window, then retry.');render(await response.json())}
+ const response=await fetch('/api/evidence'+(params.size?'?'+params.toString():''),{cache:'no-store'});if(!response.ok)throw new Error('Evidence unavailable. Check the database and selected window, then retry.');render(await response.json());await loadCombined(params)}
  catch(error){$('error').textContent=error.message+' Previous evidence, if shown, has not been refreshed.';unavailableLive()}
  finally{$('refresh').disabled=false;$('latest-window').disabled=false}
 }
