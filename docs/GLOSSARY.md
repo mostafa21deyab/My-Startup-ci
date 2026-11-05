@@ -38,7 +38,7 @@ _Avoid_: Backfill, recovered data
 The status of a source's last reported values once its reports have become unavailable. A stale value is what was last reported, not what is true now.
 
 **Primary host application**:
-The listener a source is configured to depend on. The source reports only while that listener declares itself online, and holds its reports while it is offline.
+The listener a source is configured to depend on. The source reports only while that listener declares itself online, and holds its reports until it sees it online again.
 
 **Rebirth request**:
 A request asking a source to re-announce its full current state after reports were missed or could not be interpreted. Sending it does not establish that the source responded; only a new announcement does.

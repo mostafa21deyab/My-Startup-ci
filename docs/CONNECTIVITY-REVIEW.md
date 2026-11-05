@@ -30,9 +30,11 @@ Review findings on `feat/industrial-connectivity` (spec [#20](https://github.com
 ## Found during verification
 
 - **Demo startup race (pre-existing).** Two full-suite runs each failed one plain-demo test (`test_keyless_demo_…`) with `HTTP Error 503`; it passed in isolation and on the base branch. Reproduced directly: while the evidence file exists but its tables do not yet, `/api/overview`, `/api/evidence` and `/api/timeline` answer 503, and the demo's readiness poll treated that as fatal. **Fixed** narrowly: both demos' readiness polls (`demo.poll`) treat a 503 as "not ready yet". Other errors still stop the demo.
+- **Held-report test flake, found on PR #27's CI.** Push run 41948100365 failed at `tests/test_primary_host.py:131`; the PR run of the same commit passed. A held report was claimed 11 ms after the collector gap ended. Cause: the robot holds until it *sees* STATE online, which Embodiq publishes after it is already listening, so the test's "every held report is inside the gap" was wrong. The product was right (`during_recorded_gap` false), but the late strip's "we were still not listening then" overclaimed, so that copy changed. Reproduced 5/5 by delaying STATE online 150 ms in the second session; green after the fix. A test with reports claimed before, inside and after the gap locks this in; dropping the gap's end bound turns it red.
+- **Unclean-stop gap start could be up to 1 ms early.** The same loop exposed `unrecorded_stop` ordering by `julianday()`, which has millisecond precision. It now breaks ties on the UTC string, with a red/green test.
 
 ## Verification
 
-- Full suite: 135 passed locally in 212 s with Playwright 1.64.1 + Chromium and `EMBODIQ_REQUIRE_BROWSER=1` (base branch: 125). CI runs the browser check as required.
+- Full suite: 135 passed locally in 212 s with Playwright 1.64.1 + Chromium and `EMBODIQ_REQUIRE_BROWSER=1` (base branch: 125). CI runs the browser check as required. With the two flake fixes above it is 137 tests.
 - Screenshots from the browser check (`EMBODIQ_QA_OUTPUT`): combined timeline and late strip, desktop and 390 px (temporary, in the session scratchpad).
 - No PR or issue was edited. No Sparkplug conformance is claimed; the TCK has not been run (#26).

@@ -127,7 +127,8 @@ class RobotStore:
         last = self.db.execute(
             "SELECT time FROM (SELECT recorded_at AS time FROM collection_diagnostics WHERE session_id=:s "
             "UNION ALL SELECT received_at AS time FROM sparkplug_reports WHERE session_id=:s) "
-            "ORDER BY julianday(time) DESC LIMIT 1", {"s": previous[0]}).fetchone()
+            # julianday() has millisecond precision; these UTC strings break ties within a millisecond.
+            "ORDER BY julianday(time) DESC, time DESC LIMIT 1", {"s": previous[0]}).fetchone()
         return {"previous_session_id": previous[0], "last_activity_at": last[0]}
 
 

@@ -30,6 +30,7 @@ The recorder is the Primary Host only when `--allow-publish state` is set. The a
   - `GET /api/evidence` gains `late_reports`: reports with historical metrics, sorted by their claimed time. Each one has `claimed_time`/`claimed_until` (publisher-asserted), `received_at` (our clock), `label: "arrived late"`, `time_label: "time not verified"`, `during_recorded_gap` and `inspect`.
   - Late reports stay out of `/api/timeline`.
   - A clean stop now opens a **collector_stopped** gap. It closes only when the next session connects. Historical reports never close or fill it.
+  - `during_recorded_gap` is true only when the claimed time is inside a gap. The robot holds until it *sees* STATE online, and Embodiq publishes that only after it is listening, so a held report can be claimed just after the gap ended, or before Embodiq first started. Those are still late, but not inside a gap.
 
 ## Not done / no conformance claim
 
