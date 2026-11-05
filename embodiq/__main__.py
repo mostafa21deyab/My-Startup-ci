@@ -55,6 +55,8 @@ def main():
                                 help="Publish kind the gate may send (repeatable; default: none, publish nothing)")
     mqtt_collector.add_argument("--reorder-timeout", type=positive, default=2.0,
                                 help="Seconds a sequence gap may persist before one rebirth request (default 2)")
+    mqtt_collector.add_argument("--host-id", default="embodiq-host",
+                                help="Sparkplug host id for STATE (used only with --allow-publish state)")
     mqtt_collector.add_argument("--db", default="data/observations.sqlite")
     for command, user in ((robot, "robot-sim"), (mqtt_collector, "embodiq-host")):
         command.add_argument("--broker", default="127.0.0.1:1883", help="Loopback broker HOST:PORT")
@@ -102,7 +104,7 @@ def main():
         elif args.command == "collect-mqtt":
             from .mqtt_recorder import record
             record(args.db, args.broker, args.source, args.username, args.password, args.seconds,
-                   args.allow_publish, args.reorder_timeout)
+                   args.allow_publish, args.reorder_timeout, args.host_id)
         elif args.command == "collect":
             async def run():
                 stop = asyncio.Event()

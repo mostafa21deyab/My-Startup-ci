@@ -62,8 +62,8 @@ class PublishGate:
         self.allowed = parse_allowlist(allow)
         self.host_id = host_id
 
-    def publish(self, topic, payload, reason, qos=0, retain=False):
-        """Check, then send or refuse; always record. Returns the outgoing publication record."""
+    def publish(self, topic, payload, reason, qos=0, retain=False, will=False):
+        """Check, then send (or register as the MQTT Will) or refuse; always record. Returns the record."""
         kind, why = classify(topic, payload, self.host_id)
         parts = parse_topic(topic) or {}
         record = {"source": self.source, "broker_endpoint": self.endpoint, "topic": topic,
@@ -73,6 +73,12 @@ class PublishGate:
         if kind is None or kind not in self.allowed:
             record.update(decision="refused", outcome="not_sent",
                           refusal_reason=why if kind is None else f"{why} is not in the configured publish allowlist")
+            record["id"] = self.store.outgoing(record)
+            return record
+        if will:
+            # The broker, not Embodiq, sends a Will, and only if we vanish without a DISCONNECT.
+            self.client.will_set(topic, payload, qos=qos, retain=retain)
+            record.update(decision="allowed", refusal_reason=None, outcome="registered_as_will")
             record["id"] = self.store.outgoing(record)
             return record
         info = self.client.publish(topic, payload, qos=qos, retain=retain)
@@ -86,3 +92,8 @@ class PublishGate:
         payload = Payload(timestamp=now_ms())
         metric(payload, REBIRTH, DataType.Boolean, True, payload.timestamp)
         return self.publish(f"spBv1.0/{group}/NCMD/{edge_node}", payload.SerializeToString(), reason)
+
+    def state(self, online, timestamp, reason, will=False):
+        """The host's own Sparkplug STATE (§5.3): JSON {online, timestamp}, QoS 1, retained."""
+        payload = json.dumps({"online": online, "timestamp": timestamp}, separators=(",", ":")).encode()
+        return self.publish(f"spBv1.0/STATE/{self.host_id}", payload, reason, qos=1, retain=True, will=will)

@@ -5,8 +5,10 @@ deaths, sequence gaps and data without a valid birth become robot-only
 collection gaps; losing our own broker connection is a collector interruption.
 It may publish only through the publish gate (ADR 0004): with `rebirth` in the
 allowlist it sends one Node Control/Rebirth request per gap, and recovery is
-recorded only when a new valid birth arrives. STATE (Primary Host) is not yet
-published.
+recorded only when a new valid birth arrives. With `state` in the allowlist it
+is the robot's Sparkplug Primary Host: it registers a retained STATE offline
+Will, publishes retained STATE online once subscribed, and publishes STATE
+offline before a clean stop.
 """
 
 import signal
@@ -19,10 +21,11 @@ from paho.mqtt.subscribeoptions import SubscribeOptions
 from .publish_gate import PublishGate
 from .robot import parse_broker
 from .robot_store import RobotStore
-from .sparkplug import DecodeError, decode, parse_topic
+from .sparkplug import DecodeError, decode, now_ms, parse_topic
 from .store import utc_now
 
 SUBSCRIPTION = "spBv1.0/#"
+HOST_ID = "embodiq-host"
 # How long a sequence gap may persist (for late, reordered messages or a
 # spontaneous birth) before one rebirth is requested. Sparkplug leaves the value
 # to the host; short so tests and the demo recover quickly.
@@ -49,8 +52,8 @@ class Node:
 
 
 class Recorder:
-    def __init__(self, store, source, broker, allow=(), reorder_timeout=REORDER_TIMEOUT):
-        self.store, self.source = store, source
+    def __init__(self, store, source, broker, allow=(), reorder_timeout=REORDER_TIMEOUT, host_id=HOST_ID):
+        self.store, self.source, self.host_id = store, source, host_id
         self.endpoint = "mqtt://" + broker
         self.session_id = uuid4().hex
         self.reorder_timeout = reorder_timeout
@@ -62,7 +65,8 @@ class Recorder:
         self.declared = {}
 
     def attach(self, client):
-        self.gate = PublishGate(client, self.store, self.source, self.endpoint, self.session_id, self.allow)
+        self.gate = PublishGate(client, self.store, self.source, self.endpoint, self.session_id, self.allow,
+                                self.host_id)
 
     def diagnostic(self, kind, message, **facts):
         self.store.diagnostic(self.source, self.endpoint, kind, message, self.session_id, **facts)
@@ -233,19 +237,34 @@ class Recorder:
             self.diagnostic("mqtt_host_stopped", "Embodiq stopped listening (collector stopped on purpose).")
 
 
-def record(path, broker, source, username, password, seconds=None, allow=(), reorder_timeout=REORDER_TIMEOUT):
+def record(path, broker, source, username, password, seconds=None, allow=(), reorder_timeout=REORDER_TIMEOUT,
+           host_id=HOST_ID):
     host, port = parse_broker(broker)
     store = RobotStore(path)
-    recorder = Recorder(store, source, broker, allow, reorder_timeout)
+    recorder = Recorder(store, source, broker, allow, reorder_timeout, host_id)
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"embodiq-recorder-{recorder.session_id[:8]}",
                          protocol=mqtt.MQTTv5)
     client.username_pw_set(username, password)
     client.reconnect_delay_set(1, 2)
     recorder.attach(client)
-    failure, state = [], {"subscribed": 0, "stopping": False}
+    failure, state = [], {"subscribed": 0, "stopping": False, "stop_recorded": False}
+    # Primary Host only when STATE publishing is explicitly allowed (ADR 0004: default publishes nothing).
+    primary = "state" in recorder.gate.allowed
+    # One STATE timestamp per connection: the Will and the birth must carry the same one (§5.3).
+    state_timestamp = now_ms()
+    if primary:
+        recorder.gate.state(False, state_timestamp, "STATE offline Will: the broker announces Embodiq offline "
+                            "if it vanishes without a clean stop", will=True)
 
     def stop():
+        if state["stopping"]:
+            return
         state["stopping"] = True
+        if state["subscribed"]:
+            recorder.stopped()
+            state["stop_recorded"] = True
+        if primary and client.is_connected():
+            recorder.gate.state(False, now_ms(), "Clean stop: Embodiq is no longer the robot's Primary Host")
         client.disconnect()
 
     def on_connect(client, _userdata, _flags, reason_code, _properties):
@@ -262,10 +281,14 @@ def record(path, broker, source, username, password, seconds=None, allow=(), reo
             stop()
             return
         recorder.connected(resumed=state["subscribed"] > 0)
+        if primary:
+            # Subscribed first, then the retained STATE birth (tck-id-message-flow-phid-sparkplug-subscription).
+            recorder.gate.state(True, state_timestamp, "STATE online: Embodiq is listening as Primary Host")
         if not state["subscribed"]:
             allowed = ", ".join(sorted(recorder.gate.allowed)) or "nothing (empty allowlist)"
+            role = f"Primary Host {host_id}" if primary else "not a Primary Host"
             print(f"Subscribed to {SUBSCRIPTION} at {recorder.endpoint} as {source}; "
-                  f"recording every report; may publish: {allowed}.", flush=True)
+                  f"recording every report; may publish: {allowed}; {role}.", flush=True)
         state["subscribed"] += 1
 
     def on_disconnect(_client, _userdata, _flags, reason_code, _properties):
@@ -287,7 +310,7 @@ def record(path, broker, source, username, password, seconds=None, allow=(), reo
     finally:
         if timer:
             timer.cancel()
-        if state["subscribed"]:
+        if state["subscribed"] and not state["stop_recorded"]:
             recorder.stopped()
         store.close()
     if failure:
