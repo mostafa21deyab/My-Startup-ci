@@ -92,3 +92,43 @@ def test_tck_id_message_flow_edge_node_birth_publish_phid_wait(tmp_path, broker)
     topics = [topic for topic, *_ in heard]
     assert topics[0] == STATE_TOPIC
     assert topics.index("spBv1.0/embodiq-demo/NBIRTH/robot-cell-1") > 0
+
+
+def parse(iso):
+    from datetime import datetime
+    return datetime.fromisoformat(iso)
+
+
+def test_held_reports_arrive_late_as_historical_and_never_close_the_live_gap(tmp_path, broker):
+    """Spec test 9. While Embodiq is stopped the robot holds its reports; after Embodiq restarts they arrive
+    as historical (is_historical) reports, shown only as late data at their claimed time, and the recorded gap
+    for that period stays. (The TCK host profile has no store-and-forward assertion; see CONNECTIVITY-023.)"""
+    path = tmp_path / "evidence.sqlite"
+    host = ("--allow-publish", "state", "--allow-publish", "rebirth")
+    with running(embodiq("simulate-robot", "--broker", broker, *ROBOT, "--primary-host", "embodiq-host",
+                         "--period", "0.1")), dashboard(path) as url:
+        with recorder(path, broker, *host):
+            wait_until(lambda: any(r["message_type"] == "DDATA" for r in evidence(url)["robot_reports"]))
+        time.sleep(1.0)  # Embodiq is not listening; the robot holds about ten reports
+        with recorder(path, broker, *host):
+            data = wait_until(lambda: (lambda d: len(d["late_reports"]) >= 5 and d)(evidence(url)))
+            with urlopen(url + "/api/timeline") as response:
+                timeline = json.load(response)
+            with urlopen(url + "/evidence") as response:
+                page = response.read().decode()
+    [gap] = [g for g in data["robot_coverage"]["gaps"] if g["scope"] == "collector"]
+    assert gap["cause"] == "collector_stopped" and not gap["open"] and gap["closed_by"] == "mqtt_host_connected"
+    late = data["late_reports"]
+    claimed = [parse(r["claimed_time"]) for r in late]
+    assert claimed == sorted(claimed)  # placed at their publisher-asserted time
+    for report in late:
+        assert report["message_type"] == "DDATA" and report["label"] == "arrived late"
+        assert report["time_label"] == "time not verified"
+        assert all(m["is_historical"] for m in report["metrics"])
+        assert {m["name"] for m in report["metrics"]} == {"Mode", "FaultCode", "PickCount"}
+        assert parse(gap["start"]) <= parse(report["claimed_time"]) <= parse(gap["end"])
+        assert parse(report["claimed_time"]) < parse(report["received_at"])
+        assert report["during_recorded_gap"] is True
+    # Late data is not live: it is not in the receive-ordered timeline, and the gap above was not closed by it.
+    assert not {r["id"] for r in late} & {e["id"] for e in timeline["entries"] if e["source_kind"] == "sparkplug"}
+    assert 'id="late-strip"' in page and "Arrived late" in page and "time not verified" in page

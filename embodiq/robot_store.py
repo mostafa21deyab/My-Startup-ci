@@ -9,6 +9,7 @@ import base64
 import json
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
 from .sparkplug import quality_label
@@ -167,7 +168,13 @@ GAP_OPENERS = {"mqtt_robot_death": "robot_death", "mqtt_sequence_gap": "sequence
 GAP_LABELS = {"robot_death": "Robot reports unavailable (robot death reported)",
               "sequence_gap": "Robot reports missed (Sparkplug sequence gap)",
               "no_valid_birth": "Robot reports not interpretable (no valid birth)",
-              "collector_interrupted": "Embodiq stopped listening (collector interruption, not a robot event)"}
+              "collector_interrupted": "Embodiq stopped listening (collector interruption, not a robot event)",
+              "collector_stopped": "Embodiq was not listening (collector stopped on purpose, not a robot event)"}
+COLLECTOR_DETAIL = {
+    "collector_interrupted": "Embodiq's own broker connection was lost; the robot may have kept reporting. "
+                             "This is not robot offline.",
+    "collector_stopped": "Embodiq was stopped; the robot may have kept reporting. Reports it held and sent "
+                         "later arrive late and do not fill this gap."}
 
 
 def _diagnostic(row):
@@ -199,16 +206,16 @@ def _gaps(rows):
             gaps.append(gap)
         elif row["kind"] == "mqtt_observed_recovery" and (scope, node) in robot_open:
             close(robot_open.pop((scope, node)), row)
-        elif row["kind"] == "mqtt_host_interrupted" and scope not in collector_open:
-            collector_open[scope] = gap = {
-                "scope": "collector", "source": row["source"], "endpoint": row["endpoint"], "edge_node": None,
-                "cause": "collector_interrupted", "label": GAP_LABELS["collector_interrupted"],
-                "start": row["recorded_at"], "end": None, "open": True, "closed_by": None,
-                "machine_state": "unknown", "detail": "Embodiq's own broker connection was lost; the robot may "
-                                                      "have kept reporting. This is not robot offline."}
-            gaps.append(gap)
         elif row["kind"] in ("mqtt_host_connected", "mqtt_host_stopped") and scope in collector_open:
             close(collector_open.pop(scope), row)
+        if row["kind"] in ("mqtt_host_interrupted", "mqtt_host_stopped") and scope not in collector_open:
+            # A stop also ends listening: the period until the next session starts is a collector gap.
+            cause = "collector_interrupted" if row["kind"] == "mqtt_host_interrupted" else "collector_stopped"
+            collector_open[scope] = gap = {
+                "scope": "collector", "source": row["source"], "endpoint": row["endpoint"], "edge_node": None,
+                "cause": cause, "label": GAP_LABELS[cause], "start": row["recorded_at"], "end": None,
+                "open": True, "closed_by": None, "machine_state": "unknown", "detail": COLLECTOR_DETAIL[cause]}
+            gaps.append(gap)
     return gaps
 
 
@@ -222,6 +229,49 @@ def robot_coverage(path, limit=200):
         rows = [_diagnostic(row) for row in db.execute(
             f"SELECT * FROM collection_diagnostics WHERE {MQTT_ENDPOINTS} ORDER BY id")]
     return {"diagnostics": list(reversed(rows))[:limit], "gaps": _gaps(rows)}
+
+
+def _instant(iso):
+    try:
+        return datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return None
+
+
+def _inside(gap, instant):
+    start, end = _instant(gap["start"]), _instant(gap["end"]) if gap["end"] else None
+    return start is not None and start <= instant and (end is None or instant <= end)
+
+
+def late_reports(path, limit=200):
+    """Store-and-forward (is_historical) robot reports, ordered by their claimed time.
+
+    They are late observations of their claimed period, kept apart from live reports: their times are the
+    robot's unverified claim, and they never close or fill a coverage gap (ADR 0002).
+    """
+    if not Path(path).exists():
+        return []
+    with closing(_connect(path)) as db:
+        if not _present(db):
+            return []
+        rows = db.execute(f"SELECT {REPORT_COLUMNS} FROM sparkplug_reports r WHERE EXISTS (SELECT 1 FROM "
+                          "sparkplug_metrics m WHERE m.report_id = r.id AND m.is_historical = 1) "
+                          "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        reports = [_shape(db, row) for row in rows]
+    gaps = robot_coverage(path)["gaps"]
+    for report in reports:
+        report["metrics"] = [m for m in report["metrics"] if m["is_historical"]]
+        times = sorted(t for t in (_instant(m["publisher_asserted_time"]) for m in report["metrics"]) if t)
+        node = f"{report['group_id']}/{report['edge_node_id']}"
+        report.update(label="arrived late", time_label="time not verified",
+                      claimed_time=times[0].isoformat(timespec="milliseconds") if times else None,
+                      claimed_until=times[-1].isoformat(timespec="milliseconds") if times else None,
+                      inspect=f"/api/robot-reports/{report['id']}")
+        report["during_recorded_gap"] = bool(times) and any(
+            _inside(gap, times[0]) for gap in gaps
+            if (gap["source"], gap["endpoint"]) == (report["source"], report["broker_endpoint"])
+            and gap["edge_node"] in (None, node))
+    return sorted(reports, key=lambda r: (r["claimed_time"] is None, r["claimed_time"] or "", r["id"]))
 
 
 def outgoing_publications(path, limit=200):

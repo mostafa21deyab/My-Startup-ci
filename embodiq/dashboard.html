@@ -64,6 +64,11 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 <div id="combined-truncation" class="notice warning" hidden style="margin:12px 20px"><strong>Timeline truncated</strong><p>Some reports are omitted. Narrow the window. Absence here is not proof that nothing was reported.</p></div>
 <ol id="combined-timeline" class="combined"></ol>
 </section>
+<section class="panel" id="late-panel" aria-label="Robot reports that arrived late">
+<div class="panel-title"><h2>Arrived late · robot held data</h2><span class="tag">Robot's claimed time · time not verified</span></div>
+<p class="meta" style="padding:12px 20px 0;margin:0">Reports the robot held while Embodiq was not listening and sent later, marked historical. Placed at the time the robot claims (time not verified), with the time Embodiq actually received them. They are kept out of the live timeline and do not fill or close any coverage gap: we were still not listening then.</p>
+<ol id="late-strip" class="combined"></ol>
+</section>
 <section class="panel"><div class="panel-title"><h2>What this evidence supports</h2><span class="tag">Separate from observations</span></div>
 <div class="content" style="padding:16px 20px"><p id="explanation">Missing coverage leaves machine behavior unknown. A stopped report alone does not establish failure.</p><p class="meta">Interruption boundaries are detection times. Subscription restoration does not guarantee complete coverage or fill the earlier gap.</p>
 <h3>Rule explanations</h3><div id="rule-explanations"></div>
@@ -82,7 +87,7 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 <div class="scroll"><table><thead><tr><th>Report</th><th>Received · UTC</th><th>Type</th><th>Topic</th><th>Reported metrics</th><th>Quality</th><th>Payload time · publisher-asserted</th><th>Decode · birth</th><th>Evidence</th></tr></thead><tbody id="robot-reports"></tbody></table></div>
 <div class="content" id="robot-inspection" hidden><h3 id="robot-inspection-title">Robot report</h3><pre id="robot-inspection-data"></pre></div></details>
 <details class="panel" id="robot-coverage-panel"><summary>Robot coverage gaps · robot-only, separate from the conveyor</summary>
-<p class="meta" style="padding:0 20px">A robot gap (death, missed sequence numbers, or data without a valid birth) means robot reports are missing; it is not a robot fault or stop. A collector gap means Embodiq itself stopped listening. A gap closes only when a new valid birth arrives (observed recovery); reports during the gap stay missing.</p>
+<p class="meta" style="padding:0 20px">A robot gap (death, missed sequence numbers, or data without a valid birth) means robot reports are missing; it is not a robot fault or stop. A collector gap means Embodiq itself stopped listening (lost the broker, or was stopped until its next start). A robot gap closes only when a new valid birth arrives (observed recovery); reports during the gap stay missing.</p>
 <div class="scroll"><table><thead><tr><th>Scope</th><th>Cause</th><th>Edge node</th><th>Start · UTC</th><th>End · UTC</th><th>Machine state</th></tr></thead><tbody id="robot-coverage"></tbody></table></div></details>
 <details class="panel" id="outgoing-panel"><summary>Outgoing publications · everything Embodiq tried to send</summary>
 <p class="meta" style="padding:0 20px">Every attempt through the publish gate, allowed or refused. Only rebirth requests and STATE can ever be allowed, and only when configured. A rebirth stays unconfirmed until a new birth arrives.</p>
@@ -180,6 +185,20 @@ function render(data){
  $('inspection').hidden=true;
  renderRobot(data.robot_reports||[]);
  renderRobotCoverage((data.robot_coverage||{}).gaps||[],data.outgoing_publications||[]);
+ renderLate(data.late_reports||[]);
+}
+function renderLate(reports){
+ $('late-strip').replaceChildren();
+ for(const row of reports){
+  const li=el('li',undefined,'robot'),what=el('div',undefined,'what'),cell=el('div');
+  li.append(el('div','Claimed '+(row.claimed_time||'not provided')+' (time not verified)','when'));
+  what.append(el('span',row.label,'tag source-label'),el('strong',row.metrics.map(m=>(m.name??'(alias '+m.alias+')')+' = '+JSON.stringify(m.value)).join(', ')||'no metrics'),
+   el('div','Received by Embodiq '+row.received_at+' · '+row.message_type+' · '+row.topic,'meta'));
+  if(row.during_recorded_gap)what.append(el('div','Claimed time falls inside a recorded coverage gap; the gap stays recorded.','caveat'));
+  const button=el('button','Inspect','secondary');button.type='button';button.setAttribute('aria-label','Inspect late robot report #'+row.id);button.addEventListener('click',()=>inspectRobot(row.id));cell.append(button);
+  li.append(what,cell);$('late-strip').append(li);
+ }
+ if(!reports.length)$('late-strip').append(el('li','No late (historical) robot reports recorded.','empty'));
 }
 function fillRows(id,rows,cells,empty,span){
  $(id).replaceChildren();

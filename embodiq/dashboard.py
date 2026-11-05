@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .investigation import live_assessment, recorded_investigation
-from .robot_store import outgoing_publications, read_robot_report, robot_coverage, robot_reports
+from .robot_store import late_reports, outgoing_publications, read_robot_report, robot_coverage, robot_reports
 from .store import read_observation, read_rows, utc_now
 from .timeline import combined_timeline
 from .workspace import recorded_workspace
@@ -28,6 +28,7 @@ def evidence(path, start=None, end=None, limit=500):
         "robot_reports": robot_reports(path) if available else [],
         "robot_coverage": robot_coverage(path) if available else {"diagnostics": [], "gaps": []},
         "outgoing_publications": outgoing_publications(path) if available else [],
+        "late_reports": late_reports(path) if available else [],
     }
 
 
