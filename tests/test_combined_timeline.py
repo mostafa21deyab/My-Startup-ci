@@ -93,9 +93,38 @@ def test_nearby_reports_from_different_sources_carry_the_caveat_and_nothing_else
     # 29 s after the robot report is not nearby; same-source neighbours never get the caveat.
     assert lone["caveat"] is None and lone["nearby_other_source"] == []
     allowed = {"source_kind", "source_label", "time_semantics", "id", "source", "endpoint", "received_at",
-               "message_type", "summary", "status_code", "own_times", "inspect", "nearby_other_source", "caveat"}
+               "message_type", "summary", "status_code", "own_times", "state_change", "inspect", "nearby_other_source",
+               "caveat"}
     assert all(set(entry) <= allowed for entry in timeline["entries"])
     assert not {"incident", "assessment", "explanation", "cause"} & set(timeline)
+
+
+def test_the_caveat_marks_only_nearby_changes_across_sources_not_every_periodic_report(tmp_path, monkeypatch):
+    """A change is a new value of a state signal (Running, FaultCode, Mode) or a robot birth/death. A repeated
+    robot report and a conveyor temperature reading are not changes, so they get no caveat even when nearby."""
+    path = tmp_path / "evidence.sqlite"
+    now = ["2026-11-05T10:00:10+00:00"]
+    monkeypatch.setattr(storage, "utc_now", lambda: now[0])
+    conveyor, robot = Store(path), RobotStore(path)
+
+    def observe(signal, value, at):
+        now[0] = at
+        conveyor.observe("sim", "opc.tcp://127.0.0.1:4840", NAMESPACE, signal, signal, ua.DataValue(ua.Variant(value)),
+                         session_id="opc-session")
+    observe("Running", True, "2026-11-05T10:00:10+00:00")
+    robot_report(robot, "2026-11-05T10:00:10.500000+00:00", "faulted", 17)
+    observe("MotorTemperature", 36.0, "2026-11-05T10:00:11+00:00")
+    robot_report(robot, "2026-11-05T10:00:11.500000+00:00", "faulted", 17)  # the same state, reported again
+    observe("Running", False, "2026-11-05T10:00:12+00:00")
+    conveyor.close()
+    robot.close()
+    with dashboard(path) as url:
+        running, fault, temperature, repeat, stop = get(url, "/api/timeline")["entries"]
+    assert [e["state_change"] for e in (running, fault, temperature, repeat, stop)] == [True, True, False, False, True]
+    assert temperature["caveat"] is None and repeat["caveat"] is None
+    assert fault["caveat"] == stop["caveat"] == CAVEAT
+    assert [n["id"] for n in fault["nearby_other_source"]] == [running["id"], stop["id"]]
+    assert stop["nearby_other_source"] == [{"source_kind": "sparkplug", "id": fault["id"]}]
 
 
 def test_historical_robot_reports_stay_out_of_the_receive_ordered_timeline(tmp_path, monkeypatch):

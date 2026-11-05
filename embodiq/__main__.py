@@ -7,6 +7,9 @@ from urllib.parse import urlparse
 
 from .collector import collect
 from .dashboard import serve
+from .mqtt_recorder import HOST_ID, REORDER_TIMEOUT
+from .publish_gate import KINDS
+from .robot import SCENARIOS as ROBOT_SCENARIOS
 from .simulator import ENDPOINT, SCENARIOS, simulate
 from .store import read_rows
 
@@ -42,7 +45,8 @@ def main():
     broker = commands.add_parser("broker", help="Run the demo Mosquitto config (loopback, demo credentials, ACL)")
     broker.add_argument("--port", type=int, default=1883)
     robot = commands.add_parser("simulate-robot", help="Fictional Sparkplug B robot (experimental input)")
-    robot.add_argument("--scenario", choices=("normal", "dropout", "skip_seq"), default="normal")
+    robot.add_argument("--scenario", choices=ROBOT_SCENARIOS, default="normal",
+                       help="Scripted behavior; held needs --primary-host")
     robot.add_argument("--ticks", type=int, help="Stop after this many data reports (default: run until stopped)")
     robot.add_argument("--group", default="embodiq-demo")
     robot.add_argument("--edge-node", default="robot-cell-1")
@@ -53,14 +57,15 @@ def main():
     mqtt_collector = commands.add_parser("collect-mqtt", help="Record every Sparkplug B robot report on a broker")
     mqtt_collector.add_argument("--source", default="robot-sim")
     mqtt_collector.add_argument("--seconds", type=positive)
-    mqtt_collector.add_argument("--allow-publish", action="append", choices=("state", "rebirth"), default=[],
+    mqtt_collector.add_argument("--allow-publish", action="append", choices=KINDS, default=[],
                                 help="Publish kind the gate may send (repeatable; default: none, publish nothing)")
-    mqtt_collector.add_argument("--reorder-timeout", type=positive, default=2.0,
-                                help="Seconds a sequence gap may persist before one rebirth request (default 2)")
-    mqtt_collector.add_argument("--host-id", default="embodiq-host",
+    mqtt_collector.add_argument("--reorder-timeout", type=positive, default=REORDER_TIMEOUT,
+                                help="Seconds to wait for missing, reordered messages before a sequence hole "
+                                     f"is a gap and one rebirth is requested (default {REORDER_TIMEOUT:g})")
+    mqtt_collector.add_argument("--host-id", default=HOST_ID,
                                 help="Sparkplug host id for STATE (used only with --allow-publish state)")
     mqtt_collector.add_argument("--db", default="data/observations.sqlite")
-    for command, user in ((robot, "robot-sim"), (mqtt_collector, "embodiq-host")):
+    for command, user in ((robot, "robot-sim"), (mqtt_collector, HOST_ID)):
         command.add_argument("--broker", default="127.0.0.1:1883", help="Loopback broker HOST:PORT")
         command.add_argument("--username", default=user)
         command.add_argument("--password", default=user + "-demo", help="Demo credential from examples/mosquitto")
@@ -87,6 +92,8 @@ def main():
             parse_broker(args.broker)
         except ValueError as error:
             parser.error(str(error))
+    if getattr(args, "scenario", None) == "held" and not args.primary_host:
+        parser.error("robot scenario held needs --primary-host (the host whose absence makes it hold data)")
     if getattr(args, "ticks", None) is not None and args.ticks < 0:
         parser.error("--ticks must not be negative")
     if hasattr(args, "limit") and not 1 <= args.limit <= 1000:

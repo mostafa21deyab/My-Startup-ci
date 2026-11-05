@@ -215,6 +215,40 @@ def test_broker_acl_stops_the_robot_publishing_outside_its_own_topics(tmp_path, 
     assert [report["topic"] for report in reports] == ["spBv1.0/embodiq-demo/NDATA/robot-cell-1"]
 
 
+def data_values(url, count):
+    reports = wait_until(lambda: (lambda r: len(r) >= count and r)(
+        [r for r in reversed(evidence(url)["robot_reports"]) if r["message_type"] == "DDATA"]))
+    return [{m["name"]: m["value"] for m in r["metrics"]} for r in reports]
+
+
+def test_simulated_robot_fault_scenario_faults_then_clears(tmp_path, broker):
+    """Experimental input: Mode faulted with a nonzero FaultCode at tick 2, cleared at tick 4."""
+    path = tmp_path / "evidence.sqlite"
+    with recorder(path, broker):
+        robot(broker, "--scenario", "fault", "--ticks", "5", "--period", "0.05")
+        with dashboard(path) as url:
+            values = data_values(url, 5)
+    assert [(v["Mode"], v["FaultCode"]) for v in values] == [
+        ("picking", 0), ("faulted", 17), ("faulted", 17), ("picking", 0), ("picking", 0)]
+    assert [v["PickCount"] for v in values] == [1, 1, 1, 2, 3]  # no picks while faulted
+
+
+def test_simulated_robot_stopped_scenario_reports_a_stopped_mode(tmp_path, broker):
+    path = tmp_path / "evidence.sqlite"
+    with recorder(path, broker):
+        robot(broker, "--scenario", "stopped", "--ticks", "4", "--period", "0.05")
+        with dashboard(path) as url:
+            values = data_values(url, 4)
+    assert [(v["Mode"], v["FaultCode"], v["PickCount"]) for v in values] == [
+        ("picking", 0, 1), ("stopped", 0, 1), ("stopped", 0, 1), ("stopped", 0, 1)]
+
+
+def test_simulated_robot_held_scenario_needs_a_primary_host(tmp_path):
+    process = embodiq("simulate-robot", "--broker", "127.0.0.1:1", *ROBOT, "--scenario", "held")
+    _, err = process.communicate(timeout=20)
+    assert process.returncode == 2 and "scenario held needs --primary-host" in err
+
+
 def test_missing_mosquitto_fails_with_install_hint(tmp_path):
     process = embodiq("broker", "--port", str(free_port()), env={**os.environ, "MOSQUITTO": str(tmp_path / "none")})
     _, err = process.communicate(timeout=20)

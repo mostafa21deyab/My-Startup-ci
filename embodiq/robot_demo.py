@@ -10,38 +10,30 @@ import asyncio
 from contextlib import AsyncExitStack, ExitStack
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import tempfile
 from threading import Event, Thread
 import time
 
-from .broker import find_mosquitto, mosquitto
+from .broker import accepting, find_mosquitto, free_port, mosquitto
 from .collector import collect
 from .dashboard import make_server
 from .demo import DemoStopped, request
-from .robot import EdgeNode
+from .mqtt_recorder import HOST_ID
+from .robot import FAULT_CODE as ROBOT_FAULT, SimulatedRobot
+from .robot_store import OBSERVED_RECOVERY
 from .simulator import conveyor, update
-from .sparkplug import now_ms
 
-HOST_ID = "embodiq-host"
-ROBOT_FAULT = 17
 PERIOD = 1.0
 ROBOT_LOGIN = ("robot-sim", "robot-sim-demo")
-HOST_LOGIN = ("embodiq-host", "embodiq-host-demo")
+HOST_LOGIN = (HOST_ID, HOST_ID + "-demo")
 
 
-def free_port():
-    with socket.socket() as candidate:
-        candidate.bind(("127.0.0.1", 0))
-        return candidate.getsockname()[1]
+class DemoRobot(Thread):
+    """The public simulated robot (`SimulatedRobot`), driven by the demo script (experimental input).
 
-
-class ScriptedRobot(Thread):
-    """The simulated robot, driven by the demo script (experimental input, not machine evidence).
-
-    `fault` makes it report Mode=faulted with FaultCode 17. `present=False` drops its network connection
+    `fault` makes it report Mode=faulted with its FaultCode. `present=False` drops its network connection
     abruptly (the broker then publishes its NDEATH Will). When it comes back its birth is lost on the way,
     so Embodiq sees data without a birth and asks for a rebirth, which the robot answers. While its
     Primary Host is offline it holds reports and sends them after its next births as historical.
@@ -49,14 +41,10 @@ class ScriptedRobot(Thread):
 
     def __init__(self, broker, period=PERIOD):
         super().__init__(daemon=True, name="embodiq-demo-robot")
-        self.broker, self.period = broker, period
+        self.robot = SimulatedRobot(broker, *ROBOT_LOGIN, primary_host=HOST_ID)
+        self.period = period
         self.fault, self.present = False, True
-        self.stopping, self.error, self.held = Event(), None, []
-        self.node = None
-
-    def values(self, picks):
-        return {"Mode": "faulted" if self.fault else "picking", "FaultCode": ROBOT_FAULT if self.fault else 0,
-                "PickCount": picks}
+        self.stopping, self.error = Event(), None
 
     def run(self):
         try:
@@ -64,45 +52,22 @@ class ScriptedRobot(Thread):
         except Exception as error:  # surfaced by the demo driver
             self.error = error
         finally:
-            if self.node:
-                self.node.stop()
+            self.robot.stop()
 
     def _run(self):
-        node, bd_seq, state_timestamp, picks = EdgeNode(self.broker, *ROBOT_LOGIN, primary_host=HOST_ID), 0, None, 0
-        node.connect()
-        self.node = node
+        robot, absent = self.robot, False
+        robot.start()
         while not self.stopping.wait(self.period):
-            if not self.fault:
-                picks += 1
-            values = self.values(picks)
+            robot.fault() if self.fault else robot.clear()
             if not self.present:
-                if node:
-                    bd_seq, state_timestamp = node.bd_seq, node.state_timestamp
-                    node.drop()
-                    node = self.node = None
+                if not absent:
+                    robot.drop()
+                    absent = True
                 continue
-            if node is None:
-                node = self.node = EdgeNode(self.broker, *ROBOT_LOGIN, bd_seq=bd_seq + 1, primary_host=HOST_ID,
-                                            state_timestamp=state_timestamp)
-                node.connect()
-                deadline = time.monotonic() + 5
-                while not node.host_online and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                # Its NBIRTH/DBIRTH were "lost in transit": it reports as if born, without a birth Embodiq saw.
-                node.born = True
-            if not node.host_online:
-                if node.born:
-                    node = self.node = node.restart()
-                self.held.append((values, now_ms()))
-                continue
-            if not node.born or node.rebirth_requested.is_set():
-                node.rebirth_requested.clear()
-                node.birth(values)
-                for held, captured in self.held:
-                    node.data(held, captured)
-                self.held.clear()
-                continue
-            node.data(values)
+            if absent:
+                robot.reconnect(birth_lost=True)
+                absent = False
+            robot.tick()
 
 
 class Recorder:
@@ -143,12 +108,18 @@ def entries(url):
     return request(url, "/api/timeline?limit=2000")["entries"]
 
 
-def robot_fault_then_conveyor_stop(url):
-    timeline = entries(url)
-    fault = [i for i, e in enumerate(timeline)
-             if e["source_kind"] == "sparkplug" and f"FaultCode = {ROBOT_FAULT}" in e["summary"]]
-    return fault and any(e["source_kind"] == "opc_ua" and e["summary"] == "Running = false" and e["caveat"]
-                         for e in timeline[fault[0]:])
+def fault_and_stop_pair(timeline):
+    """The robot's fault change and the conveyor's stop change, nearby and both carrying the caveat; else None."""
+    by_id = {(e["source_kind"], e["id"]): e for e in timeline}
+    for fault in timeline:
+        if fault["source_kind"] == "sparkplug" and fault["state_change"] and fault["caveat"] \
+                and f"FaultCode = {ROBOT_FAULT}" in fault["summary"]:
+            for nearby in fault["nearby_other_source"]:
+                stop = by_id.get((nearby["source_kind"], nearby["id"]))
+                if stop and stop["summary"] == "Running = false" and stop["caveat"] \
+                        and stop["received_at"] >= fault["received_at"]:
+                    return fault, stop
+    return None
 
 
 def robot_gaps(url):
@@ -159,7 +130,7 @@ def recovered_by_rebirth(url):
     evidence = request(url, "/api/evidence")
     rebirths = [p for p in evidence["outgoing_publications"] if p["kind"] == "rebirth"]
     gaps = [g for g in evidence["robot_coverage"]["gaps"] if g["scope"] == "robot"]
-    return gaps and gaps[0]["closed_by"] == "mqtt_observed_recovery" and rebirths and \
+    return gaps and gaps[0]["closed_by"] == OBSERVED_RECOVERY and rebirths and \
         rebirths[0]["outcome"] == "confirmed"
 
 
@@ -176,7 +147,7 @@ async def robot_demo(duration, step_seconds, exit_event):
         broker_process = sync_stack.enter_context(mosquitto(broker_port, stdout=broker_log, stderr=broker_log))
         async with AsyncExitStack() as stack:
             nodes = await stack.enter_async_context(conveyor(endpoint))
-            await _until(lambda: _accepting(broker_port), exit_event, "Mosquitto did not start; see mosquitto.log",
+            await _until(lambda: accepting(broker_port), exit_event, "Mosquitto did not start; see mosquitto.log",
                          checks=[lambda: broker_process.poll() is None or "Mosquitto exited; see mosquitto.log"])
             server = make_server(source, 0, workflow_path=workflow, investigation_config={})
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-robot-demo-http")
@@ -185,7 +156,7 @@ async def robot_demo(duration, step_seconds, exit_event):
             stop = asyncio.Event()
             task = asyncio.create_task(collect(source, endpoint, "conveyor-sim", stop=stop))
             recorder = Recorder(source, broker, recorder_log)
-            robot = ScriptedRobot(broker)
+            robot = DemoRobot(broker)
             line = {"tick": 1, "stopped": False}
 
             async def tick_conveyor():
@@ -234,9 +205,9 @@ async def robot_demo(duration, step_seconds, exit_event):
                 await until(lambda: any(f"FaultCode = {ROBOT_FAULT}" in e["summary"] for e in entries(url)
                                         if e["source_kind"] == "sparkplug"), "the robot's fault report")
                 line["stopped"] = True
-                await until(lambda: robot_fault_then_conveyor_stop(url), "the conveyor stop")
+                await until(lambda: fault_and_stop_pair(entries(url)), "the conveyor stop beside the robot fault")
                 print(f"Step 2: the robot reported FaultCode {ROBOT_FAULT}, then the conveyor reported "
-                      "Running = false. Both rows say: \"No causal link established; robot times are "
+                      "Running = false. Those two changes say: \"No causal link established; robot times are "
                       "publisher-asserted.\"", flush=True)
                 await hold()
                 robot.fault, line["stopped"] = False, False
@@ -287,14 +258,6 @@ async def robot_demo(duration, step_seconds, exit_event):
                     server.server_close()
                     thread.join(timeout=3)
                     print(f"Demo stopped. Retained data: {directory}", flush=True)
-
-
-def _accepting(port):
-    try:
-        socket.create_connection(("127.0.0.1", port), 0.2).close()
-        return True
-    except OSError:
-        return False
 
 
 async def _until(check, exit_event, what, checks=(), timeout=20):

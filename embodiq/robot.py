@@ -19,17 +19,18 @@ import paho.mqtt.client as mqtt
 from .sparkplug import NAMESPACE, DataType, DecodeError, Payload, metric, now_ms
 
 GROUP, EDGE_NODE, DEVICE = "embodiq-demo", "robot-cell-1", "robot-1"
+# fault: Mode faulted with FaultCode 17 at the incident tick, cleared two ticks later.
+# stopped: Mode stopped from the incident tick on.
 # dropout: the network connection drops abruptly mid-run (the broker sends the
 # NDEATH Will), then the robot reconnects with the next bdSeq and births again.
 # skip_seq: one data report's seq number is skipped, as if a message were lost.
-SCENARIOS = ("normal", "dropout", "skip_seq")
+# held: held-data replay; needs a Primary Host. While that host is offline the robot
+# holds its reports and replays them as historical after its next births.
+SCENARIOS = ("normal", "fault", "stopped", "dropout", "skip_seq", "held")
 INCIDENT_TICK = 2
+CLEAR_TICK = INCIDENT_TICK + 2
+FAULT_CODE = 17
 METRICS = {"Mode": DataType.String, "FaultCode": DataType.UInt16, "PickCount": DataType.UInt64}
-
-
-def sample(tick):
-    """Scripted, deliberately unrelated to real robot physics."""
-    return {"Mode": "picking" if tick else "idle", "FaultCode": 0, "PickCount": tick}
 
 
 def parse_broker(address):
@@ -162,53 +163,112 @@ class EdgeNode:
         self.client.loop_stop()
 
 
+class SimulatedRobot:
+    """The robot's scripted behavior over one EdgeNode, one report per tick (experimental input).
+
+    Its state is set by a script (the CLI scenarios or the robot demo): picking, faulted or stopped. Each
+    tick reports the current values, answers a pending rebirth with new births and, with a Primary Host,
+    holds reports while that host is offline and replays them as historical after its next births.
+    """
+
+    def __init__(self, broker, username, password, group=GROUP, edge_node=EDGE_NODE, device=DEVICE,
+                 primary_host=None):
+        self.args = (broker, username, password, group, edge_node, device)
+        self.primary_host = primary_host
+        self.mode, self.fault_code, self.picks = "picking", 0, 0
+        self.held = []  # (values, capture time ms) produced while the Primary Host was offline; in memory only
+        self.node = EdgeNode(*self.args, primary_host=primary_host)
+
+    def values(self):
+        """Scripted, deliberately unrelated to real robot physics."""
+        mode = "idle" if self.mode == "picking" and not self.picks else self.mode
+        return {"Mode": mode, "FaultCode": self.fault_code, "PickCount": self.picks}
+
+    def fault(self, code=FAULT_CODE):
+        self.mode, self.fault_code = "faulted", code
+
+    def clear(self):
+        self.mode, self.fault_code = "picking", 0
+
+    def stop_machine(self):
+        self.mode, self.fault_code = "stopped", 0
+
+    def start(self):
+        self.node.connect()
+        if not self.primary_host:
+            self.node.birth(self.values())
+
+    def drop(self):
+        """Lose the network abruptly; the broker publishes the NDEATH Will."""
+        self.node.drop()
+
+    def reconnect(self, birth_lost=False):
+        """Come back with the next bdSeq. `birth_lost`: report as if born, though no birth reached the host."""
+        node = self.node = EdgeNode(*self.args, bd_seq=self.node.bd_seq + 1, primary_host=self.primary_host,
+                                    state_timestamp=self.node.state_timestamp)
+        node.connect()
+        if birth_lost:
+            deadline = time.monotonic() + 5
+            while self.primary_host and not node.host_online and time.monotonic() < deadline:
+                time.sleep(0.02)
+            node.born = True
+        elif not self.primary_host:
+            node.birth(self.values())
+
+    def tick(self, skip_seq=False):
+        if self.mode == "picking":
+            self.picks += 1
+        values, node = self.values(), self.node
+        if self.primary_host and not node.host_online:
+            if node.born:
+                self.node = node.restart()
+            self.held.append((values, now_ms()))
+            return
+        if not node.born or node.rebirth_requested.is_set():
+            node.rebirth_requested.clear()
+            node.birth(values)
+            for held, captured in self.held:
+                node.data(held, captured)
+            self.held.clear()
+            return
+        if skip_seq:
+            node.seq = (node.seq + 1) % 256
+        node.data(values)
+
+    def stop(self):
+        self.node.stop()
+        if self.held:
+            print(f"{len(self.held)} held reports were never sent (Primary Host did not come back online).",
+                  file=sys.stderr, flush=True)
+
+
 def simulate(broker, username, password, scenario="normal", period=1.0, ticks=None,
              group=GROUP, edge_node=EDGE_NODE, device=DEVICE, primary_host=None):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     if scenario not in SCENARIOS:
         raise ValueError("Unknown robot scenario")
-    node = EdgeNode(broker, username, password, group, edge_node, device, primary_host=primary_host)
-    node.connect()
-    held = []  # (values, capture time ms) produced while the Primary Host was offline; in memory only
+    if scenario == "held" and not primary_host:
+        raise ValueError("Robot scenario held needs --primary-host (the host whose absence makes it hold data)")
+    robot = SimulatedRobot(broker, username, password, group, edge_node, device, primary_host)
+    robot.start()
     try:
         waits = f"; waits for Primary Host {primary_host}" if primary_host else ""
         print(f"Simulated robot ({scenario}; experimental input, not machine evidence) "
               f"reporting as {group}/{edge_node}/{device} via mqtt://{broker}{waits}", flush=True)
-        if not primary_host:
-            node.birth(sample(0))
         tick = 0
         while ticks is None or tick < ticks:
             time.sleep(period)
             tick += 1
-            if primary_host:
-                if not node.host_online:
-                    if node.born:
-                        node = node.restart()
-                    held.append((sample(tick), now_ms()))
-                    continue
-                if not node.born:
-                    node.birth(sample(tick))
-                    for values, captured in held:
-                        node.data(values, captured)
-                    held.clear()
-                    continue
-            if scenario == "dropout" and tick == INCIDENT_TICK:
-                node.drop()
+            if scenario == "fault" and tick == INCIDENT_TICK:
+                robot.fault()
+            elif scenario == "fault" and tick == CLEAR_TICK:
+                robot.clear()
+            elif scenario == "stopped" and tick == INCIDENT_TICK:
+                robot.stop_machine()
+            elif scenario == "dropout" and tick == INCIDENT_TICK:
+                robot.drop()
                 time.sleep(period)
-                node = EdgeNode(broker, username, password, group, edge_node, device, node.bd_seq + 1,
-                                primary_host, node.state_timestamp)
-                node.connect()
-                node.birth(sample(tick))
-                continue
-            if node.rebirth_requested.is_set():
-                node.rebirth_requested.clear()
-                node.birth(sample(tick))
-                continue
-            if scenario == "skip_seq" and tick == INCIDENT_TICK:
-                node.seq = (node.seq + 1) % 256
-            node.data(sample(tick))
+                robot.reconnect()
+            robot.tick(skip_seq=scenario == "skip_seq" and tick == INCIDENT_TICK)
     finally:
-        node.stop()
-        if held:
-            print(f"{len(held)} held reports were never sent (Primary Host did not come back online).",
-                  file=sys.stderr, flush=True)
+        robot.stop()

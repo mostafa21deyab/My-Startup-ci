@@ -51,11 +51,17 @@ def test_robot_demo_runs_the_five_step_story_against_real_processes(tmp_path):
     # 1. Conveyor (OPC UA) and robot (Sparkplug) appear on one timeline.
     assert {"opc_ua", "sparkplug"} <= {e["source_kind"] for e in entries}
 
-    # 2. Robot fault, then the conveyor stops; the two carry the cross-source caveat and nothing more.
-    fault = next(i for i, e in enumerate(entries) if e["source_kind"] == "sparkplug" and "FaultCode = 17" in e["summary"])
-    stop = next(i for i, e in enumerate(entries) if i > fault and e["summary"] == "Running = false")
-    assert entries[fault]["caveat"] == entries[stop]["caveat"] == CAVEAT
-    assert entries[stop]["source_kind"] == "opc_ua"
+    # 2. The robot's fault change, then the conveyor's stop change: that nearby pair carries the cross-source
+    # caveat and nothing more. Periodic robot reports that repeat a state carry no caveat.
+    fault = next(e for e in entries if e["source_kind"] == "sparkplug" and "FaultCode = 17" in e["summary"])
+    stop = next(e for e in entries if e["source_kind"] == "opc_ua" and e["summary"] == "Running = false"
+                and at(e["received_at"]) >= at(fault["received_at"]))
+    assert fault["state_change"] and stop["state_change"]
+    assert fault["caveat"] == stop["caveat"] == CAVEAT
+    assert {"source_kind": "opc_ua", "id": stop["id"]} in fault["nearby_other_source"]
+    assert {"source_kind": "sparkplug", "id": fault["id"]} in stop["nearby_other_source"]
+    repeats = [e for e in entries if e["source_kind"] == "sparkplug" and not e["state_change"]]
+    assert repeats and all(e["caveat"] is None for e in repeats)
     assert "robot-sim" not in json.dumps(incidents)  # robot reports never become incidents
 
     gaps = evidence["robot_coverage"]["gaps"]

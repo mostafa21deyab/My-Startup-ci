@@ -3,6 +3,7 @@
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,22 @@ INSTALL_HINT = ("Mosquitto 2.x is required for the simulated robot. Install it "
 
 class MosquittoMissing(OSError):
     pass
+
+
+def free_port():
+    """A currently unused loopback TCP port."""
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        return candidate.getsockname()[1]
+
+
+def accepting(port):
+    """Whether something accepts TCP connections on this loopback port."""
+    try:
+        socket.create_connection(("127.0.0.1", port), 0.2).close()
+        return True
+    except OSError:
+        return False
 
 
 def find_mosquitto():
