@@ -132,3 +132,30 @@ def test_held_reports_arrive_late_as_historical_and_never_close_the_live_gap(tmp
     # Late data is not live: it is not in the receive-ordered timeline, and the gap above was not closed by it.
     assert not {r["id"] for r in late} & {e["id"] for e in timeline["entries"] if e["source_kind"] == "sparkplug"}
     assert 'id="late-strip"' in page and "Arrived late" in page and "time not verified" in page
+
+
+def test_a_recorder_that_died_without_recording_a_stop_leaves_a_gap_from_its_last_activity(tmp_path, broker):
+    """An unclean stop (SIGKILL: no stop recorded) is found at the next start. Coverage is unknown from the
+    dead session's last recorded activity until that start; the robot's held reports from that period arrive
+    late, show during the recorded gap, and never fill it."""
+    path = tmp_path / "evidence.sqlite"
+    host = ("--allow-publish", "state", "--allow-publish", "rebirth")
+    with running(embodiq("simulate-robot", "--broker", broker, *ROBOT, "--primary-host", "embodiq-host",
+                         "--period", "0.1")), dashboard(path) as url:
+        with recorder(path, broker, *host) as process:
+            wait_until(lambda: any(r["message_type"] == "DDATA" for r in evidence(url)["robot_reports"]))
+            process.send_signal(signal.SIGKILL)
+            process.wait(5)
+        first = evidence(url)
+        time.sleep(1.0)  # nobody is listening; the robot holds its reports (the broker sent our STATE offline Will)
+        with recorder(path, broker, *host):
+            data = wait_until(lambda: (lambda d: len(d["late_reports"]) >= 5 and d)(evidence(url)))
+    last_activity = max([r["received_at"] for r in first["robot_reports"]] +
+                        [row["recorded_at"] for row in first["robot_coverage"]["diagnostics"]], key=parse)
+    [gap] = [g for g in data["robot_coverage"]["gaps"] if g["scope"] == "collector"]
+    assert gap["cause"] == "collector_stop_unrecorded"
+    assert "coverage unknown since last activity" in gap["label"]
+    assert gap["start"] == last_activity
+    started = [row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == "mqtt_host_connected"][0]
+    assert (gap["end"], gap["closed_by"], gap["open"]) == (started["recorded_at"], "mqtt_host_connected", False)
+    assert all(r["during_recorded_gap"] for r in data["late_reports"])

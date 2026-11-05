@@ -9,11 +9,24 @@ import base64
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime
 from pathlib import Path
 
 from .sparkplug import quality_label
-from .store import Store, utc_now
+from .store import MQTT_ONLY, Store, connect_readonly, has_table, instant, utc_now
+
+# Robot coverage and lifecycle diagnostic kinds, MQTT-scoped, in the shared collection_diagnostics table.
+HOST_CONNECTED = "mqtt_host_connected"
+HOST_INTERRUPTED = "mqtt_host_interrupted"
+HOST_STOPPED = "mqtt_host_stopped"
+HOST_STOP_UNRECORDED = "mqtt_host_stop_unrecorded"
+ROBOT_BIRTH = "mqtt_robot_birth"
+ROBOT_DEATH = "mqtt_robot_death"
+STALE_MARKED = "mqtt_stale_marked"
+SEQUENCE_GAP = "mqtt_sequence_gap"
+DATA_WITHOUT_BIRTH = "mqtt_data_without_birth"
+REBIRTH_REQUESTED = "mqtt_rebirth_requested"
+REBIRTH_REFUSED = "mqtt_rebirth_refused"
+OBSERVED_RECOVERY = "mqtt_observed_recovery"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sparkplug_reports (
@@ -98,16 +111,28 @@ class RobotStore:
                             "confirmed_by_report_id=? WHERE id=? AND outcome='unconfirmed'",
                             (utc_now(), report_id, publication_id))
 
+    def unrecorded_stop(self, source, endpoint):
+        """The previous MQTT session for this source if it ended without a recorded stop, with its last activity.
 
-def _connect(path):
-    uri = Path(path).resolve().as_uri() + "?mode=ro"
-    db = sqlite3.connect(uri, uri=True)
-    db.row_factory = sqlite3.Row
-    return db
+        None when there was no previous session or it stopped cleanly. Its last activity is the latest time it
+        recorded anything (a report or a diagnostic); what happened after that is unknown.
+        """
+        previous = self.db.execute(
+            f"SELECT session_id FROM collection_diagnostics WHERE source=? AND endpoint=? AND {MQTT_ONLY} "
+            "AND kind=? ORDER BY id DESC LIMIT 1", (source, endpoint, HOST_CONNECTED)).fetchone()
+        if previous is None or self.db.execute(
+                "SELECT 1 FROM collection_diagnostics WHERE session_id=? AND kind=?",
+                (previous[0], HOST_STOPPED)).fetchone():
+            return None
+        last = self.db.execute(
+            "SELECT time FROM (SELECT recorded_at AS time FROM collection_diagnostics WHERE session_id=:s "
+            "UNION ALL SELECT received_at AS time FROM sparkplug_reports WHERE session_id=:s) "
+            "ORDER BY julianday(time) DESC LIMIT 1", {"s": previous[0]}).fetchone()
+        return {"previous_session_id": previous[0], "last_activity_at": last[0]}
 
 
 def _present(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sparkplug_reports'").fetchone()
+    return has_table(db, "sparkplug_reports")
 
 
 def _metrics(db, report_id):
@@ -134,7 +159,7 @@ def robot_reports(path, limit=100):
     """Recent robot reports, newest first. Empty for databases without robot tables."""
     if not Path(path).exists():
         return []
-    with closing(_connect(path)) as db:
+    with closing(connect_readonly(path)) as db:
         if not _present(db):
             return []
         return [_shape(db, row) for row in db.execute(
@@ -144,7 +169,7 @@ def robot_reports(path, limit=100):
 def read_robot_report(path, report_id):
     if not Path(path).exists():
         return None
-    with closing(_connect(path)) as db:
+    with closing(connect_readonly(path)) as db:
         if not _present(db):
             return None
         row = db.execute(f"SELECT {REPORT_COLUMNS}, raw_payload FROM sparkplug_reports WHERE id=?",
@@ -162,19 +187,27 @@ def read_robot_report(path, report_id):
         return report
 
 
-MQTT_ENDPOINTS = "endpoint LIKE 'mqtt://%' AND kind LIKE 'mqtt\\_%' ESCAPE '\\'"
-GAP_OPENERS = {"mqtt_robot_death": "robot_death", "mqtt_sequence_gap": "sequence_gap",
-               "mqtt_data_without_birth": "no_valid_birth"}
-GAP_LABELS = {"robot_death": "Robot reports unavailable (robot death reported)",
-              "sequence_gap": "Robot reports missed (Sparkplug sequence gap)",
-              "no_valid_birth": "Robot reports not interpretable (no valid birth)",
-              "collector_interrupted": "Embodiq stopped listening (collector interruption, not a robot event)",
-              "collector_stopped": "Embodiq was not listening (collector stopped on purpose, not a robot event)"}
+MQTT_DIAGNOSTICS = f"{MQTT_ONLY} AND kind LIKE 'mqtt\\_%' ESCAPE '\\'"
+GAP_OPENERS = {ROBOT_DEATH: "robot_death", SEQUENCE_GAP: "sequence_gap", DATA_WITHOUT_BIRTH: "no_valid_birth"}
+COLLECTOR_OPENERS = {HOST_INTERRUPTED: "collector_interrupted", HOST_STOPPED: "collector_stopped",
+                     HOST_STOP_UNRECORDED: "collector_stop_unrecorded"}
+GAP_LABELS = {"robot_death": "Robot collection gap: reports unavailable (robot death reported)",
+              "sequence_gap": "Robot collection gap: reports missed (Sparkplug sequence gap)",
+              "no_valid_birth": "Robot collection gap: reports not interpretable (no valid birth)",
+              "collector_interrupted": "Collection gap: Embodiq stopped listening (collector interruption, "
+                                       "not a robot event)",
+              "collector_stopped": "Collection gap: Embodiq was not listening (collector stopped on purpose, "
+                                   "not a robot event)",
+              "collector_stop_unrecorded": "Collection gap: coverage unknown since last activity (Embodiq "
+                                           "stopped without recording a stop; not a robot event)"}
 COLLECTOR_DETAIL = {
     "collector_interrupted": "Embodiq's own broker connection was lost; the robot may have kept reporting. "
                              "This is not robot offline.",
     "collector_stopped": "Embodiq was stopped; the robot may have kept reporting. Reports it held and sent "
-                         "later arrive late and do not fill this gap."}
+                         "later arrive late and do not fill this gap.",
+    "collector_stop_unrecorded": "Embodiq's previous session ended without recording a stop (for example a "
+                                 "crash). Coverage is unknown from its last recorded activity until this start; "
+                                 "late reports do not fill this gap."}
 
 
 def _diagnostic(row):
@@ -187,7 +220,7 @@ def _diagnostic(row):
 
 
 def _gaps(rows):
-    """Coverage gaps derived only from MQTT diagnostics; historical reports never close one."""
+    """Collection gaps derived only from MQTT diagnostics; historical reports never close one."""
     gaps, robot_open, collector_open = [], {}, {}
 
     def close(gap, row):
@@ -200,20 +233,24 @@ def _gaps(rows):
             cause = GAP_OPENERS[row["kind"]]
             robot_open[(scope, node)] = gap = {
                 "scope": "robot", "source": row["source"], "endpoint": row["endpoint"], "edge_node": node,
-                "cause": cause, "label": GAP_LABELS[cause], "start": row["recorded_at"], "end": None,
+                "cause": cause, "label": GAP_LABELS[cause],
+                # A sequence gap is recorded once the reorder timeout confirms it; it began when first noticed.
+                "start": row["facts"].get("noticed_at", row["recorded_at"]), "end": None,
                 "open": True, "closed_by": None, "machine_state": "unknown",
                 "detail": "Missing robot reports do not establish a robot fault or stop."}
             gaps.append(gap)
-        elif row["kind"] == "mqtt_observed_recovery" and (scope, node) in robot_open:
+        elif row["kind"] == OBSERVED_RECOVERY and (scope, node) in robot_open:
             close(robot_open.pop((scope, node)), row)
-        elif row["kind"] in ("mqtt_host_connected", "mqtt_host_stopped") and scope in collector_open:
+        elif row["kind"] in (HOST_CONNECTED, HOST_STOPPED) and scope in collector_open:
             close(collector_open.pop(scope), row)
-        if row["kind"] in ("mqtt_host_interrupted", "mqtt_host_stopped") and scope not in collector_open:
-            # A stop also ends listening: the period until the next session starts is a collector gap.
-            cause = "collector_interrupted" if row["kind"] == "mqtt_host_interrupted" else "collector_stopped"
+        if row["kind"] in COLLECTOR_OPENERS and scope not in collector_open:
+            # A stop also ends listening: the period until the next session starts is a collector gap. A stop
+            # that was never recorded is found at the next start; that gap runs from the last recorded activity.
+            cause = COLLECTOR_OPENERS[row["kind"]]
             collector_open[scope] = gap = {
                 "scope": "collector", "source": row["source"], "endpoint": row["endpoint"], "edge_node": None,
-                "cause": cause, "label": GAP_LABELS[cause], "start": row["recorded_at"], "end": None,
+                "cause": cause, "label": GAP_LABELS[cause],
+                "start": row["facts"].get("last_activity_at", row["recorded_at"]), "end": None,
                 "open": True, "closed_by": None, "machine_state": "unknown", "detail": COLLECTOR_DETAIL[cause]}
             gaps.append(gap)
     return gaps
@@ -223,24 +260,17 @@ def robot_coverage(path, limit=200):
     """Robot lifecycle diagnostics (newest first) and the robot/collector gaps derived from them."""
     if not Path(path).exists():
         return {"diagnostics": [], "gaps": []}
-    with closing(_connect(path)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='collection_diagnostics'").fetchone():
+    with closing(connect_readonly(path)) as db:
+        if not has_table(db, "collection_diagnostics"):
             return {"diagnostics": [], "gaps": []}
         rows = [_diagnostic(row) for row in db.execute(
-            f"SELECT * FROM collection_diagnostics WHERE {MQTT_ENDPOINTS} ORDER BY id")]
+            f"SELECT * FROM collection_diagnostics WHERE {MQTT_DIAGNOSTICS} ORDER BY id")]
     return {"diagnostics": list(reversed(rows))[:limit], "gaps": _gaps(rows)}
 
 
-def _instant(iso):
-    try:
-        return datetime.fromisoformat(iso)
-    except (TypeError, ValueError):
-        return None
-
-
-def _inside(gap, instant):
-    start, end = _instant(gap["start"]), _instant(gap["end"]) if gap["end"] else None
-    return start is not None and start <= instant and (end is None or instant <= end)
+def _inside(gap, moment):
+    start, end = instant(gap["start"]), instant(gap["end"]) if gap["end"] else None
+    return start is not None and start <= moment and (end is None or moment <= end)
 
 
 def late_reports(path, limit=200):
@@ -251,7 +281,7 @@ def late_reports(path, limit=200):
     """
     if not Path(path).exists():
         return []
-    with closing(_connect(path)) as db:
+    with closing(connect_readonly(path)) as db:
         if not _present(db):
             return []
         rows = db.execute(f"SELECT {REPORT_COLUMNS} FROM sparkplug_reports r WHERE EXISTS (SELECT 1 FROM "
@@ -261,7 +291,7 @@ def late_reports(path, limit=200):
     gaps = robot_coverage(path)["gaps"]
     for report in reports:
         report["metrics"] = [m for m in report["metrics"] if m["is_historical"]]
-        times = sorted(t for t in (_instant(m["publisher_asserted_time"]) for m in report["metrics"]) if t)
+        times = sorted(t for t in (instant(m["publisher_asserted_time"]) for m in report["metrics"]) if t)
         node = f"{report['group_id']}/{report['edge_node_id']}"
         report.update(label="arrived late", time_label="time not verified",
                       claimed_time=times[0].isoformat(timespec="milliseconds") if times else None,
@@ -278,8 +308,8 @@ def outgoing_publications(path, limit=200):
     """Every publication Embodiq attempted, allowed or refused, newest first."""
     if not Path(path).exists():
         return []
-    with closing(_connect(path)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='outgoing_publications'").fetchone():
+    with closing(connect_readonly(path)) as db:
+        if not has_table(db, "outgoing_publications"):
             return []
         result = []
         for row in db.execute("SELECT * FROM outgoing_publications ORDER BY id DESC LIMIT ?", (limit,)):

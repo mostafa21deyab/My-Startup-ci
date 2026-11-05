@@ -1,7 +1,9 @@
 """Robot coverage gaps, safe rebirth recovery and the publish gate, through a real broker and the public API."""
 
 import json
+import socket
 import subprocess
+import threading
 import time
 from urllib.request import Request, urlopen
 
@@ -93,6 +95,55 @@ def test_persisting_sequence_gap_gets_exactly_one_rebirth_confirmed_by_a_new_bir
     assert (gap["cause"], gap["open"], gap["closed_by"]) == ("sequence_gap", False, "mqtt_observed_recovery")
     # Our own NCMD is not recorded as a robot report (MQTT 5 No Local subscription).
     assert not [r for r in data["robot_reports"] if r["message_type"] == "NCMD"]
+
+
+def send_sequence(broker_address, seqs):
+    """A hand-written robot session through the real broker: NBIRTH (seq 0), DBIRTH (seq 1), then DDATA by seq."""
+    from embodiq.sparkplug import DataType, Payload, metric
+    birth = Payload(timestamp=1, seq=0)
+    metric(birth, "bdSeq", DataType.Int64, 0, 1)
+    device = Payload(timestamp=1, seq=1)
+    metric(device, "PickCount", DataType.UInt64, 0, 1)
+    publish_as_robot(broker_address, "spBv1.0/embodiq-demo/NBIRTH/robot-cell-1", birth.SerializeToString())
+    publish_as_robot(broker_address, "spBv1.0/embodiq-demo/DBIRTH/robot-cell-1/robot-1", device.SerializeToString())
+    for seq in seqs:
+        data = Payload(timestamp=1, seq=seq)
+        metric(data, "PickCount", DataType.UInt64, seq, 1)
+        publish_as_robot(broker_address, "spBv1.0/embodiq-demo/DDATA/robot-cell-1/robot-1", data.SerializeToString())
+
+
+def test_tck_id_operational_behavior_host_reordering_success_a_reordered_message_inside_the_timeout_is_no_gap(
+        tmp_path, broker):
+    """Sparkplug §5.9: seq 3 arrives before seq 2, and seq 2 follows within the reorder timeout. Nothing was
+    lost, so there is no Collection gap and no rebirth request."""
+    path = tmp_path / "evidence.sqlite"
+    with recorder(path, broker, "--allow-publish", "rebirth"), dashboard(path) as url:
+        send_sequence(broker, [3, 2, 4])
+        wait_until(lambda: len(evidence(url)["robot_reports"]) == 5)
+        time.sleep(1.2)  # well past the 0.5 s reorder timeout
+        data = evidence(url)
+    assert kinds(data) == ["mqtt_robot_birth", "mqtt_host_connected"]
+    assert data["robot_coverage"]["gaps"] == [] and data["outgoing_publications"] == []
+
+
+def test_tck_id_operational_behavior_host_reordering_rebirth_only_a_hole_that_persists_is_a_gap(tmp_path, broker):
+    """Sparkplug §5.9: seq 2 never arrives. Only after the reorder timeout is the Collection gap recorded
+    (starting when the hole was first noticed) and one rebirth requested."""
+    path = tmp_path / "evidence.sqlite"
+    with recorder(path, broker, "--allow-publish", "rebirth"), dashboard(path) as url:
+        send_sequence(broker, [3, 4])
+        reports = wait_until(lambda: len(evidence(url)["robot_reports"]) == 4 and evidence(url)["robot_reports"])
+        assert "mqtt_sequence_gap" not in kinds(evidence(url))  # still waiting inside the reorder timeout
+        data = wait_until(lambda: (lambda d: d["outgoing_publications"] and d)(evidence(url)))
+        time.sleep(0.6)
+        data = evidence(url)
+    [gap_event] = [row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == "mqtt_sequence_gap"]
+    assert gap_event["facts"]["missing_seqs"] == [2]
+    [gap] = data["robot_coverage"]["gaps"]
+    noticed = next(r for r in reports if r["seq"] == 3)
+    assert gap["cause"] == "sequence_gap" and gap["start"] == noticed["received_at"] < gap_event["recorded_at"]
+    [publication] = data["outgoing_publications"]
+    assert publication["kind"] == "rebirth" and publication["reason"].startswith("Sequence gap persisted")
 
 
 def test_rebirth_is_refused_and_recorded_when_the_allowlist_is_empty_by_default(tmp_path, broker):
@@ -218,6 +269,87 @@ def test_our_broker_disconnect_is_a_collector_interruption_not_robot_offline(tmp
     assert gap["scope"] == "collector" and gap["cause"] == "collector_interrupted"
     assert "not robot offline" in gap["detail"] and not gap["open"]
     assert gap["edge_node"] is None
+
+
+class Link:
+    """A real TCP link between Embodiq's recorder and the broker that the test can cut (our outage only)."""
+
+    def __init__(self, target):
+        self.target = ("127.0.0.1", int(target.split(":")[1]))
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.address = f"127.0.0.1:{self.listener.getsockname()[1]}"
+        self.up, self.sockets = True, []
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            if not self.up:
+                client.close()
+                continue
+            upstream = socket.create_connection(self.target)
+            self.sockets += [client, upstream]
+            for source, sink in ((client, upstream), (upstream, client)):
+                threading.Thread(target=self.pipe, args=(source, sink), daemon=True).start()
+
+    @staticmethod
+    def pipe(source, sink):
+        try:
+            while data := source.recv(65536):
+                sink.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for end in (source, sink):
+                end.close()
+
+    def cut(self):
+        self.up = False
+        for end in self.sockets:
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        self.sockets = []
+
+    def close(self):
+        self.cut()
+        self.listener.close()
+
+
+def test_reports_missed_during_our_own_interruption_are_not_attributed_to_the_robot(tmp_path, broker):
+    """Spec test 5 (user story 16). Only Embodiq's link to the broker drops; the robot stays connected and keeps
+    reporting, so Embodiq misses some of its sequence numbers. That loss is the collector interruption, not a
+    robot sequence gap: tracking restarts from the robot's next report, and (rebirth allowed) one rebirth
+    re-establishes its state without opening a robot gap."""
+    path = tmp_path / "evidence.sqlite"
+    link = Link(broker)
+    try:
+        with recorder(path, link.address, "--allow-publish", "rebirth"), dashboard(path) as url, \
+                running(embodiq("simulate-robot", "--broker", broker, *ROBOT, "--period", "0.1")):
+            wait_until(lambda: any(r["message_type"] == "DDATA" for r in evidence(url)["robot_reports"]))
+            link.cut()
+            wait_until(lambda: "mqtt_host_interrupted" in kinds(evidence(url)))
+            time.sleep(0.6)  # the robot keeps reporting; Embodiq is not listening
+            link.up = True
+
+            def after_reconnect(data):
+                resumed = [row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == "mqtt_host_connected"]
+                later = [r for r in data["robot_reports"] if r["message_type"] == "DDATA"
+                         and len(resumed) == 2 and r["received_at"] > resumed[0]["recorded_at"]]
+                return len(later) >= 5 and data
+            data = wait_until(lambda: after_reconnect(evidence(url)), timeout=15)
+    finally:
+        link.close()
+    found = kinds(data)
+    assert not {"mqtt_sequence_gap", "mqtt_data_without_birth", "mqtt_robot_death"} & set(found)
+    [gap] = data["robot_coverage"]["gaps"]
+    assert (gap["scope"], gap["cause"], gap["open"]) == ("collector", "collector_interrupted", False)
+    [rebirth] = [p for p in data["outgoing_publications"] if p["kind"] == "rebirth"]
+    assert "Embodiq resumed listening" in rebirth["reason"]
 
 
 def test_evidence_page_shows_robot_gaps_and_outgoing_publications(tmp_path):
