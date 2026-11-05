@@ -22,7 +22,7 @@ If Mosquitto is missing, the command exits at once with the install hint and sta
 | Conveyor | The fictional OPC UA conveyor, in the demo process. Its values change every second, so it keeps reporting. |
 | Conveyor collector | `collect`, in the demo process. |
 | Mosquitto | The checked-in `examples/mosquitto` config (loopback, per-client passwords, ACL) on a free port. |
-| Robot | The simulated Sparkplug B edge node, run by the demo script (experimental input, not machine evidence). It waits for Embodiq's STATE online before it births. |
+| Robot | The public simulated robot (`SimulatedRobot`, the same scripted behavior as `simulate-robot`), driven by the demo script (experimental input, not machine evidence). It waits for Embodiq's STATE online before it births. |
 | MQTT recorder | `collect-mqtt --allow-publish state --allow-publish rebirth` as the robot's **Primary Host**. It runs as its own subprocess so it can really be restarted. |
 | Dashboard | `/evidence`, on a free port. |
 
@@ -30,11 +30,11 @@ If Mosquitto is missing, the command exits at once with the install hint and sta
 
 **1. Both machines appear.** On **Conveyor and robot · one timeline**, conveyor rows (OPC UA) and robot rows (Sparkplug B over MQTT) are listed together. They are ordered by Embodiq's receive time, because that is the only clock both sources share.
 
-**2. Robot fault, then conveyor stop.** The robot reports `Mode = "faulted", FaultCode = 17`. About a second later the conveyor reports `Running = false`. Both rows carry **"No causal link established; robot times are publisher-asserted."** No incident or conclusion is created from the robot data.
+**2. Robot fault, then conveyor stop.** The robot reports `Mode = "faulted", FaultCode = 17`. About a second later the conveyor reports `Running = false`. Those two changes carry **"No causal link established; robot times are publisher-asserted."** No incident or conclusion is created from the robot data.
 
 ![Robot fault, then conveyor stop, with the caveat](images/robot-demo-step2-timeline.png)
 
-**3. Robot drops out.** The robot loses its network connection abruptly, and the broker publishes its NDEATH Will. **Robot coverage gaps** shows a *robot-only* gap with machine state *unknown*, which is not a fault. The conveyor keeps reporting. A window inside the gap shows conveyor rows only:
+**3. Robot drops out.** The robot loses its network connection abruptly, and the broker publishes its NDEATH Will. **Robot collection gaps** shows a *robot-only* gap with machine state *unknown*, which is not a fault. The conveyor keeps reporting. A window inside the gap shows conveyor rows only:
 
 ![Only conveyor rows during the robot gap](images/robot-demo-step3-timeline.png)
 
@@ -42,7 +42,7 @@ If Mosquitto is missing, the command exits at once with the install hint and sta
 
 ![Outgoing publications: STATE and one rebirth](images/robot-demo-publications.png)
 
-**5. Embodiq restarts.** The recorder stops cleanly and publishes STATE offline. The robot sees that, holds its reports in memory, and waits. When the recorder starts again (STATE online), the robot births and sends the held reports marked *historical*. They appear in **Arrived late · robot held data** at the robot's claimed time, labelled *time not verified*, with Embodiq's real receive time. The **collector gap** for the restart stays in **Robot coverage gaps**: late data does not mean we were listening.
+**5. Embodiq restarts.** The recorder stops cleanly and publishes STATE offline. The robot sees that, holds its reports in memory, and waits. When the recorder starts again (STATE online), the robot births and sends the held reports marked *historical*. They appear in **Arrived late · robot held data** at the robot's claimed time, labelled *time not verified*, with Embodiq's real receive time. The **collector gap** for the restart stays in **Robot collection gaps**: late data does not mean we were listening.
 
 ![Arrived late strip](images/robot-demo-late.png)
 ![Robot coverage: the robot dropout gap and the collector restart gap](images/robot-demo-coverage.png)
@@ -51,7 +51,7 @@ Screenshots are from a real run at default pacing (Chromium 1280 px, no page err
 
 ### Something to notice
 
-In this demo both sources report every second. Almost every row is therefore "near" a row from the other source and carries the caveat. That is intended: the caveat marks closeness in time, and closeness is common, which is exactly why it never implies cause.
+In this demo both sources report every second, but only *changes* are compared: a new Running, FaultCode or Mode value, or a robot birth or death (see [CONNECTIVITY-024](CONNECTIVITY-024.md)). Periodic robot reports that repeat "picking" carry no caveat. The demo checks the robot's fault change and the conveyor's stop change as a pair. Even for that pair, closeness in time never implies cause.
 
 ## Checks
 
@@ -69,7 +69,7 @@ You added a second kind of machine source and learned how to trust it only as fa
 - **Rebirth**: Embodiq asking the robot to announce itself again. It is the *only* command Embodiq may send, and only through the publish gate (ADR 0004). It is never a machine control.
 - **Primary Host and STATE**: the robot waits for its Primary Host (Embodiq) to say "online" before it reports. While the host is offline, the robot holds its data.
 - **Historical / late data**: held data sent later. Its time is the robot's claim, so it goes in its own strip and never fills a gap.
-- **Coverage gap**: a period when reports are missing. It is not a fault or a stop. A robot gap (the robot stopped reporting) and a collector gap (Embodiq stopped listening) are different things.
+- **Collection gap**: a period when reports are missing. It is not a fault or a stop. A robot gap (the robot stopped reporting) and a collector gap (Embodiq stopped listening) are different things.
 - **Receive time vs. publisher-asserted time**: Embodiq's clock versus the robot's own claim. Only receive time puts both machines on one timeline, and even then closeness is not cause.
 
 **Exercise:** run the demo. During step 3, write down the gap's start time and look at the conveyor rows inside it. Then, after step 5, open **Outgoing publications** and answer three questions. Which row proves the robot recovered: the rebirth request, or something else? Why does each recorder start record a STATE *offline* row just before STATE online? What would you lose if the late reports were merged into the live timeline?

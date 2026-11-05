@@ -32,6 +32,13 @@ def evidence(path, start=None, end=None, limit=500):
     }
 
 
+def evidence_id(identifier):
+    """A positive SQLite row id from a URL path segment, or None."""
+    if not identifier.isdecimal() or len(identifier) > 19 or not 0 < int(identifier) < 2**63:
+        return None
+    return int(identifier)
+
+
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
                 investigation_config=None):
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
@@ -109,12 +116,12 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                 else:
                     self.respond(200, "application/json", json.dumps(payload).encode())
             elif parsed.path.startswith("/api/robot-reports/"):
-                identifier = parsed.path.removeprefix("/api/robot-reports/")
-                if not identifier.isdecimal() or len(identifier) > 18:
+                identifier = evidence_id(parsed.path.removeprefix("/api/robot-reports/"))
+                if identifier is None:
                     self.respond(404, "text/plain", b"Not found")
                     return
                 try:
-                    payload = read_robot_report(path, int(identifier))
+                    payload = read_robot_report(path, identifier)
                 except sqlite3.Error:
                     self.respond(503, "application/json", b'{"error":"Evidence database unavailable"}')
                 else:
@@ -123,12 +130,12 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                     else:
                         self.respond(200, "application/json", json.dumps(payload).encode())
             elif parsed.path.startswith("/api/observations/"):
-                identifier = parsed.path.removeprefix("/api/observations/")
-                if not identifier.isdecimal() or len(identifier) > 19 or not 0 < int(identifier) < 2**63:
+                identifier = evidence_id(parsed.path.removeprefix("/api/observations/"))
+                if identifier is None:
                     self.respond(404, "text/plain", b"Not found")
                     return
                 try:
-                    payload = read_observation(path, int(identifier)) if Path(path).exists() else None
+                    payload = read_observation(path, identifier) if Path(path).exists() else None
                 except sqlite3.Error:
                     self.respond(503, "application/json", b'{"error":"Evidence database unavailable"}')
                 else:

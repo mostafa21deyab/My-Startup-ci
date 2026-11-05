@@ -9,6 +9,8 @@ import sys
 import time
 from urllib.request import urlopen
 
+from embodiq.robot_store import OBSERVED_RECOVERY
+
 CAVEAT = "No causal link established; robot times are publisher-asserted."
 
 
@@ -74,7 +76,7 @@ def test_robot_demo_runs_the_five_step_story_against_real_processes(tmp_path):
     assert during, "conveyor kept reporting during the robot-only gap"
 
     # 4. One rebirth request recovered it: the gap closed on a new birth and the request is confirmed.
-    assert not dropout["open"] and dropout["closed_by"] == "mqtt_observed_recovery"
+    assert not dropout["open"] and dropout["closed_by"] == OBSERVED_RECOVERY
     rebirths = [p for p in evidence["outgoing_publications"] if p["kind"] == "rebirth"]
     assert len(rebirths) == 1
     assert rebirths[0]["decision"] == "allowed" and rebirths[0]["outcome"] == "confirmed"

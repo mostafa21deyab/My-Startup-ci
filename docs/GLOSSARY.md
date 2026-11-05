@@ -30,6 +30,22 @@ A source report that a monitored signal's value or quality has changed, or an in
 **Collection gap**:
 A period for which observation coverage is known to be interrupted or incomplete. It does not establish that the machine stopped or that no signal changed.
 
+**Late report**:
+An observation delivered after the period it describes, such as data a source held while nobody was listening. It is shown as arrived late (historical) at the source's claimed time, beside the time it was actually received, and never fills a collection gap.
+_Avoid_: Backfill, recovered data
+
+**Stale**:
+The status of a source's last reported values once its reports have become unavailable. A stale value is what was last reported, not what is true now.
+
+**Primary host application**:
+The listener a source is configured to depend on. The source reports only while that listener declares itself online, and holds its reports while it is offline.
+
+**Rebirth request**:
+A request asking a source to re-announce its full current state after reports were missed or could not be interpreted. Sending it does not establish that the source responded; only a new announcement does.
+
+**Outgoing publication**:
+Any message the observing system attempts to send toward a source, whether allowed or refused. Its effect remains unconfirmed until the source's own reports show it.
+
 **Standard operating procedure (SOP)**:
 A reusable, approved set of instructions for a recurring operational activity.
 

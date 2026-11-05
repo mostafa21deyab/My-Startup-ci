@@ -3,7 +3,6 @@
 from contextlib import contextmanager
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -11,16 +10,12 @@ from urllib.request import urlopen
 
 import pytest
 
+from embodiq.broker import accepting, free_port
+from embodiq.mqtt_recorder import HOST_ID
 from test_dashboard import dashboard
 
 ROBOT = ("--username", "robot-sim", "--password", "robot-sim-demo")
-HOST = ("--username", "embodiq-host", "--password", "embodiq-host-demo")
-
-
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+HOST = ("--username", HOST_ID, "--password", HOST_ID + "-demo")
 
 
 def embodiq(*args, env=None):
@@ -48,19 +43,21 @@ def running(process):
         process.wait(10)
 
 
+def start_broker(port):
+    """A real Mosquitto with the checked-in example configuration on a loopback port, once it accepts."""
+    process = embodiq("broker", "--port", str(port))
+
+    def up():
+        assert process.poll() is None, process.stderr.read()
+        return accepting(port)
+    wait_until(up)
+    return process
+
+
 @pytest.fixture
 def broker():
-    """A real Mosquitto with the checked-in example configuration on a free loopback port."""
     port = free_port()
-    with running(embodiq("broker", "--port", str(port))) as process:
-        def accepting():
-            assert process.poll() is None, process.stderr.read()
-            try:
-                socket.create_connection(("127.0.0.1", port), 0.2).close()
-                return True
-            except OSError:
-                return False
-        wait_until(accepting)
+    with running(start_broker(port)):
         yield f"127.0.0.1:{port}"
 
 
@@ -247,6 +244,22 @@ def test_simulated_robot_held_scenario_needs_a_primary_host(tmp_path):
     process = embodiq("simulate-robot", "--broker", "127.0.0.1:1", *ROBOT, "--scenario", "held")
     _, err = process.communicate(timeout=20)
     assert process.returncode == 2 and "scenario held needs --primary-host" in err
+
+
+def test_robot_report_ids_are_guarded_like_observation_ids(tmp_path):
+    from urllib.error import HTTPError
+    from embodiq.robot_store import RobotStore
+    RobotStore(tmp_path / "evidence.sqlite").close()
+
+    def answer(route):
+        try:
+            with urlopen(url + route) as response:
+                return response.status, response.headers["Content-Type"]
+        except HTTPError as error:
+            return error.code, error.headers["Content-Type"]
+    with dashboard(tmp_path / "evidence.sqlite") as url:
+        for identifier in ("0", "x", "-1", str(2**63 - 1), str(2**63), "1" * 20):
+            assert answer("/api/robot-reports/" + identifier) == answer("/api/observations/" + identifier), identifier
 
 
 def test_missing_mosquitto_fails_with_install_hint(tmp_path):

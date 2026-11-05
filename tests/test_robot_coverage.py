@@ -9,11 +9,13 @@ from urllib.request import Request, urlopen
 
 from asyncua import ua
 
+from embodiq.robot_store import (DATA_WITHOUT_BIRTH, HOST_CONNECTED, HOST_INTERRUPTED, OBSERVED_RECOVERY, REBIRTH_REFUSED,
+                                 REBIRTH_REQUESTED, ROBOT_BIRTH, ROBOT_DEATH, SEQUENCE_GAP, STALE_MARKED)
 from embodiq.simulator import NAMESPACE
 from embodiq.store import Store
 from test_dashboard import dashboard
 from test_robot_reports import (HOST, ROBOT, broker, embodiq, evidence, free_port, publish_as_robot, robot, running,
-                                wait_until)  # noqa: F401  (broker is a fixture)
+                                start_broker, wait_until)  # noqa: F401  (broker is a fixture)
 
 
 def recorder(path, broker_address, *args):
@@ -48,17 +50,17 @@ def test_robot_death_is_a_robot_only_gap_not_a_fault_and_conveyor_coverage_is_un
             with urlopen(sync) as response:
                 incidents = json.load(response)["incidents"]
     found = list(reversed(kinds(data)))  # oldest first
-    assert found[:6] == ["mqtt_host_connected", "mqtt_robot_birth", "mqtt_robot_death", "mqtt_stale_marked",
-                         "mqtt_robot_birth", "mqtt_observed_recovery"]
+    assert found[:6] == [HOST_CONNECTED, ROBOT_BIRTH, ROBOT_DEATH, STALE_MARKED,
+                         ROBOT_BIRTH, OBSERVED_RECOVERY]
     # The dropout gap closed on the new birth; the robot's final intentional NDEATH opens another.
     dropout, final = data["robot_coverage"]["gaps"]
     for gap in (dropout, final):
         assert gap["scope"] == "robot" and gap["cause"] == "robot_death"
         assert gap["edge_node"] == "embodiq-demo/robot-cell-1"
         assert gap["machine_state"] == "unknown"
-    assert not dropout["open"] and dropout["closed_by"] == "mqtt_observed_recovery"
+    assert not dropout["open"] and dropout["closed_by"] == OBSERVED_RECOVERY
     assert final["open"] and final["end"] is None
-    stale = next(row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == "mqtt_stale_marked")
+    stale = next(row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == STALE_MARKED)
     assert set(stale["facts"]["metrics"]) == {"Mode", "FaultCode", "PickCount"}
     # Offline is not broken: no fault or stopped assessment, and no robot rows leak into conveyor coverage.
     assert all(row["endpoint"].startswith("opc.tcp://") for row in data["diagnostics"])
@@ -76,12 +78,12 @@ def test_persisting_sequence_gap_gets_exactly_one_rebirth_confirmed_by_a_new_bir
     with recorder(path, broker, "--allow-publish", "rebirth"):
         robot(broker, "--scenario", "skip_seq", "--ticks", "14", "--period", "0.1")
         with dashboard(path) as url:
-            data = wait_until(lambda: (lambda d: "mqtt_observed_recovery" in kinds(d) and d)(evidence(url)))
+            data = wait_until(lambda: (lambda d: OBSERVED_RECOVERY in kinds(d) and d)(evidence(url)))
     found = list(reversed(kinds(data)))
-    assert found[:5] == ["mqtt_host_connected", "mqtt_robot_birth", "mqtt_sequence_gap", "mqtt_rebirth_requested",
-                         "mqtt_robot_birth"]
-    assert found[5] == "mqtt_observed_recovery"
-    seq_gap = next(row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == "mqtt_sequence_gap")
+    assert found[:5] == [HOST_CONNECTED, ROBOT_BIRTH, SEQUENCE_GAP, REBIRTH_REQUESTED,
+                         ROBOT_BIRTH]
+    assert found[5] == OBSERVED_RECOVERY
+    seq_gap = next(row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == SEQUENCE_GAP)
     assert (seq_gap["facts"]["expected_seq"], seq_gap["facts"]["received_seq"]) == (3, 4)
     [publication] = data["outgoing_publications"]
     assert publication["topic"] == "spBv1.0/embodiq-demo/NCMD/robot-cell-1"
@@ -92,7 +94,7 @@ def test_persisting_sequence_gap_gets_exactly_one_rebirth_confirmed_by_a_new_bir
     assert publication["confirmed_by_report_id"] == births[0]["id"]  # the newest birth
     assert publication["attempted_at"] < publication["confirmed_at"]
     gap = data["robot_coverage"]["gaps"][0]
-    assert (gap["cause"], gap["open"], gap["closed_by"]) == ("sequence_gap", False, "mqtt_observed_recovery")
+    assert (gap["cause"], gap["open"], gap["closed_by"]) == ("sequence_gap", False, OBSERVED_RECOVERY)
     # Our own NCMD is not recorded as a robot report (MQTT 5 No Local subscription).
     assert not [r for r in data["robot_reports"] if r["message_type"] == "NCMD"]
 
@@ -122,7 +124,7 @@ def test_tck_id_operational_behavior_host_reordering_success_a_reordered_message
         wait_until(lambda: len(evidence(url)["robot_reports"]) == 5)
         time.sleep(1.2)  # well past the 0.5 s reorder timeout
         data = evidence(url)
-    assert kinds(data) == ["mqtt_robot_birth", "mqtt_host_connected"]
+    assert kinds(data) == [ROBOT_BIRTH, HOST_CONNECTED]
     assert data["robot_coverage"]["gaps"] == [] and data["outgoing_publications"] == []
 
 
@@ -133,11 +135,11 @@ def test_tck_id_operational_behavior_host_reordering_rebirth_only_a_hole_that_pe
     with recorder(path, broker, "--allow-publish", "rebirth"), dashboard(path) as url:
         send_sequence(broker, [3, 4])
         reports = wait_until(lambda: len(evidence(url)["robot_reports"]) == 4 and evidence(url)["robot_reports"])
-        assert "mqtt_sequence_gap" not in kinds(evidence(url))  # still waiting inside the reorder timeout
+        assert SEQUENCE_GAP not in kinds(evidence(url))  # still waiting inside the reorder timeout
         data = wait_until(lambda: (lambda d: d["outgoing_publications"] and d)(evidence(url)))
         time.sleep(0.6)
         data = evidence(url)
-    [gap_event] = [row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == "mqtt_sequence_gap"]
+    [gap_event] = [row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == SEQUENCE_GAP]
     assert gap_event["facts"]["missing_seqs"] == [2]
     [gap] = data["robot_coverage"]["gaps"]
     noticed = next(r for r in reports if r["seq"] == 3)
@@ -158,7 +160,7 @@ def test_rebirth_is_refused_and_recorded_when_the_allowlist_is_empty_by_default(
     [publication] = data["outgoing_publications"]
     assert publication["decision"] == "refused" and publication["outcome"] == "not_sent"
     assert "allowlist" in publication["refusal_reason"]
-    assert "mqtt_rebirth_refused" in kinds(data) and "mqtt_observed_recovery" not in kinds(data)
+    assert REBIRTH_REFUSED in kinds(data) and OBSERVED_RECOVERY not in kinds(data)
     assert data["robot_coverage"]["gaps"][0]["cause"] == "sequence_gap"
 
 
@@ -185,7 +187,9 @@ def listen(broker_address, user, topic):
 
 def test_safe_publishing_gate_refuses_machine_commands_and_the_broker_acl_rejects_them_too(tmp_path, broker):
     """Spec test 7. tck-id-operational-behavior-host-application-... : the host may send only rebirth/STATE.
-    Layer 2 (app gate) refuses before sending; layer 1 (broker ACL) rejects independently of the app."""
+    Layer 2 (app gate) refuses before sending; layer 1 (broker ACL) rejects other topics independently of the
+    app. On the robot's own NCMD topic only the gate refuses non-rebirth metrics (ADR 0004): the ACL must allow
+    that topic for rebirth and cannot read payloads."""
     from embodiq.publish_gate import PublishGate
     from embodiq.robot_store import RobotStore
     from embodiq.sparkplug import DataType, Payload, metric
@@ -233,38 +237,25 @@ def test_our_broker_disconnect_is_a_collector_interruption_not_robot_offline(tmp
     port = free_port()
     address = f"127.0.0.1:{port}"
 
-    def start_broker():
-        process = embodiq("broker", "--port", str(port))
-        def accepting():
-            assert process.poll() is None, process.stderr.read()
-            try:
-                import socket
-                socket.create_connection(("127.0.0.1", port), 0.2).close()
-                return True
-            except OSError:
-                return False
-        wait_until(accepting)
-        return process
-
-    first = start_broker()
+    first = start_broker(port)
     try:
         with recorder(path, address):
             with dashboard(path) as url, running(embodiq("simulate-robot", "--broker", address, *ROBOT,
                                                          "--period", "0.1")):
-                wait_until(lambda: "mqtt_robot_birth" in kinds(evidence(url)))
+                wait_until(lambda: ROBOT_BIRTH in kinds(evidence(url)))
                 # Crash the broker (SIGKILL: a graceful shutdown would deliver the robot's NDEATH Will,
                 # which is genuine robot evidence). Embodiq and the robot both lose their connections.
                 subprocess.run(["pkill", "-KILL", "-P", str(first.pid), "mosquitto"], check=True)
                 first.wait(10)
-                wait_until(lambda: "mqtt_host_interrupted" in kinds(evidence(url)))
-                with running(start_broker()):
-                    data = wait_until(lambda: (lambda d: kinds(d)[0] == "mqtt_host_connected" and d)(evidence(url)),
+                wait_until(lambda: HOST_INTERRUPTED in kinds(evidence(url)))
+                with running(start_broker(port)):
+                    data = wait_until(lambda: (lambda d: kinds(d)[0] == HOST_CONNECTED and d)(evidence(url)),
                                       timeout=10)
     finally:
         if first.poll() is None:
             first.terminate()
     found = list(reversed(kinds(data)))
-    assert found == ["mqtt_host_connected", "mqtt_robot_birth", "mqtt_host_interrupted", "mqtt_host_connected"]
+    assert found == [HOST_CONNECTED, ROBOT_BIRTH, HOST_INTERRUPTED, HOST_CONNECTED]
     [gap] = data["robot_coverage"]["gaps"]
     assert gap["scope"] == "collector" and gap["cause"] == "collector_interrupted"
     assert "not robot offline" in gap["detail"] and not gap["open"]
@@ -332,12 +323,12 @@ def test_reports_missed_during_our_own_interruption_are_not_attributed_to_the_ro
                 running(embodiq("simulate-robot", "--broker", broker, *ROBOT, "--period", "0.1")):
             wait_until(lambda: any(r["message_type"] == "DDATA" for r in evidence(url)["robot_reports"]))
             link.cut()
-            wait_until(lambda: "mqtt_host_interrupted" in kinds(evidence(url)))
+            wait_until(lambda: HOST_INTERRUPTED in kinds(evidence(url)))
             time.sleep(0.6)  # the robot keeps reporting; Embodiq is not listening
             link.up = True
 
             def after_reconnect(data):
-                resumed = [row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == "mqtt_host_connected"]
+                resumed = [row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == HOST_CONNECTED]
                 later = [r for r in data["robot_reports"] if r["message_type"] == "DDATA"
                          and len(resumed) == 2 and r["received_at"] > resumed[0]["recorded_at"]]
                 return len(later) >= 5 and data
@@ -345,7 +336,7 @@ def test_reports_missed_during_our_own_interruption_are_not_attributed_to_the_ro
     finally:
         link.close()
     found = kinds(data)
-    assert not {"mqtt_sequence_gap", "mqtt_data_without_birth", "mqtt_robot_death"} & set(found)
+    assert not {SEQUENCE_GAP, DATA_WITHOUT_BIRTH, ROBOT_DEATH} & set(found)
     [gap] = data["robot_coverage"]["gaps"]
     assert (gap["scope"], gap["cause"], gap["open"]) == ("collector", "collector_interrupted", False)
     [rebirth] = [p for p in data["outgoing_publications"] if p["kind"] == "rebirth"]

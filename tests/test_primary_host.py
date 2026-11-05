@@ -5,11 +5,13 @@ import signal
 import time
 from urllib.request import urlopen
 
+from embodiq.mqtt_recorder import HOST_ID
+from embodiq.robot_store import HOST_CONNECTED, HOST_STOPPED
 from test_dashboard import dashboard
 from test_robot_coverage import kinds, mqtt_client, recorder
 from test_robot_reports import ROBOT, broker, embodiq, evidence, running, wait_until  # noqa: F401  (broker fixture)
 
-STATE_TOPIC = "spBv1.0/STATE/embodiq-host"
+STATE_TOPIC = "spBv1.0/STATE/" + HOST_ID
 
 
 def state_messages(broker_address, user="robot-sim", topic=STATE_TOPIC):
@@ -58,7 +60,7 @@ def test_tck_id_operational_behavior_host_application_connect_birth_and_terminat
     assert [p["outcome"] for p in publications] == ["registered_as_will", "sent", "sent"]
     assert [json.loads(bytes.fromhex(p["payload_hex"]))["online"] for p in publications] == [False, True, False]
     assert json.loads(bytes.fromhex(publications[0]["payload_hex"]))["timestamp"] == birth["timestamp"]
-    assert "mqtt_host_stopped" in kinds(data)
+    assert HOST_STOPPED in kinds(data)
 
 
 def test_tck_id_operational_behavior_host_application_connect_will_on_unclean_disconnect(tmp_path, broker):
@@ -78,9 +80,9 @@ def test_tck_id_message_flow_edge_node_birth_publish_phid_wait(tmp_path, broker)
     tck-id-operational-behavior-edge-node-birth-sequence-wait: a robot configured with Embodiq as Primary Host
     sends no births until Embodiq's STATE says online."""
     path = tmp_path / "evidence.sqlite"
-    watcher, heard = state_messages(broker, "embodiq-host", "spBv1.0/#")
+    watcher, heard = state_messages(broker, HOST_ID, "spBv1.0/#")
     try:
-        with running(embodiq("simulate-robot", "--broker", broker, *ROBOT, "--primary-host", "embodiq-host",
+        with running(embodiq("simulate-robot", "--broker", broker, *ROBOT, "--primary-host", HOST_ID,
                              "--period", "0.1")):
             time.sleep(1.0)
             assert [topic for topic, *_ in heard] == []  # no births while no Primary Host is online
@@ -105,7 +107,7 @@ def test_held_reports_arrive_late_as_historical_and_never_close_the_live_gap(tmp
     for that period stays. (The TCK host profile has no store-and-forward assertion; see CONNECTIVITY-023.)"""
     path = tmp_path / "evidence.sqlite"
     host = ("--allow-publish", "state", "--allow-publish", "rebirth")
-    with running(embodiq("simulate-robot", "--broker", broker, *ROBOT, "--primary-host", "embodiq-host",
+    with running(embodiq("simulate-robot", "--broker", broker, *ROBOT, "--primary-host", HOST_ID,
                          "--period", "0.1")), dashboard(path) as url:
         with recorder(path, broker, *host):
             wait_until(lambda: any(r["message_type"] == "DDATA" for r in evidence(url)["robot_reports"]))
@@ -117,7 +119,7 @@ def test_held_reports_arrive_late_as_historical_and_never_close_the_live_gap(tmp
             with urlopen(url + "/evidence") as response:
                 page = response.read().decode()
     [gap] = [g for g in data["robot_coverage"]["gaps"] if g["scope"] == "collector"]
-    assert gap["cause"] == "collector_stopped" and not gap["open"] and gap["closed_by"] == "mqtt_host_connected"
+    assert gap["cause"] == "collector_stopped" and not gap["open"] and gap["closed_by"] == HOST_CONNECTED
     late = data["late_reports"]
     claimed = [parse(r["claimed_time"]) for r in late]
     assert claimed == sorted(claimed)  # placed at their publisher-asserted time
@@ -140,7 +142,7 @@ def test_a_recorder_that_died_without_recording_a_stop_leaves_a_gap_from_its_las
     late, show during the recorded gap, and never fill it."""
     path = tmp_path / "evidence.sqlite"
     host = ("--allow-publish", "state", "--allow-publish", "rebirth")
-    with running(embodiq("simulate-robot", "--broker", broker, *ROBOT, "--primary-host", "embodiq-host",
+    with running(embodiq("simulate-robot", "--broker", broker, *ROBOT, "--primary-host", HOST_ID,
                          "--period", "0.1")), dashboard(path) as url:
         with recorder(path, broker, *host) as process:
             wait_until(lambda: any(r["message_type"] == "DDATA" for r in evidence(url)["robot_reports"]))
@@ -156,6 +158,6 @@ def test_a_recorder_that_died_without_recording_a_stop_leaves_a_gap_from_its_las
     assert gap["cause"] == "collector_stop_unrecorded"
     assert "coverage unknown since last activity" in gap["label"]
     assert gap["start"] == last_activity
-    started = [row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == "mqtt_host_connected"][0]
-    assert (gap["end"], gap["closed_by"], gap["open"]) == (started["recorded_at"], "mqtt_host_connected", False)
+    started = [row for row in data["robot_coverage"]["diagnostics"] if row["kind"] == HOST_CONNECTED][0]
+    assert (gap["end"], gap["closed_by"], gap["open"]) == (started["recorded_at"], HOST_CONNECTED, False)
     assert all(r["during_recorded_gap"] for r in data["late_reports"])
