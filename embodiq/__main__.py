@@ -48,6 +48,8 @@ def main():
     robot.add_argument("--edge-node", default="robot-cell-1")
     robot.add_argument("--device", default="robot-1")
     robot.add_argument("--period", type=positive, default=1.0)
+    robot.add_argument("--primary-host", help="Sparkplug host id to wait for (STATE online) before births; "
+                       "reports are held while it is offline and sent later as historical")
     mqtt_collector = commands.add_parser("collect-mqtt", help="Record every Sparkplug B robot report on a broker")
     mqtt_collector.add_argument("--source", default="robot-sim")
     mqtt_collector.add_argument("--seconds", type=positive)
@@ -100,7 +102,7 @@ def main():
         elif args.command == "simulate-robot":
             from .robot import simulate as simulate_robot
             simulate_robot(args.broker, args.username, args.password, args.scenario, args.period, args.ticks,
-                           args.group, args.edge_node, args.device)
+                           args.group, args.edge_node, args.device, args.primary_host)
         elif args.command == "collect-mqtt":
             from .mqtt_recorder import record
             record(args.db, args.broker, args.source, args.username, args.password, args.seconds,
