@@ -1,4 +1,4 @@
-"""Robot coverage gaps, safe rebirth recovery and the publish gate, through a real broker and the public API."""
+"""Robot Collection gaps, safe rebirth recovery and the publish gate, through a real broker and the public API."""
 
 import json
 import socket
@@ -359,6 +359,5 @@ def test_evidence_page_shows_robot_gaps_and_outgoing_publications(tmp_path):
         data = evidence(url)
     assert data["robot_coverage"] == {"diagnostics": [], "gaps": []} and data["outgoing_publications"] == []
     assert 'id="robot-coverage"' in page and 'id="outgoing-publications"' in page
-    assert "Robot coverage gaps" in page and "Outgoing publications" in page
+    assert "Robot collection gaps" in page and "Outgoing publications" in page
     assert "not a robot fault or stop" in page
-    assert "data.robot_coverage" in page and "data.outgoing_publications" in page

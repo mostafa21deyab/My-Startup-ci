@@ -277,7 +277,7 @@ def late_reports(path, limit=200):
     """Store-and-forward (is_historical) robot reports, ordered by their claimed time.
 
     They are late observations of their claimed period, kept apart from live reports: their times are the
-    robot's unverified claim, and they never close or fill a coverage gap (ADR 0002).
+    robot's unverified claim, and they never close or fill a Collection gap (ADR 0002).
     """
     if not Path(path).exists():
         return []

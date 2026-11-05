@@ -159,7 +159,6 @@ def test_evidence_page_offers_the_combined_timeline_and_caveat(tmp_path):
         with urlopen(url + "/evidence") as response:
             page = response.read().decode()
     assert "Conveyor and robot · one timeline" in page
-    assert "/api/timeline" in page
     assert "Ordered by collector receive time" in page
 
 

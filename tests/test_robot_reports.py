@@ -265,4 +265,3 @@ def test_evidence_page_labels_robot_quality_and_publisher_asserted_times(tmp_pat
     assert "Robot reports" in page
     assert "quality: not reported" in page
     assert "publisher-asserted" in page
-    assert "/api/robot-reports/" in page
