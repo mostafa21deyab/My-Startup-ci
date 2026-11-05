@@ -19,7 +19,7 @@ import time
 from .broker import accepting, find_mosquitto, free_port, mosquitto
 from .collector import collect
 from .dashboard import make_server
-from .demo import DemoStopped, request
+from .demo import DemoStopped, poll, request
 from .mqtt_recorder import HOST_ID
 from .robot import FAULT_CODE as ROBOT_FAULT, SimulatedRobot
 from .robot_store import OBSERVED_RECOVERY
@@ -270,7 +270,7 @@ async def _until(check, exit_event, what, checks=(), timeout=20):
             status = health()
             if status is not True:
                 raise RuntimeError(status)
-        if await asyncio.to_thread(check):
+        if await asyncio.to_thread(poll, check):
             return
         await asyncio.sleep(0.1)
     if what:

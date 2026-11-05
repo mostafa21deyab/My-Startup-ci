@@ -38,7 +38,10 @@ def playwright():
 
 
 def held_data(path, monkeypatch):
-    """Embodiq stopped on purpose at :20 and started again at :30; a report held meanwhile arrived at :31."""
+    """Embodiq stopped on purpose at :20 and started again at :30; a report held meanwhile arrived at :31.
+
+    Diagnostics have no public time parameter, so the collector clock is pinned the way existing retained-fixture
+    tests pin it (tests/test_live_recovery.py patches the store module's utc_now)."""
     now = [None]
     monkeypatch.setattr(robot_storage, "utc_now", lambda: now[0])
     store = RobotStore(path)
@@ -58,7 +61,7 @@ def held_data(path, monkeypatch):
 def test_evidence_page_robot_panels_in_a_served_browser_at_desktop_and_phone_width(tmp_path, monkeypatch):
     node, module = playwright()
     path = tmp_path / "evidence.sqlite"
-    record(path, monkeypatch)
+    record(path)
     held_data(path, monkeypatch)
     with dashboard(path) as url:
         result = subprocess.run([node, str(CHECK), url], capture_output=True, text=True, timeout=120,

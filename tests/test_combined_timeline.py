@@ -8,7 +8,6 @@ from asyncua import ua
 from embodiq.robot_store import RobotStore
 from embodiq.simulator import NAMESPACE
 from embodiq.store import Store
-import embodiq.store as storage
 from test_dashboard import dashboard
 
 CAVEAT = "No causal link established; robot times are publisher-asserted."
@@ -35,28 +34,26 @@ def robot_report(store, received_at, mode, fault_code, message_type="DDATA", ass
           "is_historical": historical, "is_transient": False, "publisher_asserted_time": asserted, "quality": None}])
 
 
-def record(path, monkeypatch):
+def observe(store, signal, value, received_at):
+    """A retained conveyor report at a pinned receive time, through Store's public received_at."""
+    store.observe("sim", "opc.tcp://127.0.0.1:4840", NAMESPACE, signal, signal, ua.DataValue(ua.Variant(value)),
+                  received_at=received_at, session_id="opc-session")
+
+
+def record(path):
     """Robot fault at :10.5, conveyor stop at :11 (nearby); a lone conveyor report at :40."""
-    now = ["2026-11-05T10:00:10+00:00"]
-    monkeypatch.setattr(storage, "utc_now", lambda: now[0])
-    conveyor = Store(path)
-    conveyor.observe("sim", "opc.tcp://127.0.0.1:4840", NAMESPACE, "Running", "Running",
-                     ua.DataValue(ua.Variant(True)), session_id="opc-session")
-    robot = RobotStore(path)
+    conveyor, robot = Store(path), RobotStore(path)
+    observe(conveyor, "Running", True, "2026-11-05T10:00:10+00:00")
     robot_report(robot, "2026-11-05T10:00:10.500000+00:00", "faulted", 17)
-    now[0] = "2026-11-05T10:00:11+00:00"
-    conveyor.observe("sim", "opc.tcp://127.0.0.1:4840", NAMESPACE, "Running", "Running",
-                     ua.DataValue(ua.Variant(False)), session_id="opc-session")
-    now[0] = "2026-11-05T10:00:40+00:00"
-    conveyor.observe("sim", "opc.tcp://127.0.0.1:4840", NAMESPACE, "Running", "Running",
-                     ua.DataValue(ua.Variant(True)), session_id="opc-session")
+    observe(conveyor, "Running", False, "2026-11-05T10:00:11+00:00")
+    observe(conveyor, "Running", True, "2026-11-05T10:00:40+00:00")
     conveyor.close()
     robot.close()
 
 
-def test_timeline_orders_both_sources_by_receive_time_with_their_own_time_semantics(tmp_path, monkeypatch):
+def test_timeline_orders_both_sources_by_receive_time_with_their_own_time_semantics(tmp_path):
     path = tmp_path / "evidence.sqlite"
-    record(path, monkeypatch)
+    record(path)
     with dashboard(path) as url:
         timeline = get(url, "/api/timeline")
     entries = timeline["entries"]
@@ -80,9 +77,9 @@ def test_timeline_orders_both_sources_by_receive_time_with_their_own_time_semant
     assert "collector receive time" in timeline["order"]
 
 
-def test_nearby_reports_from_different_sources_carry_the_caveat_and_nothing_else_is_derived(tmp_path, monkeypatch):
+def test_nearby_reports_from_different_sources_carry_the_caveat_and_nothing_else_is_derived(tmp_path):
     path = tmp_path / "evidence.sqlite"
-    record(path, monkeypatch)
+    record(path)
     with dashboard(path) as url:
         timeline = get(url, "/api/timeline")
     first, robot, stop, lone = timeline["entries"]
@@ -99,23 +96,16 @@ def test_nearby_reports_from_different_sources_carry_the_caveat_and_nothing_else
     assert not {"incident", "assessment", "explanation", "cause"} & set(timeline)
 
 
-def test_the_caveat_marks_only_nearby_changes_across_sources_not_every_periodic_report(tmp_path, monkeypatch):
+def test_the_caveat_marks_only_nearby_changes_across_sources_not_every_periodic_report(tmp_path):
     """A change is a new value of a state signal (Running, FaultCode, Mode) or a robot birth/death. A repeated
     robot report and a conveyor temperature reading are not changes, so they get no caveat even when nearby."""
     path = tmp_path / "evidence.sqlite"
-    now = ["2026-11-05T10:00:10+00:00"]
-    monkeypatch.setattr(storage, "utc_now", lambda: now[0])
     conveyor, robot = Store(path), RobotStore(path)
-
-    def observe(signal, value, at):
-        now[0] = at
-        conveyor.observe("sim", "opc.tcp://127.0.0.1:4840", NAMESPACE, signal, signal, ua.DataValue(ua.Variant(value)),
-                         session_id="opc-session")
-    observe("Running", True, "2026-11-05T10:00:10+00:00")
+    observe(conveyor, "Running", True, "2026-11-05T10:00:10+00:00")
     robot_report(robot, "2026-11-05T10:00:10.500000+00:00", "faulted", 17)
-    observe("MotorTemperature", 36.0, "2026-11-05T10:00:11+00:00")
+    observe(conveyor, "MotorTemperature", 36.0, "2026-11-05T10:00:11+00:00")
     robot_report(robot, "2026-11-05T10:00:11.500000+00:00", "faulted", 17)  # the same state, reported again
-    observe("Running", False, "2026-11-05T10:00:12+00:00")
+    observe(conveyor, "Running", False, "2026-11-05T10:00:12+00:00")
     conveyor.close()
     robot.close()
     with dashboard(path) as url:
@@ -127,9 +117,9 @@ def test_the_caveat_marks_only_nearby_changes_across_sources_not_every_periodic_
     assert stop["nearby_other_source"] == [{"source_kind": "sparkplug", "id": fault["id"]}]
 
 
-def test_historical_robot_reports_stay_out_of_the_receive_ordered_timeline(tmp_path, monkeypatch):
+def test_historical_robot_reports_stay_out_of_the_receive_ordered_timeline(tmp_path):
     path = tmp_path / "evidence.sqlite"
-    record(path, monkeypatch)
+    record(path)
     robot = RobotStore(path)
     robot_report(robot, "2026-11-05T10:00:41+00:00", "picking", 0, historical=True)
     robot.close()
@@ -139,9 +129,9 @@ def test_historical_robot_reports_stay_out_of_the_receive_ordered_timeline(tmp_p
     assert entries[-1]["caveat"] is None
 
 
-def test_timeline_window_and_limit(tmp_path, monkeypatch):
+def test_timeline_window_and_limit(tmp_path):
     path = tmp_path / "evidence.sqlite"
-    record(path, monkeypatch)
+    record(path)
     with dashboard(path) as url:
         windowed = get(url, "/api/timeline?start=2026-11-05T10:00:10.200Z&end=2026-11-05T10:00:30Z")
         limited = get(url, "/api/timeline?limit=1")
@@ -162,9 +152,9 @@ def test_evidence_page_offers_the_combined_timeline_and_caveat(tmp_path):
     assert "Ordered by collector receive time" in page
 
 
-def test_workspace_incidents_and_overview_ignore_robot_reports(tmp_path, monkeypatch):
+def test_workspace_incidents_and_overview_ignore_robot_reports(tmp_path):
     path = tmp_path / "evidence.sqlite"
-    record(path, monkeypatch)
+    record(path)
     with dashboard(path) as url:
         before = {route: get(url, route) for route in ("/api/workspace", "/api/incidents", "/api/overview")}
     robot = RobotStore(path)
