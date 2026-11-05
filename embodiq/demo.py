@@ -42,13 +42,17 @@ async def ready(check, task, exit_event, timeout=15):
     raise RuntimeError('Demo did not receive the required real collected reports before its readiness deadline')
 
 
-async def demo(live_investigation=False, duration=None):
+async def demo(live_investigation=False, duration=None, with_robot=False, step_seconds=20.0):
     exit_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for name in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(name, exit_event.set)
     try:
-        await _demo(live_investigation, duration, exit_event)
+        if with_robot:
+            from .robot_demo import robot_demo
+            await robot_demo(duration, step_seconds, exit_event)
+        else:
+            await _demo(live_investigation, duration, exit_event)
     finally:
         for name in (signal.SIGINT, signal.SIGTERM):
             loop.remove_signal_handler(name)

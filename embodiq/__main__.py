@@ -67,6 +67,10 @@ def main():
     walkthrough = commands.add_parser("demo", help="One owned fictional simulator/collector/workspace walkthrough (keyless by default)")
     walkthrough.add_argument("--live-investigation", action="store_true", help="Explicit opt-in to the privately configured real provider, with one automatic attempt")
     walkthrough.add_argument("--duration", type=positive, help="Stop this owned demo after this many seconds (default: Ctrl-C)")
+    walkthrough.add_argument("--with-robot", action="store_true", help="Five-step conveyor + simulated robot story "
+                             "over a local Mosquitto broker (needs mosquitto installed)")
+    walkthrough.add_argument("--step-seconds", type=positive, default=20.0,
+                             help="With --with-robot: seconds each step is held for viewing (default 20, about two minutes)")
     args = parser.parse_args()
     if hasattr(args, "endpoint"):
         endpoint = urlparse(args.endpoint)
@@ -93,7 +97,9 @@ def main():
     try:
         if args.command == "demo":
             from .demo import demo
-            asyncio.run(demo(args.live_investigation, args.duration))
+            if args.with_robot and args.live_investigation:
+                parser.error("--with-robot does not use the investigator; run it without --live-investigation")
+            asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds))
         elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario))
         elif args.command == "broker":
