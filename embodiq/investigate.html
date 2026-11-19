@@ -91,6 +91,26 @@ svg text{font-family:var(--sans)}
 .lg-fault{background:var(--fault)}
 .lg-silent{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px);box-shadow:inset 0 0 0 2px var(--silent)}
 .lg-gap{background:repeating-linear-gradient(45deg,var(--gapline) 0 1px,transparent 1px 5px),repeating-linear-gradient(-45deg,var(--gapline) 0 1px,transparent 1px 5px),var(--gapbg)}
+/* late reports, raw reports, truncation notice */
+.late{fill:#fff;stroke:var(--ink);stroke-width:2.2}
+.notebg{fill:#f3f4f5}
+.legend .lg-late{border:2px solid var(--ink);border-radius:50%;width:12px;background:#fff}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line-2);margin:4px 0 0}
+.tab{min-height:44px;padding:0 14px;border:1px solid transparent;border-bottom:none;border-radius:4px 4px 0 0;background:transparent;font:600 14px var(--sans);color:var(--ink-2);cursor:pointer}
+.tab[aria-selected="true"]{background:#fff;border-color:var(--line-2);color:var(--ink);margin-bottom:-1px}
+.btn.sm{min-height:44px}
+.trunc{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px;padding:9px 12px;border:1px solid var(--line-2);border-left:4px solid var(--ink-2);background:#fff;border-radius:4px;font-size:14px}
+.raw{background:#fff;border:1px solid var(--line);border-radius:6px;overflow:auto;margin-top:10px;max-height:70vh}
+.raw table{border-collapse:collapse;width:100%;font-size:14px}
+.raw caption{text-align:left;padding:8px 12px}
+.raw th{position:sticky;top:0;background:var(--panel-2);text-align:left;font-weight:600;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.raw td{padding:5px 10px;border-bottom:1px solid #e9eaec;white-space:nowrap}
+.raw td.mono{font-family:var(--mono);font-size:13px}
+.raw tr.cur td{background:#eef0f2;font-weight:600}
+.raw tr.latr td{background:repeating-linear-gradient(45deg,rgba(138,144,152,.13) 0 4px,transparent 4px 8px)}
+.late-tag{display:inline-flex;align-items:center;gap:6px;font-weight:600}
+.late-tag::before{content:"";width:9px;height:9px;border:2px solid var(--ink);border-radius:50%}
+.empty-box{padding:18px 16px;font-size:14px;color:var(--ink-2)}
 .foot{margin-top:24px;font-size:14px;color:var(--ink-3)}
 @media (max-width:1000px){.d-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
@@ -119,7 +139,12 @@ svg text{font-family:var(--sans)}
     </div>
     <div class="d-grid">
       <div class="d-main" id="d-main">
-        <section id="p-tl" aria-labelledby="tl-h">
+        <div id="trunc"></div>
+        <div class="tabs" id="tabs" role="tablist" aria-label="Evidence">
+          <button type="button" role="tab" class="tab" id="tab-tl" aria-controls="p-tl" aria-selected="true">Timeline</button>
+          <button type="button" role="tab" class="tab" id="tab-raw" aria-controls="p-raw" aria-selected="false" tabindex="-1">Raw reports (<span id="raw-n">0</span>)</button>
+        </div>
+        <section id="p-tl" role="tabpanel" aria-labelledby="tl-h">
           <div class="sec-h"><h2 id="tl-h">Timeline · ±10 min</h2><span class="muted" id="tl-win"></span></div>
           <div class="tl-scroll" id="tl"></div>
           <div class="legend" aria-label="Legend">
@@ -128,7 +153,11 @@ svg text{font-family:var(--sans)}
             <span><i class="lg-fault"></i>Faulted</span>
             <span><i class="lg-silent"></i>Silent (machine)</span>
             <span><i class="lg-gap"></i>Embodiq not listening</span>
+            <span><i class="lg-late"></i>Late report · time not verified</span>
           </div>
+        </section>
+        <section id="p-raw" role="tabpanel" aria-labelledby="tab-raw" hidden>
+          <div class="raw" id="raw"></div>
         </section>
       </div>
       <aside class="d-side" id="d-side">
