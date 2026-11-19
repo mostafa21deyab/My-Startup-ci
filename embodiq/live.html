@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embodiq Live</title>
+<style>
+:root{
+  --bg:#dfe1e4; --panel:#eff0f2; --line:#c4c7cc; --line-2:#a9adb3;
+  --ink:#1b1f24; --ink-2:#454b53; --ink-3:#5d636b;
+  --run:#5c8a68; --stop:#a87a22; --stop-soft:#f1e6cf; --fault:#c4161c; --fault-soft:#f8dcdc;
+  --silent:#1d2126; --focus:#1f5fbf;
+  --sans:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 var(--sans);font-variant-numeric:tabular-nums;overflow-x:hidden}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+[hidden]{display:none!important}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;min-height:56px;padding:6px 16px;background:#2a2e34;color:#eef0f2}
+.brand{font-weight:700;font-size:16px}
+.nav{display:flex;gap:2px}
+.nav a{color:#c9ccd1;text-decoration:none;padding:0 12px;border-radius:4px;min-height:44px;display:inline-flex;align-items:center}
+.nav a:hover{color:#fff;background:#383d44}
+.nav a[aria-current]{background:#41464e;color:#fff;font-weight:600}
+.meta{margin-left:auto;display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;color:#c9ccd1}
+.pill{border:1px solid #8a8f97;border-radius:999px;padding:2px 10px;color:#eef0f2;white-space:nowrap}
+.board{padding:16px 16px 40px;max-width:1600px;margin:0 auto}
+h1{font-size:22px;margin:0 0 12px}
+.status{background:#fff;border:1px solid var(--line);border-left:4px solid var(--ink);border-radius:6px;padding:12px 14px;margin-bottom:12px}
+.status h2{font-size:17px;margin:0 0 4px}
+.status p{margin:0;color:var(--ink-2);font-size:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:8px}
+.tile{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden;min-height:44px}
+.tile>.sw{width:22px;flex:none;display:flex;align-items:center;justify-content:center}
+.t-body{display:flex;flex-direction:column;padding:6px 10px;min-width:0}
+.t-name{font-weight:650;font-size:15px;overflow-wrap:anywhere}
+.t-src,.t-sub{font-size:14px;color:var(--ink-3);overflow-wrap:anywhere}
+.t-main{font-size:15px;overflow-wrap:anywhere}
+.sw-Running{background:var(--run)}
+.sw-Stopped{background:repeating-linear-gradient(0deg,var(--stop) 0 3px,var(--stop-soft) 3px 6px)}
+.sw-Faulted{background:var(--fault)}
+.sw-Unknown{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px)}
+.bang{color:#fff;font-weight:800;font-size:15px}
+.tile[data-state="Faulted"]{background:var(--fault-soft);border-color:var(--fault)}
+.tile[data-state="Faulted"] .t-main{color:#8f0d12;font-weight:650}
+.tile[data-state="Stopped"]{background:#f6efe0}
+.tile[data-state="Stopped"] .t-main{color:#6e4f12;font-weight:600}
+.tile[data-reporting="Silent"]{border:2.5px solid var(--silent);background:repeating-linear-gradient(45deg,#fff 0 9px,#e6e7e9 9px 12px)}
+.foot{margin-top:24px;font-size:14px;color:var(--ink-3)}
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand">Embodiq Edge</span>
+  <nav class="nav" aria-label="Main"><a href="/live" aria-current="page">Live</a><a href="/evidence">Evidence</a></nav>
+  <div class="meta"><span id="updated" aria-live="polite">Loading…</span><span>Times in UTC</span><span class="pill">Read-only</span></div>
+</header>
+<main class="board" aria-labelledby="live-h">
+  <h1 id="live-h">Live</h1>
+  <section id="live-status" class="status" role="status" hidden></section>
+  <div id="machines" class="tiles"></div>
+  <p class="foot">Embodiq shows what machines report. It does not establish why.</p>
+</main>
+<script src="/live.js"></script>
+</body>
+</html>

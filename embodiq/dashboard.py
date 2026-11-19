@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .investigation import live_assessment, recorded_investigation
+from .live_board import WINDOW_MINUTES, live_board
 from .robot_store import late_reports, outgoing_publications, read_robot_report, robot_coverage, robot_reports
 from .store import read_observation, read_rows, utc_now
 from .timeline import combined_timeline
@@ -87,7 +88,9 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
             elif parsed.path == "/evidence":
                 self.respond(200, "text/html; charset=utf-8",
                              Path(__file__).with_name("dashboard.html").read_bytes())
-            elif parsed.path in ("/workspace.js", "/workspace.css"):
+            elif parsed.path == "/live":
+                self.respond(200, "text/html; charset=utf-8", Path(__file__).with_name("live.html").read_bytes())
+            elif parsed.path in ("/workspace.js", "/workspace.css", "/live.js"):
                 kind = "text/javascript" if parsed.path.endswith(".js") else "text/css"
                 self.respond(200, kind + "; charset=utf-8",
                              Path(__file__).with_name(parsed.path[1:]).read_bytes())
@@ -104,6 +107,21 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                     self.respond(503, "application/json", b'{"error":"Evidence database unavailable"}')
                 else:
                     self.respond(200, "application/json", json.dumps(payload).encode())
+            elif parsed.path == "/api/live":
+                try:
+                    params = parse_qs(parsed.query, keep_blank_values=True)
+                    if set(params) - {"minutes"}:
+                        raise ValueError("Unknown Live parameter")
+                    minutes = params.get("minutes", [str(WINDOW_MINUTES)])[-1]
+                    if not minutes.isdecimal() or len(minutes) > 3:
+                        raise ValueError("Live window minutes must be a whole number")
+                    payload = live_board(path, int(minutes))
+                except ValueError as error:
+                    self.json_response(400, {"error": str(error)})
+                except sqlite3.Error:
+                    self.json_response(503, {"error": "Evidence database unavailable"})
+                else:
+                    self.json_response(200, payload)
             elif parsed.path == "/api/timeline":
                 try:
                     params = parse_qs(parsed.query)
