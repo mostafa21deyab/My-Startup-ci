@@ -30,12 +30,45 @@ A source report that a monitored signal's value or quality has changed, or an in
 **Collection gap**:
 A period for which observation coverage is known to be interrupted or incomplete. It does not establish that the machine stopped or that no signal changed.
 
+**Reported state**:
+What a machine last said about itself: Running, Stopped or Faulted. It answers "what does the machine say?", separately from Reporting status. When the machine is Silent, its reported state is unknown; the last reported state is stale.
+
+**Reporting status**:
+Whether a machine's reports are reaching Embodiq: Reporting, Quiet, Silent or Not listening. It answers "are we hearing it?", separately from Reported state.
+
+**Stopped**:
+A machine's own report that it is not moving, whatever word the machine uses for it (such as a robot reporting idle). It does not establish a fault.
+_Avoid_: Down
+
+**Faulted**:
+A machine's own report of an active fault code. It does not establish the physical cause.
+_Avoid_: Down, broken
+
+**Silent**:
+A reporting status: the machine's reports are not reaching Embodiq during a Collection gap, so its reported state is unknown. A Silent machine is not Stopped or Faulted.
+_Avoid_: Down, offline (as a machine state)
+
+**Quiet**:
+A monitored machine sending no reports because none of its signals changed. Collection continues, so a Quiet period is not a Collection gap.
+_Avoid_: Silent
+
+**Not listening**:
+A reporting status: Embodiq's own collector was not listening for this machine (a collector-side Collection gap), so we cannot say what the machine reported. It is shown once as an "Embodiq not listening" band and counted as its own status, never as Silent. It does not establish that the machine stopped or went quiet.
+_Avoid_: Silent, offline (for our own outage)
+
+**Unknown time**:
+Time during which a machine was Silent, so its reported state is unknown. It is counted as neither running nor stopped, which is why figures such as availability are shown as a range.
+
 **Late report**:
 An observation delivered after the period it describes, such as data a source held while nobody was listening. It is shown as arrived late (historical) at the source's claimed time, beside the time it was actually received, and never fills a collection gap.
 _Avoid_: Backfill, recovered data
 
 **Stale**:
 The status of a source's last reported values once its reports have become unavailable. A stale value is what was last reported, not what is true now.
+
+**Machine communication**:
+Reading and interpreting what machines report, across protocols such as OPC UA and Sparkplug B. It never includes sending machine control.
+_Avoid_: Machine control
 
 **Primary host application**:
 The listener a source is configured to depend on. The source reports only while that listener declares itself online, and holds its reports until it sees it online again.

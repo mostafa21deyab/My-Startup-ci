@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "kind": "html",
+  "title": "C · Split list + timeline",
+  "entry": ".open-design/embodiq-edge-warehouse-machine-stoppage-evidence/c-split-list-timeline.html",
+  "renderer": "html",
+  "status": "complete",
+  "exports": [
+    "html",
+    "standalone",
+    "site",
+    "png",
+    "jpeg",
+    "pdf"
+  ],
+  "createdAt": "2026-11-18T16:49:17.843Z",
+  "updatedAt": "2026-11-18T16:49:17.843Z",
+  "sourceSkillId": "od:prototype:dashboard",
+  "explorationId": "embodiq-edge-warehouse-machine-stoppage-evidence",
+  "directionId": "c-split-list-timeline"
+}
