@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "explorationId": "embodiq-edge-warehouse-machine-stoppage-evidence",
+  "title": "Embodiq Edge: warehouse machine-stoppage evidence tool…",
+  "brief": "Embodiq Edge: warehouse machine-stoppage evidence tool. Sketch the Live view (engineering, real-time, scales to 50 machines) and how it leads into Investigate (one stoppage, ±10 min). Facts only, never claims a cause. Two axes per machine: reported state (Running / Stopped / Faulted) and reporting status (Reporting / Quiet / Silent). Faulted wins over Stopped; motion stated in words (\"Faulted 31 · still reports running\"). Colours: Running muted green, Stopped muted amber, Faulted strong red, Silent bold diagonal hatch + strong outline; every state also has a word and a pattern, never colour alone. Fixed order by area/line; state counts on top act as filters; area line \"Inbound 1 Faulted · 1 Silent · 6 Running\". Silent machines get a 'last heard' list (time, last reported state, stale). Collector outage = one top band \"Embodiq not listening 14:02–14:04\" with all rows hatched. Late reports = hollow marks on separate lane at claimed time, \"time not verified, arrived HH:MM:SS\"; gap stays hatched. Clicking a change shows cursor plus other machines' changes within ±5 s: \"+1.0 s by arrival · robot time unverified · Close in time; cause not established.\" Truncation notice: \"Showing newest 500 reports. Older ones in this window not shown. [Load more]\". Type 14–16 px, no OEE. Real demo data: robot Mode=faulted FaultCode=17, conveyor Running=false ~1 s later by arrival; robot_death gap then rebirth; collector_stopped gap with late held reports. Fleet of 50 is simulated — label it 'simulated'.",
+  "skillId": "dashboard",
+  "skillMode": "prototype",
+  "axis": "custom",
+  "createdAt": "2026-11-18T16:42:59.528Z",
+  "directions": [
+    {
+      "id": "a-status-list-band-strips",
+      "label": "A · Status list + band strips",
+      "axis": "custom",
+      "summary": "Activity-Monitor-like. Full-width list, one row per machine grouped by area: name, state word + pattern chip, duration ('Running for 21 s…",
+      "spec": "### A · Status list + band strips  `(id: a-status-list-band-strips)`\n\nActivity-Monitor-like. Full-width list, one row per machine grouped by area: name, state word + pattern chip, duration ('Running for 21 s'), motion note, then a 15-min horizontal state band per row (pressure-graph feel, minimum mark width so short faults stay visible). Counts filter bar on top, 'Embodiq not listening' band spanning all rows. Clicking a band segment expands the row inline into the Investigate timeline (lanes: reported state, fault code, late-report hollow lane, cursor with ±5 s neighbours). Silent 'last heard' list pinned under the counts.\n",
+      "entryPath": ".open-design/embodiq-edge-warehouse-machine-stoppage-evidence/a-status-list-band-strips.html"
+    },
+    {
+      "id": "b-status-board-drill-in",
+      "label": "B · Status board + drill-in",
+      "axis": "custom",
+      "summary": "Tractian-inspired. Top: two card rows — reported-state counts and reporting-status counts, each card a filter. Below: area columns (Inbou…",
+      "spec": "### B · Status board + drill-in  `(id: b-status-board-drill-in)`\n\nTractian-inspired. Top: two card rows — reported-state counts and reporting-status counts, each card a filter. Below: area columns (Inbound, Sortation, Outbound…) of compact machine tiles; each tile shows name, state word, pattern swatch, duration, last-heard for Silent. No bands on the board. Clicking a tile opens a full-page Investigate drill-in: header facts, ±10 min multi-lane timeline, close-in-time panel, raw reports table one click away, truncation notice. Sketch shows board on left 60% and a drill-in preview on right.\n",
+      "entryPath": ".open-design/embodiq-edge-warehouse-machine-stoppage-evidence/b-status-board-drill-in.html"
+    },
+    {
+      "id": "c-split-list-timeline",
+      "label": "C · Split list + timeline",
+      "axis": "custom",
+      "summary": "Investigate-first master–detail. Narrow left rail: worst-first event feed (state changes and gaps, newest first, arrival order labelled) …",
+      "spec": "### C · Split list + timeline  `(id: c-split-list-timeline)`\n\nInvestigate-first master–detail. Narrow left rail: worst-first event feed (state changes and gaps, newest first, arrival order labelled) plus area counts. Right: one shared fleet timeline, all machines as thin lanes on the same time axis (15 min), so cross-machine closeness is visible at a glance; selecting an event sets a vertical cursor across all lanes and opens a bottom drawer with ±5 s neighbours, caveat text, raw reports. Collector outage is a full-height hatched column. Late reports as hollow marks on a sub-lane.\n",
+      "entryPath": ".open-design/embodiq-edge-warehouse-machine-stoppage-evidence/c-split-list-timeline.html"
+    }
+  ],
+  "chosen": {
+    "directionId": "b-status-board-drill-in",
+    "next": "merge",
+    "notes": "User: \"i love b so like 80% b with the best stuff from a\". Fixes: Inbound reads 2 Faulted (Conveyor-1 FaultCode=42); ±5 s offsets signed relative to the clicked change; add empty/loading/no-data states; phone layout must reflow without horizontal scroll.",
+    "chosenAt": "2026-11-18T20:49:47.576Z"
+  }
+}
