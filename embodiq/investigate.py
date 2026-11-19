@@ -8,7 +8,9 @@ Lanes (each a list in time order, clipped to the window):
 - reported_state: segments as on the Live strip (our outage > Silent > what the machine said);
 - fault_code: the fault code in force while the machine's state was known (0 is no active fault);
 - gaps: periods the machine was not heard, with side "machine" (Silent) or "collector" (Embodiq not listening)
-  and the kind of gap. Gaps are their own lane and are never filled by anything else.
+  and the kind of gap. Gaps are their own lane and are never filled by anything else;
+- late_reports: held robot reports at their claimed (unverified) time, with the time they arrived
+  (embodiq/investigate_reports.py). They sit over a gap and never fill it.
 
 Close in time: other machines' changes received within ±NEARBY_SECONDS of the selected change, each with a signed
 offset by arrival (Embodiq receive time only; publisher-asserted times are never used to order), a time-unverified
@@ -20,6 +22,7 @@ from datetime import timedelta
 
 from .live_board import (DEMO_AREAS, TIME_ZONE, _collecting, live_assessment, machine_evidence, not_listening,
                          place, status, strip)
+from .investigate_reports import late_lane, raw_reports
 from .store import instant
 from .timeline import NEARBY_SECONDS
 
@@ -33,7 +36,8 @@ class NotFound(LookupError):
     """The machine or its change is not in the recorded evidence."""
 
 
-def investigate(path, machine_id, at, areas=DEMO_AREAS):
+def investigate(path, machine_id, at, areas=DEMO_AREAS, before=None):
+    """The view of one change. before (a report id from a Load more link) picks the next, older raw page."""
     moment = instant(at)
     if not machine_id or moment is None or moment.tzinfo is None:
         raise ValueError("Investigate needs a machine and a change time with a UTC offset")
@@ -69,7 +73,9 @@ def investigate(path, machine_id, at, areas=DEMO_AREAS):
             "reported_state": state,
             "fault_code": _fault_codes(state),
             "gaps": _gaps(state, spans, outages, machine_id),
+            "late_reports": late_lane(path, machine_id, start, until),
         },
+        reports=raw_reports(path, machine, selected["changed_at"], start, until, before),
         close_in_time=close)
     return view
 

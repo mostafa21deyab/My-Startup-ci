@@ -44,8 +44,33 @@
   // Lanes of the ±10 min timeline, top to bottom. Each draws its own row; gaps are hatched over every row after.
   var LANES = [
     {key: 'reported_state', label: 'reported state', draw: stateLane},
-    {key: 'fault_code', label: 'fault code', draw: faultLane}
+    {key: 'fault_code', label: 'fault code', draw: faultLane},
+    // Drawn over the gap hatch (never under it, never filling it), and only when there are late reports.
+    {key: 'late_reports', label: 'late reports', over: lateLane,
+     when: function (view) { return view.lanes.late_reports.length > 0; }}
   ];
+  function lanesOf(view) { return LANES.filter(function (lane) { return !lane.when || lane.when(view); }); }
+
+  // Late reports: hollow marks at the claimed (unverified) time, labelled with the time they arrived.
+  function lateLane(view, g, y, h) {
+    var late = view.lanes.late_reports, s = '', xs = [];
+    late.forEach(function (r) {
+      var x = g.x(r.claimed_time);
+      xs.push(x);
+      s += '<circle cx="' + x.toFixed(1) + '" cy="' + (y + h / 2) + '" r="6" class="late" data-claimed="' +
+        esc(r.claimed_time) + '"><title>' + esc('Late report at claimed ' + clock(r.claimed_time) + ', ' + r.label) +
+        '</title></circle>';
+    });
+    var arrived = late.map(function (r) { return clock(r.received_at); });
+    var first = arrived.reduce(function (a, b) { return b < a ? b : a; }), last = arrived.reduce(function (a, b) {
+      return b > a ? b : a; });
+    var text = late.length + ' late · time not verified, arrived ' + first + (last !== first ? '–' + last : '');
+    var tw = text.length * 6.2 + 8, right = Math.max.apply(null, xs) + 12, left = Math.min.apply(null, xs) - 12;
+    var x0 = right + tw <= g.rx ? right : Math.max(g.lx, left - tw);
+    return s + '<rect x="' + x0.toFixed(1) + '" y="' + (y + 1) + '" width="' + tw.toFixed(1) + '" height="' + (h - 2) +
+      '" class="notebg"/><text x="' + (x0 + 4).toFixed(1) + '" y="' + (y + 17) + '" class="note">' + esc(text) +
+      '</text>';
+  }
 
   function stateLane(view, g, y, h) {
     var s = '';
@@ -86,9 +111,11 @@
     var W = 760, LX = 132, RX = 748, PT = 48, LH = 26;
     var A = ms(view.window.start), B = ms(view.window.end), until = ms(view.window.received_until);
     var cursorAt = view.selected.at, cx = LX + (ms(cursorAt) - A) / (B - A) * (RX - LX);
-    var gaps = view.lanes.gaps, band = Math.max(1, gaps.length) * 20, top = 16 + band, bot = top + LANES.length * PT;
+    var lanes = lanesOf(view);
+    var gaps = view.lanes.gaps, band = Math.max(1, gaps.length) * 20, top = 16 + band, bot = top + lanes.length * PT;
     var H = bot + 44;
     var g = {
+      lx: LX, rx: RX,
       x: function (iso) { return LX + (ms(iso) - A) / (B - A) * (RX - LX); },
       // A value label inside its mark, kept off the cursor line; dropped when it does not fit.
       label: function (x0, w, y, text, cls) {
@@ -101,7 +128,7 @@
     var words = gaps.map(gapWords);
     var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-labelledby="tl-t tl-sr">' +
       '<title id="tl-t">' + esc(view.machine.name + ', ' + clock(view.window.start) + ' to ' + clock(view.window.end)) +
-      '</title><desc id="tl-sr">' + esc(LANES.length + ' lanes by arrival time. Cursor at ' + clock(cursorAt) + '.' +
+      '</title><desc id="tl-sr">' + esc(lanes.length + ' lanes by arrival time. Cursor at ' + clock(cursorAt) + '.' +
       words.map(function (w) { return ' ' + w + ', cross-hatched on every lane.'; }).join('')) + '</desc>';
     var step = 120000;
     for (var t = Math.ceil(A / step) * step; t <= B; t += step) {
@@ -126,19 +153,19 @@
         '<text x="' + right.toFixed(1) + '" y="' + (y + 12) + '" class="note">' + esc(words[i]) + '</text>' :
         '<text x="' + (x0 - 6).toFixed(1) + '" y="' + (y + 12) + '" class="note" text-anchor="end">' + esc(words[i]) + '</text>';
     });
-    LANES.forEach(function (lane, i) {
+    lanes.forEach(function (lane, i) {
       var y = top + i * PT + 6;
       s += '<g data-lane="' + lane.key + '"><text x="0" y="' + (y + 11) + '" class="ln">' + esc(view.machine.name) +
         '</text><text x="0" y="' + (y + 25) + '" class="ls">' + lane.label + '</text>' +
         '<rect x="' + LX + '" y="' + y + '" width="' + (g.x(view.window.received_until) - LX).toFixed(1) +
-        '" height="' + LH + '" class="track"/>' + lane.draw(view, g, y, LH);
-      gaps.forEach(function (gap) { // gaps stay hatched on every lane; nothing is drawn over them
+        '" height="' + LH + '" class="track"/>' + (lane.draw ? lane.draw(view, g, y, LH) : '');
+      gaps.forEach(function (gap) { // gaps stay hatched on every lane; only late marks sit over them, unfilled
         var x0 = g.x(gap.start), w = Math.max(MIN_MARK, g.x(gap.end) - x0);
         s += '<rect x="' + x0.toFixed(1) + '" y="' + y + '" width="' + w.toFixed(1) + '" height="' + LH +
           '" class="' + (gap.side === 'collector' ? 'f-gap' : 'f-silent') + '"><title>' + esc(gapWords(gap)) +
           '</title></rect>';
       });
-      s += '</g>';
+      s += (lane.over ? lane.over(view, g, y, LH) : '') + '</g>';
     });
     s += '<g data-cursor="' + esc(cursorAt) + '"><line x1="' + cx.toFixed(1) + '" y1="' + (top - 6) + '" x2="' +
       cx.toFixed(1) + '" y2="' + bot + '" class="cursor"/><rect x="' + (cx - 40).toFixed(1) + '" y="' + (bot + 1) +
@@ -280,7 +307,113 @@
     tl.scrollLeft += cursor.left - box.left - box.width / 2; // on a narrow screen, start with the cursor in view
     var zm = document.getElementById('zoom'), zc = zm.querySelector('.cursor-s').getBoundingClientRect();
     zm.scrollLeft += zc.left - zm.getBoundingClientRect().left - zm.getBoundingClientRect().width / 2;
+    raw.view = view;
+    raw.rows = view.reports.reports.slice();
+    raw.page = view.reports;
+    drawRaw();
   }
+
+  // Raw reports: this machine's reports received in the window, newest first, one page at a time. Received time and
+  // the claimed or source time stay in separate columns. A cut page is a notice with Load more, never a gap.
+  var raw = {view: null, rows: [], page: null};
+
+  function stamp(iso, beside) {
+    var t = new Date(iso).toISOString();
+    return (beside && new Date(beside).toISOString().slice(0, 10) !== t.slice(0, 10) ? t.slice(0, 10) + ' ' : '') +
+      t.slice(11, 23);
+  }
+
+  function claimed(row) {
+    if (!row.claimed_time) return el('td', 'muted', 'none');
+    var basis = row.late ? 'time not verified' : row.source_kind === 'sparkplug' ? row.claimed_time_basis : 'source';
+    return el('td', 'mono', stamp(row.claimed_time, row.received_at) + ' · ' + basis);
+  }
+
+  function drawRaw() {
+    var rows = raw.rows, page = raw.page, view = raw.view;
+    document.getElementById('raw-n').textContent = rows.length;
+    var box = document.getElementById('raw');
+    if (!rows.length) {
+      box.replaceChildren(el('div', 'empty-box', 'No reports from ' + view.machine.name + ' received in ' +
+        clock(view.window.start) + '–' + clock(view.window.received_until) + '.'));
+    } else {
+      var table = el('table'), head = el('tr'), body = el('tbody');
+      var robot = view.machine.source_kind === 'sparkplug';
+      table.appendChild(el('caption', 'muted', 'Newest first by received time · ' + rows.length + ' reports · ' +
+        clock(view.window.start) + '–' + clock(view.window.received_until) +
+        (robot ? ' · robot claimed times are unverified publisher-asserted' : '')));
+      ['Received (Embodiq)', 'Signal = value', 'Claimed time (source)', 'Quality', 'Note'].forEach(function (h) {
+        var th = el('th', null, h);
+        th.scope = 'col';
+        head.appendChild(th);
+      });
+      table.appendChild(el('thead')).appendChild(head);
+      rows.forEach(function (row) {
+        var tr = el('tr', row.late ? 'latr' : row.received_at === view.selected.at ? 'cur' : null);
+        var when = el('td', 'mono'), link = el('a', null, stamp(row.received_at));
+        link.href = row.inspect;
+        when.appendChild(link);
+        tr.appendChild(when);
+        tr.appendChild(el('td', 'mono', row.summary));
+        tr.appendChild(claimed(row));
+        tr.appendChild(row.quality ? el('td', null, row.quality) : el('td', 'muted', 'not reported'));
+        var note = el('td');
+        if (row.late) note.appendChild(el('span', 'late-tag', 'Late report'));
+        else if (row.received_at === view.selected.at) note.appendChild(el('b', null, 'at cursor'));
+        tr.appendChild(note);
+        body.appendChild(tr);
+      });
+      table.appendChild(body);
+      box.replaceChildren(table);
+    }
+    var trunc = document.getElementById('trunc');
+    trunc.replaceChildren();
+    if (page.truncated) {
+      var notice = el('div', 'trunc');
+      notice.setAttribute('role', 'note');
+      var more = el('button', 'btn sm', 'Load more');
+      more.type = 'button';
+      more.addEventListener('click', function () { loadMore(more); });
+      notice.append(el('span', null, 'Showing newest ' + rows.length + ' reports. Older ones in this window not shown.'),
+                    more);
+      trunc.appendChild(notice);
+    }
+  }
+
+  function loadMore(button) {
+    if (button.getAttribute('aria-busy')) return;
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = 'Loading…';
+    fetch(raw.page.more, {cache: 'no-store'}).then(function (response) {
+      if (!response.ok) throw new Error('Load more failed');
+      return response.json();
+    }).then(function (page) {
+      raw.rows = raw.rows.concat(page.reports);
+      raw.page = page;
+      drawRaw();
+    }).catch(function () {
+      button.removeAttribute('aria-busy');
+      button.textContent = 'Load more (failed, try again)';
+    });
+  }
+
+  function setTab(rawTab) {
+    var tl = document.getElementById('tab-tl'), tr = document.getElementById('tab-raw');
+    tl.setAttribute('aria-selected', String(!rawTab));
+    tr.setAttribute('aria-selected', String(rawTab));
+    tl.tabIndex = rawTab ? -1 : 0;
+    tr.tabIndex = rawTab ? 0 : -1;
+    document.getElementById('p-tl').hidden = rawTab;
+    document.getElementById('p-raw').hidden = !rawTab;
+  }
+  document.getElementById('tab-tl').addEventListener('click', function () { setTab(false); });
+  document.getElementById('tab-raw').addEventListener('click', function () { setTab(true); });
+  document.getElementById('tabs').addEventListener('keydown', function (event) {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    var toRaw = document.getElementById('tab-raw').getAttribute('aria-selected') !== 'true';
+    setTab(toRaw);
+    document.getElementById(toRaw ? 'tab-raw' : 'tab-tl').focus();
+  });
 
   fetch('/api/investigate?machine=' + encodeURIComponent(MACHINE) + '&at=' + encodeURIComponent(AT),
         {cache: 'no-store'}).then(function (response) {
