@@ -2,6 +2,7 @@
 // tests/test_live_browser.py. Argument: a board where both collectors stopped 10:00:03–10:00:09, then the
 // robot died at 10:00:12 (Silent) while the conveyor kept reporting.
 const assert = require('node:assert/strict');
+const {guard} = require('./page-guard.cjs');
 const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
   const [board] = process.argv.slice(2);
@@ -35,10 +36,7 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
         assert.match(await table.locator('thead').innerText(), new RegExp(header));
       }
 
-      const body = await page.locator('body').innerText();
-      for (const word of [/caused/i, /because/i, /root cause/i, /→/]) assert.doesNotMatch(body, word);
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-             'no horizontal scroll at ' + viewport.width + ' px');
+      await guard(page);
       assert.deepEqual(errors, []);
       await page.close();
     }

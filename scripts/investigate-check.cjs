@@ -2,14 +2,11 @@
 // tests/test_investigate_browser.py. Argument: a board where both collectors stopped 10:00:03–10:00:09, the conveyor
 // then faulted 31 for 1 s (10:00:10–10:00:11) and stopped, and the robot died at 10:00:12 (Silent). Now is 10:00:13.
 const assert = require('node:assert/strict');
+const {guard} = require('./page-guard.cjs');
 const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
   const [board] = process.argv.slice(2);
   const browser = await chromium.launch({headless: true});
-  const noCause = async page => {
-    const body = await page.locator('body').innerText();
-    for (const word of [/caused/i, /because/i, /root cause/i, /→/]) assert.doesNotMatch(body, word);
-  };
   try {
     for (const viewport of [{width: 1440, height: 1000}, {width: 390, height: 844}]) {
       const page = await browser.newPage({viewport});
@@ -51,9 +48,7 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
         for (const fill of await gaps.evaluateAll(nodes => nodes.map(n => getComputedStyle(n).fill)))
           assert.match(fill, /url\(/, 'gap is a hatch pattern');
         assert.match(await page.locator('#tl-sr').textContent(), /cross-hatched on every lane/);
-        await noCause(page);
-        assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-               'no horizontal scroll at ' + viewport.width + ' px');
+        await guard(page);
       };
       await view();
 
@@ -63,6 +58,8 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
       await shared.goto(url.href);
       await shared.locator('#tl [data-cursor]').waitFor();
       assert.equal(await shared.locator('#tl [data-cursor]').getAttribute('data-cursor'), '2026-11-05T10:00:10+00:00');
+      await shared.locator('#tab-raw').click();
+      await guard(shared); // raw reports open
       await shared.close();
 
       // Back to the board keeps the filter.
@@ -79,7 +76,7 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
       assert.equal(await page.locator('#tl [data-cursor]').getAttribute('data-cursor'), '2026-11-05T10:00:12+00:00');
       assert.match(await page.locator('#d-change').innerText(), /Silent at 10:00:12/);
       assert.equal(await page.locator('#tl [data-lane="reported_state"] .f-silent').count(), 1);
-      await noCause(page);
+      await guard(page);
       assert.deepEqual(errors, []);
       await page.close();
     }
@@ -90,6 +87,7 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
     await page.locator('#inv-status h2').waitFor();
     assert.match(await page.locator('#inv-status').innerText(), /No change of sim at 2026-11-05T10:00:04\+00:00/);
     assert.equal(await page.locator('#tl svg').count(), 0);
+    await guard(page);
     await page.close();
     console.log('investigate check passed');
   } finally {

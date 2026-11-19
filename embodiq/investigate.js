@@ -182,7 +182,7 @@
     var A = ms(z.start), B = ms(z.end), until = ms(z.received_until), at = view.selected.at;
     var bot = top + z.machines.length * PT, H = bot + 24;
     function x(iso) { return LX + (ms(iso) - A) / (B - A) * (RX - LX); }
-    var near = view.close_in_time.neighbours;
+    var near = view.close_in_time.neighbours, cx = x(at);
     var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc('Ten seconds around the cursor at ' +
       clock(at) + '. ' + (near.length ? near.map(function (n) { return n.name + ' ' + n.offset; }).join('; ') :
       'No other machine changed') + '.') + '">';
@@ -204,9 +204,11 @@
         s += '<rect x="' + x0.toFixed(1) + '" y="' + y + '" width="' + w.toFixed(1) + '" height="' + LH +
           '" class="f-' + cls + '"><title>' + esc(seg.label + ' · ' + clock(seg.start) + '–' + clock(seg.end)) +
           '</title></rect>';
-        if (w >= 90 && FILL[seg.state]) s += '<text x="' + (x0 + 8).toFixed(1) + '" y="' + (y + 14) + '" class="' +
-          (seg.state === 'Stopped' ? 'vs' : 'vt') + '">' +
-          esc(seg.state === 'Faulted' ? '! ' + seg.label.split(' · ')[0] : seg.state) + '</text>';
+        var text = seg.state === 'Faulted' ? '! ' + seg.label.split(' · ')[0] : seg.state;
+        var tx = x0 + 8, tw = text.length * 7 + 8;
+        if (tx < cx + 4 && tx + tw > cx - 4) tx = cx + 6; // kept off the cursor line; dropped when it does not fit
+        if (FILL[seg.state] && tx + tw <= x0 + w) s += '<text x="' + tx.toFixed(1) + '" y="' + (y + 14) +
+          '" class="' + (seg.state === 'Stopped' ? 'vs' : 'vt') + '">' + esc(text) + '</text>';
       });
       s += '</g>';
     });
@@ -215,12 +217,16 @@
       var nx = x(n.at);
       row = nx - lastX < 48 ? 1 - row : 0;
       lastX = nx;
+      // The label is centred on its line, but never crosses the cursor: it moves to the side the change is on.
+      var label = shortOffset(n), half = label.length * 3.8, lx = nx, anchor = 'middle';
+      if (nx >= cx && nx - half < cx + 4) { lx = cx + 4; anchor = 'start'; }
+      if (nx < cx && nx + half > cx - 4) { lx = cx - 4; anchor = 'end'; }
       s += '<line x1="' + nx.toFixed(1) + '" y1="' + (16 + row * 12) + '" x2="' + nx.toFixed(1) + '" y2="' + bot +
-        '" class="nbl"/><text x="' + nx.toFixed(1) + '" y="' + (13 + row * 12) + '" class="offl" ' +
-        'text-anchor="middle">' + esc(shortOffset(n)) + '</text>';
+        '" class="nbl"/><text x="' + lx.toFixed(1) + '" y="' + (13 + row * 12) + '" class="offl" ' +
+        'text-anchor="' + anchor + '">' + esc(label) + '</text>';
     });
-    var cx = x(at).toFixed(1);
-    return s + '<line x1="' + cx + '" y1="16" x2="' + cx + '" y2="' + bot + '" class="cursor-s"/></svg>';
+    return s + '<line x1="' + cx.toFixed(1) + '" y1="16" x2="' + cx.toFixed(1) + '" y2="' + bot +
+      '" class="cursor-s"/></svg>';
   }
 
   function closeInTime(view) {
@@ -350,7 +356,7 @@
       table.appendChild(el('thead')).appendChild(head);
       rows.forEach(function (row) {
         var tr = el('tr', row.late ? 'latr' : row.received_at === view.selected.at ? 'cur' : null);
-        var when = el('td', 'mono'), link = el('a', null, stamp(row.received_at));
+        var when = el('td', 'mono link'), link = el('a', null, stamp(row.received_at));
         link.href = row.inspect;
         when.appendChild(link);
         tr.appendChild(when);

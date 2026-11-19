@@ -2,6 +2,7 @@
 // Arguments: a board with both demo machines, then boards that are starting up, have no data, and whose
 // evidence database is unavailable.
 const assert = require('node:assert/strict');
+const {guard} = require('./page-guard.cjs');
 const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
   const [board, starting, noData, unavailable] = process.argv.slice(2);
@@ -61,16 +62,25 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
       assert.match(await filt.innerText(), /No machines are Running right now\. 0 of 2\./);
       assert.equal(await page.locator('.tile[data-match="true"]').count(), 0);
       assert.equal(await tiles.count(), 2, 'a zero-match filter hides nothing');
+      await guard(page);
       await card('Running').press('Enter');
       assert.equal(await card('Running').getAttribute('aria-pressed'), 'false');
       assert.match(await filt.innerText(), /Showing all 2 machines/);
       assert.equal(await page.locator('.tile[data-match]').count(), 0);
-      assert((await card('Silent').boundingBox()).height >= 44, 'cards are 44 px targets');
-      const body = await page.locator('body').innerText();
-      assert.equal((body.match(/Times in UTC/g) || []).length, 1, 'one time zone, stated once');
-      for (const word of [/caused/i, /because/i, /root cause/i, /→/]) assert.doesNotMatch(body, word);
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-             'no horizontal scroll at ' + viewport.width + ' px');
+      await guard(page);
+      // Keyboard focus on a strip mark or a tile survives the 2 s redraw, still visible.
+      const focused = () => page.evaluate(() => {
+        const n = document.activeElement;
+        return n.matches(':focus-visible') ? [n.className, n.dataset.machine, n.dataset.changedAt].join(' ') : 'lost';
+      });
+      for (const target of [conveyor.locator('.strip .seg').last(), robot.locator('.t-open')]) {
+        await page.keyboard.press('Shift');
+        await target.focus();
+        const before = await focused();
+        assert.notEqual(before, 'lost');
+        await page.waitForTimeout(2500);
+        assert.equal(await focused(), before, 'focus kept across a poll');
+      }
       await page.waitForTimeout(4500);
       assert(polls >= 3, 'polls every 2 s, saw ' + polls + ' requests');
       assert.deepEqual(errors, []);
@@ -83,6 +93,7 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
       await page.locator('#live-status h2').waitFor();
       assert.match(await page.locator('#live-status').innerText(), heading);
       assert.equal(await page.locator('.tile').count(), 0);
+      await guard(page);
       await page.close();
     }
     console.log('live board check passed');

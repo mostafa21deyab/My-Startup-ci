@@ -60,7 +60,7 @@ h1{font-size:22px;margin:0 0 12px}
 .tile[data-match="false"]{opacity:.35}
 .tile{position:relative;display:flex;background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden;min-height:44px}
 .tile>.sw{width:22px;flex:none;display:flex;align-items:center;justify-content:center}
-.t-body{display:flex;flex-direction:column;padding:6px 10px;min-width:0;flex:1}
+.t-body{display:flex;flex-direction:column;padding:6px 10px 10px;min-width:0;flex:1}
 .t-name{font-weight:650;font-size:15px;overflow-wrap:anywhere}
 /* the machine name opens Investigate; its hit area covers the tile, strip marks sit above it */
 .t-open{color:inherit;text-decoration:none}
@@ -101,6 +101,9 @@ h1{font-size:22px;margin:0 0 12px}
 /* 15-min state strips: the server sends segments; marks are never narrower than 4 px */
 .strip{position:relative;z-index:1;height:14px;margin:5px 0 2px;background:#fff;box-shadow:inset 0 0 0 1px var(--line)}
 .seg{position:absolute;top:0;bottom:0;cursor:pointer}
+/* a mark's target is 44 px tall (14 px mark + 20 px above + 10 px below); the focused mark sits on top */
+.seg::before{content:"";position:absolute;left:0;right:0;top:-20px;bottom:-10px}
+.seg:focus-visible{z-index:5}
 .s-run{background:var(--run)}
 .s-stop{background:repeating-linear-gradient(0deg,var(--stop) 0 3px,var(--stop-soft) 3px 6px)}
 .s-fault{background:var(--fault);z-index:3}

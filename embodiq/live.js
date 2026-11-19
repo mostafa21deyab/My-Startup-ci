@@ -187,7 +187,7 @@
     });
     var byId = {};
     board.machines.forEach(function (m) { byId[m.id] = m; });
-    var machines = document.getElementById('machines');
+    var machines = document.getElementById('machines'), kept = focusKey(machines);
     machines.replaceChildren.apply(machines, ready ? board.areas.map(function (a) {
       return area(a, byId, board.generated_at, board.window);
     }) : []);
@@ -195,6 +195,25 @@
       clock(board.window.start) + '–' + clock(board.window.end);
     document.getElementById('strip-key').hidden = !ready;
     applyFilter(board);
+    refocus(machines, kept);
+  }
+
+  // A redraw replaces the tiles, so keyboard focus moves to the same mark or tile link in the new board; when that
+  // change is no longer drawn, to the machine's tile link.
+  function focusKey(machines) {
+    var n = document.activeElement;
+    if (!machines.contains(n) || !n.dataset.machine) return null;
+    return {machine: n.dataset.machine, at: n.dataset.changedAt, seg: n.classList.contains('seg')};
+  }
+
+  function refocus(machines, key) {
+    if (!key) return;
+    var links = [].filter.call(machines.querySelectorAll('a[data-machine]'), function (a) {
+      return a.dataset.machine === key.machine;
+    });
+    var same = links.filter(function (a) { return a.classList.contains('seg') === key.seg && a.dataset.changedAt === key.at; });
+    var next = same[0] || links.filter(function (a) { return a.classList.contains('t-open'); })[0];
+    if (next) next.focus({preventScroll: true});
   }
 
   var FILTERS = [].map.call(document.querySelectorAll('.card[data-f]'), function (card) { return card.dataset.f; });

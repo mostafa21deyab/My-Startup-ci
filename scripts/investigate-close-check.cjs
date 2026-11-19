@@ -1,15 +1,16 @@
 // Served Chromium check of Investigate's close-in-time panel and ±5 s zoom (desktop and 390 px), run by
 // tests/test_investigate_close_browser.py. Argument: a board where the robot faulted 17 at 10:00:30, the conveyor
-// faulted 31 at 10:00:31, cleared at 10:00:34.5 and stopped at 10:00:37. Now is 10:00:40.
+// faulted 31 at 10:00:31, cleared at 10:00:34.5 and stopped at 10:00:37; then a board where the conveyor faulted
+// 0.1 s and cleared 0.3 s after the robot. Now is 10:00:40.
 const assert = require('node:assert/strict');
+const {guard} = require('./page-guard.cjs');
 const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
-  const [board] = process.argv.slice(2);
+  const [board, near] = process.argv.slice(2);
   const browser = await chromium.launch({headless: true});
   const open = (machine, at) => board + '/investigate?machine=' + machine + '&at=' + encodeURIComponent(at) + '&f=Faulted';
   const noCause = async page => {
-    const body = await page.locator('body').innerText();
-    for (const word of [/caused/i, /because/i, /root cause/i, /→/, /←/, /⇒/]) assert.doesNotMatch(body, word);
+    await guard(page);
     const close = await page.locator('#close').innerText() + await page.locator('#zoom').textContent();
     assert.doesNotMatch(close, /\bbefore\b|\bafter\b|\bthen\b|\bled to\b/i);
   };
@@ -49,8 +50,6 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
       const box = await fault.boundingBox();
       assert(box && box.width >= 4, 'fault mark visible in zoom: ' + JSON.stringify(box));
       await noCause(page);
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-             'no horizontal scroll at ' + viewport.width + ' px');
 
       // Put the cursor on the neighbour: the offset is signed from the new selection, and the filter is kept.
       await items.nth(0).locator('a').click();
@@ -70,6 +69,12 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
       assert.equal(await page.locator('#c-n').innerText(), '0 other machines');
       assert.equal(await page.locator('#zoom [data-zoom-machine]').count(), 1);
       await noCause(page);
+
+      // Changes 0.1 s and 0.3 s from the cursor: offset labels stay beside the cursor line, never across it.
+      await page.goto(near + '/investigate?machine=robot-sim&at=' + encodeURIComponent('2026-11-05T10:00:30+00:00'));
+      await page.locator('#close li').nth(1).waitFor();
+      assert.deepEqual(await page.locator('#zoom .offl').allTextContents(), ['+0.1 s', '+0.3 s']);
+      await guard(page);
       assert.deepEqual(errors, []);
       await page.close();
     }

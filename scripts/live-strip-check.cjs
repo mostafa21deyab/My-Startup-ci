@@ -3,6 +3,7 @@
 // then faulted for 1 s (10:00:10–10:00:11) and stopped, and the robot died at 10:00:12 (Silent); (2) a board where
 // the conveyor ends Running.
 const assert = require('node:assert/strict');
+const {guard} = require('./page-guard.cjs');
 const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
   const [board, running] = process.argv.slice(2);
@@ -48,10 +49,7 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
       assert.match(await key.innerText(), /Silent · bold hatch, outlined/);
       assert.match(await key.innerText(), /Embodiq not listening · fine cross-hatch/);
 
-      const body = await page.locator('body').innerText();
-      for (const word of [/caused/i, /because/i, /root cause/i, /→/]) assert.doesNotMatch(body, word);
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-             'no horizontal scroll at ' + viewport.width + ' px');
+      await guard(page);
       assert.deepEqual(errors, []);
       await page.close();
     }

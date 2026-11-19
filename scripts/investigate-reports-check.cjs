@@ -3,18 +3,14 @@
 // stopped 10:00:03–10:00:09 and the robot's two held reports (claimed 10:00:04 and 10:00:06) arrived late at
 // 10:00:10. Case busy: the conveyor sent 505 reports in the window, more than one page of 500.
 const assert = require('node:assert/strict');
+const {guard} = require('./page-guard.cjs');
 const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
   const [kind, board] = process.argv.slice(2);
   const browser = await chromium.launch({headless: true});
   const open = (board, machine, at) =>
     board + '/investigate?machine=' + machine + '&at=' + encodeURIComponent(at);
-  const checks = async page => {
-    const body = await page.locator('body').innerText();
-    for (const word of [/caused/i, /because/i, /root cause/i, /→/]) assert.doesNotMatch(body, word);
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-           'no horizontal scroll at ' + page.viewportSize().width + ' px');
-  };
+  const checks = guard;
   const cases = {
     held: async page => {
       // Late reports: hollow marks on their own lane at the claimed time; the gap stays hatched under them.
@@ -40,6 +36,7 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
       }), 'late marks drawn over the hatch');
       assert.match(await page.locator('.legend').innerText(), /Late report · time not verified/);
       assert.equal(await page.locator('#trunc .trunc').count(), 0);
+      await checks(page);
 
       // Raw reports: one click; received and claimed time in separate columns; late reports marked.
       await page.locator('#tab-raw').click();
@@ -69,6 +66,7 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
                    /Showing newest 500 reports\. Older ones in this window not shown\.\s*Load more/);
       assert.equal(await page.locator('#tl .f-gap, #tl .f-silent').count(), 0, 'truncation is never a gap');
       assert.equal(await page.locator('#tl [data-lane="late_reports"]').count(), 0);
+      await checks(page);
       await page.locator('#tab-raw').click();
       assert.equal(await page.locator('#p-raw tbody tr').count(), 500);
       await notice.getByRole('button', {name: 'Load more'}).click();
