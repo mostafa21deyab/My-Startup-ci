@@ -14,7 +14,7 @@ import pytest
 import embodiq.investigation as investigation
 import embodiq.robot_store as robot_storage
 import embodiq.store as storage
-from embodiq.robot_store import HOST_CONNECTED, ROBOT_DEATH, RobotStore
+from embodiq.robot_store import HOST_CONNECTED, HOST_INTERRUPTED, HOST_STOPPED, ROBOT_DEATH, RobotStore
 from embodiq.store import Store
 from test_combined_timeline import observe, robot_report
 from test_dashboard import dashboard
@@ -162,6 +162,43 @@ def test_a_machine_we_no_longer_hear_is_silent_not_stopped(tmp_path, monkeypatch
         assert machine["last_heard"] == "2026-11-05T10:00:01+00:00"
 
 
+RUNNING_BOTH = dict(
+    conveyor=[("2026-11-05T10:00:01+00:00", "Running", True), ("2026-11-05T10:00:01+00:00", "FaultCode", 0)],
+    robot=[("2026-11-05T10:00:01+00:00", "picking", 0)])
+
+
+def diagnose(path, clock, at, conveyor=(), robot=()):
+    """Collection diagnostics at one pinned time: conveyor kinds through Store, robot kinds through RobotStore."""
+    conveyor_store, robot_store = Store(path), RobotStore(path)
+    clock.at(at)
+    for kind in conveyor:
+        conveyor_store.diagnostic("sim", CONVEYOR_ENDPOINT, kind, "fixture", "opc-session")
+    for kind in robot:
+        robot_store.diagnostic("robot-sim", ROBOT_ENDPOINT, kind, "fixture", "mqtt-session")
+    conveyor_store.close()
+    robot_store.close()
+
+
+def test_our_open_outage_is_one_not_listening_interval_and_no_machine_is_silent(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(path, clock, **RUNNING_BOTH)
+    diagnose(path, clock, "2026-11-05T10:00:03+00:00", conveyor=["collector_stopped"], robot=[HOST_STOPPED])
+    clock.at("2026-11-05T10:00:20+00:00")
+    with dashboard(path) as url:
+        board = live(url)
+    assert board["not_listening"] == [{
+        "start": "2026-11-05T10:00:03+00:00", "end": None, "open": True, "sources": ["robot-sim", "sim"],
+        "label": "Embodiq not listening 10:00:03–now"}]
+    for machine in board["machines"]:
+        assert machine["reporting_status"] == "Not listening"
+        assert (machine["reported_state"], machine["last_reported_state"], machine["stale"]) == (
+            "Unknown", "Running", True)
+        assert machine["label"] == "Embodiq not listening · last said Running · stale"
+        assert machine["since"] == "2026-11-05T10:00:03+00:00"
+    assert not [m for m in board["machines"] if m["reporting_status"] == "Silent"]
+
+
 def test_startup_no_data_unavailable_database_and_bad_parameters_are_distinct(tmp_path, monkeypatch):
     Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
     missing, empty, started, broken = (tmp_path / name for name in ("missing", "empty", "started", "broken"))
@@ -188,3 +225,93 @@ def test_startup_no_data_unavailable_database_and_bad_parameters_are_distinct(tm
             urlopen(url + "/api/live")
     assert error.value.code == 503
     assert json.load(error.value) == {"error": "Evidence database unavailable"}
+
+
+def test_a_robot_death_makes_only_the_robot_silent_with_its_last_state_stale(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(path, clock, conveyor=RUNNING_BOTH["conveyor"], robot=[("2026-11-05T10:00:01+00:00", "faulted", 17)])
+    diagnose(path, clock, "2026-11-05T10:00:03+00:00", robot=[ROBOT_DEATH])
+    clock.at("2026-11-05T10:00:04+00:00")
+    with dashboard(path) as url:
+        board = live(url)
+    assert board["not_listening"] == []
+    conveyor, robot = machines(board)["sim"], machines(board)["robot-sim"]
+    assert (conveyor["reporting_status"], conveyor["reported_state"], conveyor["stale"]) == (
+        "Reporting", "Running", False)
+    assert (robot["reporting_status"], robot["reported_state"], robot["fault_code"]) == ("Silent", "Unknown", None)
+    assert (robot["last_reported_state"], robot["stale"], robot["last_heard"]) == (
+        "Faulted", True, "2026-11-05T10:00:01+00:00")
+    assert robot["label"] == "Silent · last said Faulted · stale"
+    assert robot["since"] == "2026-11-05T10:00:03+00:00"
+
+
+def test_one_lost_source_is_silent_but_losing_every_source_at_once_is_our_outage(tmp_path, monkeypatch):
+    one, every = tmp_path / "one.sqlite", tmp_path / "every.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    for path in (one, every):
+        record(path, clock, **RUNNING_BOTH)
+        diagnose(path, clock, "2026-11-05T10:00:03+00:00", conveyor=["coverage_interrupted"])
+    diagnose(every, clock, "2026-11-05T10:00:04+00:00", robot=[HOST_INTERRUPTED])
+    clock.at("2026-11-05T10:00:05+00:00")
+    with dashboard(one) as url:
+        single = live(url)
+    with dashboard(every) as url:
+        both = live(url)
+    assert single["not_listening"] == []
+    assert [(m["id"], m["reporting_status"]) for m in single["machines"]] == [
+        ("sim", "Silent"), ("robot-sim", "Reporting")]
+    assert machines(single)["sim"]["label"] == "Silent · last said Running · stale"
+    assert both["not_listening"] == [{
+        "start": "2026-11-05T10:00:04+00:00", "end": None, "open": True, "sources": ["robot-sim", "sim"],
+        "label": "Embodiq not listening 10:00:04–now"}]  # from the moment both were unreachable
+    assert {m["reporting_status"] for m in both["machines"]} == {"Not listening"}
+
+
+def test_a_past_outage_of_both_collectors_is_one_closed_interval_and_machines_report_again(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(path, clock, **RUNNING_BOTH)
+    diagnose(path, clock, "2026-11-05T10:00:03+00:00", conveyor=["collector_stopped"])
+    diagnose(path, clock, "2026-11-05T10:00:03.500000+00:00", robot=[HOST_STOPPED])
+    diagnose(path, clock, "2026-11-05T10:00:08+00:00", conveyor=["collector_started", "connection_started"])
+    diagnose(path, clock, "2026-11-05T10:00:09+00:00", conveyor=["subscribed", "collector_heartbeat"],
+             robot=[HOST_CONNECTED])
+    clock.at("2026-11-05T10:00:10+00:00")
+    with dashboard(path) as url:
+        board = live(url)
+    assert board["not_listening"] == [{
+        "start": "2026-11-05T10:00:03+00:00", "end": "2026-11-05T10:00:09+00:00", "open": False,
+        "sources": ["robot-sim", "sim"], "label": "Embodiq not listening 10:00:03–10:00:09"}]
+    assert {(m["reporting_status"], m["reported_state"], m["stale"]) for m in board["machines"]} == {
+        ("Reporting", "Running", False)}
+
+
+def test_one_collector_down_names_its_machines_and_a_stopped_heartbeat_is_our_side(tmp_path, monkeypatch):
+    robot_down, crashed = tmp_path / "robot-down.sqlite", tmp_path / "crashed.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(robot_down, clock, **RUNNING_BOTH)
+    diagnose(robot_down, clock, "2026-11-05T10:00:03+00:00", robot=[HOST_INTERRUPTED])
+    clock.at("2026-11-05T10:00:04+00:00")
+    with dashboard(robot_down) as url:
+        board = live(url)
+    assert [(o["sources"], o["label"]) for o in board["not_listening"]] == [
+        (["robot-sim"], "Embodiq not listening to robot-sim 10:00:03–now")]
+    assert [(m["id"], m["reporting_status"]) for m in board["machines"]] == [
+        ("sim", "Reporting"), ("robot-sim", "Not listening")]
+    clock.at("2026-11-05T10:00:00+00:00")
+    record(crashed, clock, **RUNNING_BOTH)
+    clock.at("2026-11-05T10:00:20+00:00")  # the conveyor collector's last heartbeat was at 10:00:00
+    with dashboard(crashed) as url:
+        board = live(url)
+    assert [(o["sources"], o["start"], o["open"]) for o in board["not_listening"]] == [
+        (["sim"], "2026-11-05T10:00:00+00:00", True)]
+    assert machines(board)["sim"]["label"] == "Embodiq not listening · last said Running · stale"
+    assert machines(board)["robot-sim"]["reporting_status"] == "Reporting"
+    diagnose(crashed, clock, "2026-11-05T10:00:20+00:00", conveyor=["collector_started", "connection_started"])
+    diagnose(crashed, clock, "2026-11-05T10:00:21+00:00", conveyor=["subscribed", "collector_heartbeat"])
+    clock.at("2026-11-05T10:00:22+00:00")  # restarted with no stop recorded: unknown since its last activity
+    with dashboard(crashed) as url:
+        board = live(url)
+    assert [o["label"] for o in board["not_listening"]] == ["Embodiq not listening to sim 10:00:00–10:00:20"]
+    assert machines(board)["sim"]["reporting_status"] == "Reporting"

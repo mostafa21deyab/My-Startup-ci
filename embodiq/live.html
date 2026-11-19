@@ -47,7 +47,29 @@ h1{font-size:22px;margin:0 0 12px}
 .tile[data-state="Stopped"]{background:#f6efe0}
 .tile[data-state="Stopped"] .t-main{color:#6e4f12;font-weight:600}
 .tile[data-reporting="Silent"]{border:2.5px solid var(--silent);background:repeating-linear-gradient(45deg,#fff 0 9px,#e6e7e9 9px 12px)}
+/* our outage: fine cross-hatch, no outline (a Silent machine is a bold hatch with a strong outline) */
+.outage{display:flex;align-items:center;gap:16px;padding:0 20px 0 0;min-height:46px;background:#3a3f47;color:#fff;border-bottom:3px solid #1b1f24}
+.xh,.tile[data-reporting="Not listening"] .sw{background:repeating-linear-gradient(45deg,transparent 0 5px,#9aa0a8 5px 6px),repeating-linear-gradient(-45deg,transparent 0 5px,#9aa0a8 5px 6px),#3a3f47}
+.outage .xh{align-self:stretch;width:64px;flex:none}
+.o-text{display:flex;flex-direction:column;gap:2px;padding:6px 0;min-width:0}
+.outage strong{font-size:16px;overflow-wrap:anywhere}
+.o-sub{color:#d5d8dc;font-size:14px}
+.tile[data-reporting="Not listening"]{background:repeating-linear-gradient(45deg,transparent 0 6px,#d3d6da 6px 7px),repeating-linear-gradient(-45deg,transparent 0 6px,#d3d6da 6px 7px),var(--panel)}
+.lastheard{margin:0 0 16px;background:#fff;border:2px solid var(--silent);border-radius:6px}
+.lastheard h2{font-size:15px;margin:0;padding:8px 12px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}
+.lastheard h2 .sw{width:18px;height:18px;border-radius:2px;flex:none}
+.scroll-x{overflow-x:auto}
+.lastheard table{border-collapse:collapse;width:100%}
+.lastheard th,.lastheard td{text-align:left;padding:7px 12px;font-size:14px;border-bottom:1px solid #e3e5e8;white-space:nowrap}
+.lastheard th{font-weight:600;color:var(--ink-3);font-size:13px}
+.lastheard tr:last-child td{border-bottom:0}
+.stale{display:inline-block;border:1px dashed var(--ink-2);border-radius:3px;padding:0 6px;font-size:13px;color:var(--ink-2)}
 .foot{margin-top:24px;font-size:14px;color:var(--ink-3)}
+@media (max-width:600px){
+  .outage{flex-wrap:wrap;padding:8px 16px;gap:4px 12px}
+  .outage .xh{display:none}
+  .lastheard th,.lastheard td{padding:7px 8px}
+}
 </style>
 </head>
 <body>
@@ -56,9 +78,21 @@ h1{font-size:22px;margin:0 0 12px}
   <nav class="nav" aria-label="Main"><a href="/live" aria-current="page">Live</a><a href="/evidence">Evidence</a></nav>
   <div class="meta"><span id="updated" aria-live="polite">Loading…</span><span>Times in UTC</span><span class="pill">Read-only</span></div>
 </header>
+<div id="outage" class="outage" role="status" hidden>
+  <span class="xh" aria-hidden="true"></span>
+  <div class="o-text"><span id="outage-labels"></span>
+    <span class="o-sub">Our collector received no reports in this interval. This is not a machine event; machines are not counted as Silent for it.</span></div>
+</div>
 <main class="board" aria-labelledby="live-h">
   <h1 id="live-h">Live</h1>
   <section id="live-status" class="status" role="status" hidden></section>
+  <section id="last-heard" class="lastheard" aria-labelledby="lh-h" hidden>
+    <h2 id="lh-h"><span class="sw sw-Unknown" aria-hidden="true"></span><span id="lh-title"></span></h2>
+    <div class="scroll-x"><table>
+      <thead><tr><th scope="col">Machine</th><th scope="col">Area</th><th scope="col">Last heard</th><th scope="col">Last reported state</th><th scope="col">Value</th></tr></thead>
+      <tbody id="lh-rows"></tbody>
+    </table></div>
+  </section>
   <div id="machines" class="tiles"></div>
   <p class="foot">Embodiq shows what machines report. It does not establish why.</p>
 </main>

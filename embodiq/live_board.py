@@ -8,7 +8,13 @@ Reported state rules (glossary terms):
 - not moving with no fault (including a robot's own `idle` or `stopped`) is Stopped, in the machine's own word;
 - moving with no fault is Running;
 - anything else (missing, unusable or unrecognised values) is Unknown.
-Reporting status: not connected is Silent; connected with no report in the window is Quiet; otherwise Reporting.
+Reporting status: connected with no report in the window is Quiet; connected otherwise is Reporting. Not connected
+splits by side:
+- collector side (Embodiq stopped, lost its broker connection or stopped heartbeating, or lost every source at once)
+  is an "Embodiq not listening" interval; machines it covers are Not listening, never Silent for that reason alone;
+- machine side (robot death, sequence gap, no valid birth, a lost connection to one source) is Silent on that
+  machine only.
+A machine that is Silent or Not listening has reported state Unknown; what it last said is kept and marked stale.
 "Since" and "last heard" use Embodiq's receive time, the only clock shared by both sources.
 """
 
@@ -36,28 +42,145 @@ def live_board(path, minutes=WINDOW_MINUTES):
     assessment = live_assessment(path, True)
     now = assessment["checked_at"]
     start = instant(now) - timedelta(minutes=minutes)
-    connected = {(s["source"], s["endpoint"]) for s in assessment["sources"]
-                 if s["collection"]["state"] == "connected"}
+    collection = {(s["source"], s["endpoint"]): s["collection"]["state"] for s in assessment["sources"]}
     with closing(connect_readonly(path)) as db:
         db.execute("BEGIN")
-        result = [_conveyor(db, source, endpoint, (source, endpoint) in connected, start)
-                  for source, endpoint in db.execute(
-                      "SELECT source, endpoint FROM observations UNION SELECT source, endpoint FROM "
-                      f"collection_diagnostics WHERE {NOT_MQTT} ORDER BY source, endpoint")]
+        result = []
+        for source, endpoint in db.execute(
+                "SELECT source, endpoint FROM observations UNION SELECT source, endpoint FROM "
+                f"collection_diagnostics WHERE {NOT_MQTT} ORDER BY source, endpoint").fetchall():
+            state = collection.get((source, endpoint))
+            result.append((_conveyor(db, source, endpoint, state == "connected", start),
+                           _opc_spans(db, source, endpoint, state)))
         robots = _robot_sources(db)
         if robots:
             coverage = robot_coverage(path)
-            result += [_robot(db, source, endpoint, _robot_connected(coverage, source, endpoint), start)
-                       for source, endpoint in robots]
-    status = "ok" if any(machine["last_heard"] for machine in result) else "no_data"
-    return _board(status, now, minutes, result)
+            for source, endpoint in robots:
+                spans = [_span(gap["start"], gap["end"], "machine" if gap["scope"] == "robot" else "collector")
+                         for gap in coverage["gaps"] if (gap["source"], gap["endpoint"]) == (source, endpoint)]
+                result.append((_robot(db, source, endpoint, _robot_connected(coverage, source, endpoint), start),
+                               spans))
+    outages = _not_listening(result, start)
+    machines = [_status(machine, spans, outages) for machine, spans in result]
+    status = "ok" if any(machine["last_heard"] for machine in machines) else "no_data"
+    return _board(status, now, minutes, machines, outages)
 
 
-def _board(status, now, minutes, machines):
+def _board(status, now, minutes, machines, outages=()):
     start = instant(now) - timedelta(minutes=minutes)
     return {"status": status, "generated_at": now, "time_zone": TIME_ZONE,
             "window": {"start": start.isoformat(), "end": instant(now).isoformat(), "minutes": minutes},
-            "machines": machines}
+            "not_listening": list(outages), "machines": machines}
+
+
+def _span(start, end, side):
+    """A period a source was not connected: "collector" (ours), "lost" (its connection) or "machine" (robot gap)."""
+    return {"start": start, "end": end, "side": side}
+
+
+def _opc_spans(db, source, endpoint, state):
+    """Lost and collector-side spans of one OPC UA source, from its collection diagnostics in record order."""
+    spans, lost, stopped, seen = [], None, None, False
+
+    def activity_before(row_id):
+        row = db.execute("SELECT recorded_at FROM collection_diagnostics WHERE source=? AND endpoint=? AND id<? "
+                         "ORDER BY id DESC LIMIT 1", (source, endpoint, row_id)).fetchone()
+        return row[0] if row else None
+
+    for row in db.execute("SELECT id, kind, recorded_at FROM collection_diagnostics WHERE source=? AND endpoint=? "
+                          "AND kind IN ('collector_started','connection_started','subscribed',"
+                          "'coverage_interrupted','collector_stopped') ORDER BY id", (source, endpoint)).fetchall():
+        kind, at = row["kind"], row["recorded_at"]
+        if kind == "coverage_interrupted" and not (lost or stopped):
+            lost = _span(at, None, "lost")
+            spans.append(lost)
+        elif kind == "collector_stopped":
+            if lost:
+                lost["end"], lost = at, None
+            if not stopped:
+                stopped = _span(at, None, "collector")
+                spans.append(stopped)
+        elif kind == "collector_started":
+            if stopped:
+                stopped["end"], stopped = at, None
+            elif seen:  # the previous collector ended without recording a stop: unknown since its last activity
+                last = activity_before(row["id"]) or at
+                if lost:
+                    lost["end"], lost = last, None
+                spans.append(_span(last, at, "collector"))
+        elif kind == "subscribed":
+            for span in (lost, stopped):
+                if span:
+                    span["end"] = at
+            lost = stopped = None
+        seen = True
+    if state == "stale" and not (lost or stopped):  # Embodiq stopped heartbeating: our side, not the machine's
+        last = db.execute("SELECT recorded_at FROM collection_diagnostics WHERE source=? AND endpoint=? "
+                          "ORDER BY id DESC LIMIT 1", (source, endpoint)).fetchone()
+        spans.append(_span(last[0], None, "collector"))
+    return spans
+
+
+def _not_listening(result, window_start):
+    """Merged collector-side intervals, plus periods when every source (two or more) was unreachable at once."""
+    everyone = {machine["id"] for machine, _ in result}
+    pieces = [(span["start"], span["end"], {machine["id"]}) for machine, spans in result
+              for span in spans if span["side"] == "collector"]
+    if len(result) >= 2:
+        shared = [(span["start"], span["end"]) for span in result[0][1] if span["side"] != "machine"]
+        for _, spans in result[1:]:
+            shared = [(max(a0, b0, key=instant), _earliest(a1, b1)) for a0, a1 in shared
+                      for b0, b1 in ((span["start"], span["end"]) for span in spans if span["side"] != "machine")
+                      if _before(a0, b1) and _before(b0, a1)]
+        pieces += [(start, end, set(everyone)) for start, end in shared]
+    merged = []
+    for start, end, sources in sorted(pieces, key=lambda piece: instant(piece[0])):
+        if merged and _before(start, merged[-1]["end"], strict=False):
+            last = merged[-1]
+            last["end"] = None if last["end"] is None or end is None else max(last["end"], end, key=instant)
+            last["sources"] |= sources
+        else:
+            merged.append({"start": start, "end": end, "sources": set(sources)})
+    outages = []
+    for item in merged:
+        if item["end"] is not None and instant(item["end"]) < window_start:
+            continue
+        scope = "" if item["sources"] == everyone else " to " + ", ".join(sorted(item["sources"]))
+        until = _clock(item["end"]) if item["end"] else "now"
+        outages.append({"start": item["start"], "end": item["end"], "open": item["end"] is None,
+                        "sources": sorted(item["sources"]),
+                        "label": f"Embodiq not listening{scope} {_clock(item['start'])}–{until}"})
+    return outages
+
+
+def _before(a, b, strict=True):
+    """Whether time a is before b; None is an open end, after every time."""
+    if b is None:
+        return True
+    return instant(a) < instant(b) if strict else instant(a) <= instant(b)
+
+
+def _earliest(a, b):
+    return b if a is None else a if b is None else min(a, b, key=instant)
+
+
+def _clock(moment):
+    return instant(moment).strftime("%H:%M:%S")
+
+
+def _status(machine, spans, outages):
+    """A connected machine keeps its status; any other is Not listening (our outage) or Silent, and stale."""
+    if machine.pop("connected"):
+        return machine
+    ours = next((o for o in outages if o["open"] and machine["id"] in o["sources"]), None)
+    own = next((span for span in reversed(spans) if span["end"] is None), None)
+    last = machine["last_reported_state"]
+    word = "Embodiq not listening" if ours else "Silent"
+    machine.update(reported_state="Unknown", fault_code=None, motion_note=None, own_word=None,
+                   reporting_status="Not listening" if ours else "Silent", stale=last is not None,
+                   since=(ours or own or {}).get("start"),
+                   label=f"{word} · last said {last} · stale" if last else f"{word} · no reports yet")
+    return machine
 
 
 def _collecting(path):
@@ -140,11 +263,8 @@ def _machine(kind, source, history, last_heard, connected, start):
         if (state["reported_state"], state["fault_code"]) != (current["reported_state"], current["fault_code"]):
             break
         since = received_at
-    if not connected:
-        reporting = "Silent"
-    elif last_heard and instant(last_heard) >= start:
-        reporting = "Reporting"
-    else:
-        reporting = "Quiet"
+    reporting = "Reporting" if last_heard and instant(last_heard) >= start else "Quiet"
     return {"id": source, "name": source, "source_kind": kind, "source_label": SOURCES[kind]["source_label"],
-            **current, "since": since, "reporting_status": reporting, "last_heard": last_heard}
+            **current, "since": since, "reporting_status": reporting, "last_heard": last_heard,
+            "last_reported_state": current["reported_state"] if last_heard else None, "stale": False,
+            "connected": connected}

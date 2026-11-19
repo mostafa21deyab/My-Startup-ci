@@ -12,7 +12,8 @@
     unreachable: ['Embodiq is not reachable',
                   'The Live board cannot reach Embodiq, so no machine states are shown. Retrying every 2 s.']
   };
-  var REPORTING = {Reporting: 'Reporting', Quiet: 'Quiet · connected, no changes', Silent: 'Silent'};
+  var REPORTING = {Reporting: 'Reporting', Quiet: 'Quiet · connected, no changes', Silent: 'Silent',
+                   'Not listening': 'Embodiq not listening'};
 
   function clock(iso) { return iso ? new Date(iso).toISOString().slice(11, 19) : '—'; }
 
@@ -43,7 +44,7 @@
     body.appendChild(el('span', 't-src', machine.source_label));
     body.appendChild(el('span', 't-main', machine.label));
     var sub = [];
-    if (machine.since && machine.reporting_status !== 'Silent') sub.push('for ' + duration(machine.since, now));
+    if (machine.since && !machine.stale) sub.push('for ' + duration(machine.since, now));
     sub.push(REPORTING[machine.reporting_status] || machine.reporting_status);
     sub.push('last heard ' + clock(machine.last_heard));
     body.appendChild(el('span', 't-sub', sub.join(' · ')));
@@ -62,10 +63,37 @@
     status.hidden = !kind;
   }
 
+  // One band for our own outage, whatever the number of machines it covers.
+  function outage(intervals) {
+    var labels = document.getElementById('outage-labels');
+    labels.replaceChildren.apply(labels, intervals.map(function (o) { return el('strong', null, o.label); }));
+    document.getElementById('outage').hidden = !intervals.length;
+  }
+
+  function lastHeard(silent) {
+    document.getElementById('lh-title').textContent =
+      'Last heard · ' + silent.length + ' Silent machine' + (silent.length === 1 ? '' : 's');
+    var rows = document.getElementById('lh-rows');
+    rows.replaceChildren.apply(rows, silent.map(function (m) {
+      var row = el('tr');
+      var area = [m.area, m.line].filter(Boolean).join(' · ') || 'Unassigned';
+      [m.name, area, clock(m.last_heard), m.last_reported_state || '—'].forEach(function (text) {
+        row.appendChild(el('td', null, text));
+      });
+      var value = el('td');
+      if (m.stale) value.appendChild(el('span', 'stale', 'stale'));
+      row.appendChild(value);
+      return row;
+    }));
+    document.getElementById('last-heard').hidden = !silent.length;
+  }
+
   function render(board) {
     document.getElementById('updated').textContent = 'updated ' + clock(board.generated_at);
     var ready = board.status === 'ok';
     show(ready ? null : board.status);
+    outage(ready ? board.not_listening : []);
+    lastHeard(ready ? board.machines.filter(function (m) { return m.reporting_status === 'Silent'; }) : []);
     var machines = document.getElementById('machines');
     machines.replaceChildren.apply(machines, ready ? board.machines.map(function (m) {
       return tile(m, board.generated_at);
@@ -75,6 +103,8 @@
   function fail(kind) {
     document.getElementById('updated').textContent = 'not updated';
     show(kind);
+    outage([]);
+    lastHeard([]);
     document.getElementById('machines').replaceChildren();
   }
 
