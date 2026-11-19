@@ -36,6 +36,14 @@
   var MARK = {Running: 'run', Stopped: 'stop', Faulted: 'fault', Unknown: 'unknown', Silent: 'silent',
               'Not listening': 'gap'};
 
+  var filter = null; // the pressed count card: a Reported state or a Reporting status; view state only
+
+  // Investigate opens on one machine's change; the board filter rides along so "Back to board" restores it.
+  function investigateHref(machine, at) {
+    return '/investigate?machine=' + encodeURIComponent(machine) + '&at=' + encodeURIComponent(at) +
+      (filter ? '&f=' + encodeURIComponent(filter) : '');
+  }
+
   function strip(machine, window) {
     var from = new Date(window.start), span = new Date(window.end) - from;
     var node = el('div', 'strip');
@@ -43,7 +51,7 @@
     node.setAttribute('aria-label', machine.name + ', state over the last ' + window.minutes + ' min, ' +
                       clock(window.start) + ' to ' + clock(window.end));
     machine.strip.forEach(function (s) {
-      var mark = el('i', 'seg s-' + (MARK[s.state] || 'unknown'));
+      var mark = el('a', 'seg s-' + (MARK[s.state] || 'unknown'));
       var left = (new Date(s.start) - from) / span * 100, width = (new Date(s.end) - new Date(s.start)) / span * 100;
       mark.style.left = 'min(' + left.toFixed(3) + '%, calc(100% - ' + MIN_MARK_PX + 'px))';
       mark.style.width = 'max(' + MIN_MARK_PX + 'px, ' + width.toFixed(3) + '%)';
@@ -51,6 +59,8 @@
       mark.dataset.state = s.state;
       mark.dataset.changedAt = s.changed_at; // with the machine id, what Investigate opens on
       mark.title = s.label + ' · ' + clock(s.start) + '–' + clock(s.end) + ' · at ' + clock(s.changed_at);
+      mark.setAttribute('aria-label', machine.name + ': ' + mark.title + '. Investigate this change');
+      mark.href = investigateHref(machine.id, s.changed_at);
       node.appendChild(mark);
     });
     return node;
@@ -65,7 +75,14 @@
     swatch.setAttribute('aria-hidden', 'true');
     if (machine.reported_state === 'Faulted') swatch.appendChild(el('span', 'bang', '!'));
     var body = el('div', 't-body');
-    body.appendChild(el('span', 't-name', machine.name));
+    if (machine.since) {
+      var open = el('a', 't-name t-open', machine.name);
+      open.dataset.machine = machine.id;
+      open.dataset.changedAt = machine.since;
+      open.href = investigateHref(machine.id, machine.since);
+      open.setAttribute('aria-label', machine.name + ': ' + machine.label + '. Investigate this change');
+      body.appendChild(open);
+    } else body.appendChild(el('span', 't-name', machine.name));
     body.appendChild(el('span', 't-src', machine.source_label));
     body.appendChild(el('span', 't-main', machine.label));
     var sub = [];
@@ -114,8 +131,6 @@
     document.getElementById('last-heard').hidden = !silent.length;
   }
 
-  var filter = null; // the pressed count card: a Reported state or a Reporting status; view state only
-
   function area(a, byId, now, window) {
     var node = el('section', 'area');
     node.dataset.area = a.name;
@@ -143,6 +158,9 @@
       var match = node.dataset.state === filter || node.dataset.reporting === filter;
       if (match) matched++;
       if (filter) node.dataset.match = String(match); else delete node.dataset.match;
+    });
+    document.querySelectorAll('#machines a[data-changed-at]').forEach(function (link) {
+      link.href = investigateHref(link.dataset.machine, link.dataset.changedAt);
     });
     var out = document.getElementById('filt');
     if (!filter) out.textContent = 'Showing all ' + total + ' machines.';
@@ -179,9 +197,14 @@
     applyFilter(board);
   }
 
+  var FILTERS = [].map.call(document.querySelectorAll('.card[data-f]'), function (card) { return card.dataset.f; });
+  var asked = new URLSearchParams(location.search).get('f'); // kept in the URL, so Investigate can come back to it
+  if (FILTERS.indexOf(asked) >= 0) filter = asked;
+
   document.querySelectorAll('.card[data-f]').forEach(function (card) {
     card.addEventListener('click', function () {
       filter = filter === card.dataset.f ? null : card.dataset.f;
+      history.replaceState(null, '', filter ? '/live?f=' + encodeURIComponent(filter) : '/live');
       applyFilter(latest);
     });
   });

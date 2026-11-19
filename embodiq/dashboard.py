@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from .investigate import NotFound, investigate
 from .investigation import live_assessment, recorded_investigation
 from .live_board import DEMO_AREAS, WINDOW_MINUTES, live_board
 from .robot_store import late_reports, outgoing_publications, read_robot_report, robot_coverage, robot_reports
@@ -90,7 +91,10 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                              Path(__file__).with_name("dashboard.html").read_bytes())
             elif parsed.path == "/live":
                 self.respond(200, "text/html; charset=utf-8", Path(__file__).with_name("live.html").read_bytes())
-            elif parsed.path in ("/workspace.js", "/workspace.css", "/live.js"):
+            elif parsed.path == "/investigate":
+                self.respond(200, "text/html; charset=utf-8",
+                             Path(__file__).with_name("investigate.html").read_bytes())
+            elif parsed.path in ("/workspace.js", "/workspace.css", "/live.js", "/investigate.js"):
                 kind = "text/javascript" if parsed.path.endswith(".js") else "text/css"
                 self.respond(200, kind + "; charset=utf-8",
                              Path(__file__).with_name(parsed.path[1:]).read_bytes())
@@ -118,6 +122,21 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                     payload = live_board(path, int(minutes), DEMO_AREAS if live_areas is None else live_areas)
                 except ValueError as error:
                     self.json_response(400, {"error": str(error)})
+                except sqlite3.Error:
+                    self.json_response(503, {"error": "Evidence database unavailable"})
+                else:
+                    self.json_response(200, payload)
+            elif parsed.path == "/api/investigate":
+                try:
+                    params = parse_qs(parsed.query, keep_blank_values=True)
+                    if set(params) - {"machine", "at"}:
+                        raise ValueError("Unknown Investigate parameter")
+                    payload = investigate(path, params.get("machine", [""])[-1], params.get("at", [""])[-1],
+                                          DEMO_AREAS if live_areas is None else live_areas)
+                except ValueError as error:
+                    self.json_response(400, {"error": str(error)})
+                except NotFound as error:
+                    self.json_response(404, {"error": str(error)})
                 except sqlite3.Error:
                     self.json_response(503, {"error": "Evidence database unavailable"})
                 else:

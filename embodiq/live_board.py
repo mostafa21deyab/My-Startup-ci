@@ -50,6 +50,20 @@ def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS):
         raise ValueError(f"Live window minutes must be between 1 and {MAX_WINDOW_MINUTES}")
     if not _collecting(path):
         return _board("starting", live_assessment(path, False)["checked_at"], minutes, [], areas)
+    now, result = machine_evidence(path, minutes)
+    start = instant(now) - timedelta(minutes=minutes)
+    outages = not_listening(result, start)
+    for machine, spans in result:
+        machine["strip"] = strip(machine, machine.pop("history"), spans, outages, start, now)
+    machines = [status(machine, spans, outages) for machine, spans in result]
+    ready = "ok" if any(machine["last_heard"] for machine in machines) else "no_data"
+    return _board(ready, now, minutes, machines, areas, outages)
+
+
+def machine_evidence(path, minutes=WINDOW_MINUTES):
+    """(check time, [(machine, spans)]) for every source, read in one transaction. Each machine still carries
+    its receive-ordered history and connection flag; spans are its not-connected periods with side and kind.
+    Quiet is judged over the last `minutes`."""
     assessment = live_assessment(path, True)
     now = assessment["checked_at"]
     start = instant(now) - timedelta(minutes=minutes)
@@ -67,21 +81,17 @@ def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS):
         if robots:
             coverage = robot_coverage(path)
             for source, endpoint in robots:
-                spans = [_span(gap["start"], gap["end"], "machine" if gap["scope"] == "robot" else "collector")
+                spans = [_span(gap["start"], gap["end"], "machine" if gap["scope"] == "robot" else "collector",
+                               gap["cause"])
                          for gap in coverage["gaps"] if (gap["source"], gap["endpoint"]) == (source, endpoint)]
                 result.append((_robot(db, source, endpoint, _robot_connected(coverage, source, endpoint), start),
                                spans))
-    outages = _not_listening(result, start)
-    for machine, spans in result:
-        machine["strip"] = _strip(machine, machine.pop("history"), spans, outages, start, now)
-    machines = [_status(machine, spans, outages) for machine, spans in result]
-    status = "ok" if any(machine["last_heard"] for machine in machines) else "no_data"
-    return _board(status, now, minutes, machines, areas, outages)
+    return now, result
 
 
 def _board(status, now, minutes, machines, config, outages=()):
     start = instant(now) - timedelta(minutes=minutes)
-    areas = _areas(machines, config)
+    areas = place(machines, config)
     return {"status": status, "generated_at": now, "time_zone": TIME_ZONE,
             "window": {"start": start.isoformat(), "end": instant(now).isoformat(), "minutes": minutes},
             "not_listening": list(outages),
@@ -90,9 +100,10 @@ def _board(status, now, minutes, machines, config, outages=()):
             "machines": [machine for _, lines in areas for _, members in lines for machine in members]}
 
 
-def _span(start, end, side):
-    """A period a source was not connected: "collector" (ours), "lost" (its connection) or "machine" (robot gap)."""
-    return {"start": start, "end": end, "side": side}
+def _span(start, end, side, kind):
+    """A period a source was not connected: "collector" (ours), "lost" (its connection) or "machine" (robot gap),
+    with the kind of gap that opened it."""
+    return {"start": start, "end": end, "side": side, "kind": kind}
 
 
 def _opc_spans(db, source, endpoint, state):
@@ -109,13 +120,13 @@ def _opc_spans(db, source, endpoint, state):
                           "'coverage_interrupted','collector_stopped') ORDER BY id", (source, endpoint)).fetchall():
         kind, at = row["kind"], row["recorded_at"]
         if kind == "coverage_interrupted" and not (lost or stopped):
-            lost = _span(at, None, "lost")
+            lost = _span(at, None, "lost", "coverage_interrupted")
             spans.append(lost)
         elif kind == "collector_stopped":
             if lost:
                 lost["end"], lost = at, None
             if not stopped:
-                stopped = _span(at, None, "collector")
+                stopped = _span(at, None, "collector", "collector_stopped")
                 spans.append(stopped)
         elif kind == "collector_started":
             if stopped:
@@ -124,7 +135,7 @@ def _opc_spans(db, source, endpoint, state):
                 last = activity_before(row["id"]) or at
                 if lost:
                     lost["end"], lost = last, None
-                spans.append(_span(last, at, "collector"))
+                spans.append(_span(last, at, "collector", "collector_stop_unrecorded"))
         elif kind == "subscribed":
             for span in (lost, stopped):
                 if span:
@@ -134,11 +145,11 @@ def _opc_spans(db, source, endpoint, state):
     if state == "stale" and not (lost or stopped):  # Embodiq stopped heartbeating: our side, not the machine's
         last = db.execute("SELECT recorded_at FROM collection_diagnostics WHERE source=? AND endpoint=? "
                           "ORDER BY id DESC LIMIT 1", (source, endpoint)).fetchone()
-        spans.append(_span(last[0], None, "collector"))
+        spans.append(_span(last[0], None, "collector", "heartbeat_stopped"))
     return spans
 
 
-def _not_listening(result, window_start):
+def not_listening(result, window_start):
     """Merged collector-side intervals, plus periods when every source (two or more) was unreachable at once."""
     everyone = {machine["id"] for machine, _ in result}
     pieces = [(span["start"], span["end"], {machine["id"]}) for machine, spans in result
@@ -170,7 +181,7 @@ def _not_listening(result, window_start):
     return outages
 
 
-def _strip(machine, history, spans, outages, window_start, now):
+def strip(machine, history, spans, outages, window_start, now):
     """State segments over the window, in receive time. Our outage wins over a Silent period, which wins over
     what the machine last said; nothing is drawn before its first report. Each segment keeps changed_at, when
     that state began (unclipped), so a click can open that change."""
@@ -234,7 +245,7 @@ def _clock(moment):
     return instant(moment).strftime("%H:%M:%S")
 
 
-def _status(machine, spans, outages):
+def status(machine, spans, outages):
     """A connected machine keeps its status; any other is Not listening (our outage) or Silent, and stale."""
     if machine.pop("connected"):
         return machine
@@ -249,7 +260,7 @@ def _status(machine, spans, outages):
     return machine
 
 
-def _areas(machines, config):
+def place(machines, config):
     """(area, [(line, machines)]) in config order, then an Unassigned area by id. Sets each machine's area and line."""
     by_id = {machine["id"]: machine for machine in machines}
     placed, areas = set(), []

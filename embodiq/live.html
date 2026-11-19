@@ -58,10 +58,16 @@ h1{font-size:22px;margin:0 0 12px}
 .line-h{font-size:13px;color:var(--ink-3);margin:8px 0 3px;font-weight:600}
 .tiles{display:flex;flex-direction:column;gap:4px}
 .tile[data-match="false"]{opacity:.35}
-.tile{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden;min-height:44px}
+.tile{position:relative;display:flex;background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden;min-height:44px}
 .tile>.sw{width:22px;flex:none;display:flex;align-items:center;justify-content:center}
 .t-body{display:flex;flex-direction:column;padding:6px 10px;min-width:0;flex:1}
 .t-name{font-weight:650;font-size:15px;overflow-wrap:anywhere}
+/* the machine name opens Investigate; its hit area covers the tile, strip marks sit above it */
+.t-open{color:inherit;text-decoration:none}
+.t-open::after{content:"";position:absolute;inset:0}
+.t-open:hover{text-decoration:underline}
+.t-open:focus-visible{outline:none}
+.t-open:focus-visible::after{outline:3px solid var(--focus);outline-offset:-3px}
 .t-src,.t-sub{font-size:14px;color:var(--ink-3);overflow-wrap:anywhere}
 .t-main{font-size:15px;overflow-wrap:anywhere}
 .sw-Running{background:var(--run)}
@@ -93,8 +99,8 @@ h1{font-size:22px;margin:0 0 12px}
 .stale{display:inline-block;border:1px dashed var(--ink-2);border-radius:3px;padding:0 6px;font-size:13px;color:var(--ink-2)}
 @media (max-width:640px){.cards.state,.cards.rep{grid-template-columns:1fr 1fr}.cards.rep .note{grid-column:1/-1}}
 /* 15-min state strips: the server sends segments; marks are never narrower than 4 px */
-.strip{position:relative;height:14px;margin:5px 0 2px;background:#fff;box-shadow:inset 0 0 0 1px var(--line)}
-.seg{position:absolute;top:0;bottom:0}
+.strip{position:relative;z-index:1;height:14px;margin:5px 0 2px;background:#fff;box-shadow:inset 0 0 0 1px var(--line)}
+.seg{position:absolute;top:0;bottom:0;cursor:pointer}
 .s-run{background:var(--run)}
 .s-stop{background:repeating-linear-gradient(0deg,var(--stop) 0 3px,var(--stop-soft) 3px 6px)}
 .s-fault{background:var(--fault);z-index:3}
@@ -151,7 +157,7 @@ h1{font-size:22px;margin:0 0 12px}
     </table></div>
   </section>
   <div id="strip-key" class="strip-key" aria-label="Strip legend" hidden>
-    <span><b>Strips:</b>&nbsp;<span id="strip-window"></span>, on tiles not Running.</span>
+    <span><b>Strips:</b>&nbsp;<span id="strip-window"></span>, on tiles not Running. Click a mark or a machine to investigate it.</span>
     <span><i class="s-run"></i>Running</span>
     <span><i class="s-stop"></i>Stopped · stripes</span>
     <span><i class="s-fault"></i>Faulted · solid</span>
