@@ -91,6 +91,22 @@ svg text{font-family:var(--sans)}
 .lg-fault{background:var(--fault)}
 .lg-silent{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px);box-shadow:inset 0 0 0 2px var(--silent)}
 .lg-gap{background:repeating-linear-gradient(45deg,var(--gapline) 0 1px,transparent 1px 5px),repeating-linear-gradient(-45deg,var(--gapline) 0 1px,transparent 1px 5px),var(--gapbg)}
+.zoom-h{margin-top:18px}
+.cursor-s{stroke:var(--ink);stroke-width:2}
+.nbl{stroke:var(--ink-2);stroke-width:1.5;stroke-dasharray:3 3}
+.offl{font-size:12px;font-weight:700;fill:var(--ink);font-family:var(--mono)}
+.sw-Silent{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px);box-shadow:inset 0 0 0 2px var(--silent)}
+.close{background:#fff;border:1px solid var(--line);border-radius:6px}
+.close .sec-h{margin:10px 12px 6px}
+.close ol{list-style:none;margin:0;padding:0}
+.close li{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:4px 10px;padding:10px 12px;border-top:1px solid #e3e5e8;align-items:start}
+.close li .sw{width:14px;height:14px;margin-top:3px;border-radius:2px}
+.close .who{font-weight:650;font-size:14px;overflow-wrap:anywhere}
+.close .what{font-size:14px;font-family:var(--mono);overflow-wrap:anywhere}
+.close .off{font-size:15px;font-weight:700;font-family:var(--mono);text-align:right;white-space:nowrap}
+.close .rule{grid-column:2/4;font-size:14px;color:var(--ink-2)}
+.close .act{grid-column:2/4}
+.close .none{display:block;margin:0;padding:10px 12px;border-top:1px solid #e3e5e8;font-size:14px;color:var(--ink-2)}
 .foot{margin-top:24px;font-size:14px;color:var(--ink-3)}
 @media (max-width:1000px){.d-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
@@ -129,10 +145,16 @@ svg text{font-family:var(--sans)}
             <span><i class="lg-silent"></i>Silent (machine)</span>
             <span><i class="lg-gap"></i>Embodiq not listening</span>
           </div>
+          <div class="sec-h zoom-h"><h2 id="zm-h">±5 s around the cursor</h2><span class="muted" id="zm-win"></span></div>
+          <div class="tl-scroll" id="zoom"></div>
         </section>
       </div>
       <aside class="d-side" id="d-side">
         <dl class="facts" id="facts"></dl>
+        <section class="close" aria-labelledby="c-h">
+          <div class="sec-h"><h2 id="c-h">Close in time · ±5 s</h2><span class="muted" id="c-n"></span></div>
+          <div id="close"></div>
+        </section>
       </aside>
     </div>
   </div>

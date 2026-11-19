@@ -15,6 +15,10 @@
   var MIN_MARK = 4;
 
   function clock(iso) { return iso ? new Date(iso).toISOString().slice(11, 19) : '—'; }
+  function fine(iso) { // HH:MM:SS, with tenths when the change was not on a whole second
+    var d = new Date(iso), t = d.getUTCMilliseconds();
+    return clock(iso) + (t ? '.' + Math.floor(t / 100) : '');
+  }
   function ms(iso) { return new Date(iso).getTime(); }
   function esc(text) {
     return String(text).replace(/[&<>"]/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; });
@@ -143,6 +147,87 @@
     return s + '</svg>';
   }
 
+  // Signed seconds from the cursor, as the server words them ("+1.0 s"), without the "by arrival" suffix.
+  function shortOffset(n) { return n.offset.replace(/ by arrival$/, ''); }
+
+  function zoom(view) {
+    var z = view.close_in_time.zoom, W = 760, LX = 132, RX = 748, top = 30, PT = 34, LH = 20;
+    var A = ms(z.start), B = ms(z.end), until = ms(z.received_until), at = view.selected.at;
+    var bot = top + z.machines.length * PT, H = bot + 24;
+    function x(iso) { return LX + (ms(iso) - A) / (B - A) * (RX - LX); }
+    var near = view.close_in_time.neighbours;
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc('Ten seconds around the cursor at ' +
+      clock(at) + '. ' + (near.length ? near.map(function (n) { return n.name + ' ' + n.offset; }).join('; ') :
+      'No other machine changed') + '.') + '">';
+    for (var k = -5; k <= 5; k++) {
+      var tx = (LX + (k + 5) / 10 * (RX - LX)).toFixed(1);
+      s += '<line x1="' + tx + '" y1="' + (top - 4) + '" x2="' + tx + '" y2="' + bot + '" class="grid"/>' +
+        '<text x="' + tx + '" y="' + (H - 6) + '" class="tick" text-anchor="middle">' +
+        (k === 0 ? '0 s · cursor' : (k > 0 ? '+' : '\u2212') + Math.abs(k) + ' s') + '</text>';
+    }
+    if (until < B) s += '<rect x="' + x(z.received_until).toFixed(1) + '" y="' + (top - 4) + '" width="' +
+      (RX - x(z.received_until)).toFixed(1) + '" height="' + (bot - top + 4) + '" class="future"/>';
+    z.machines.forEach(function (m, i) {
+      var y = top + i * PT + 4;
+      s += '<g data-zoom-machine="' + esc(m.id) + '"><text x="0" y="' + (y + 15) + '" class="ln">' + esc(m.name) +
+        '</text>';
+      m.segments.forEach(function (seg) {
+        var cls = FILL[seg.state] || (seg.state === 'Silent' ? 'silent' : 'gap');
+        var x0 = x(seg.start), w = Math.max(MIN_MARK, x(seg.end) - x0);
+        s += '<rect x="' + x0.toFixed(1) + '" y="' + y + '" width="' + w.toFixed(1) + '" height="' + LH +
+          '" class="f-' + cls + '"><title>' + esc(seg.label + ' · ' + clock(seg.start) + '–' + clock(seg.end)) +
+          '</title></rect>';
+        if (w >= 90 && FILL[seg.state]) s += '<text x="' + (x0 + 8).toFixed(1) + '" y="' + (y + 14) + '" class="' +
+          (seg.state === 'Stopped' ? 'vs' : 'vt') + '">' +
+          esc(seg.state === 'Faulted' ? '! ' + seg.label.split(' · ')[0] : seg.state) + '</text>';
+      });
+      s += '</g>';
+    });
+    var lastX = -1e9, row = 0;
+    near.forEach(function (n) { // a dashed line at each listed change, labelled with its signed offset
+      var nx = x(n.at);
+      row = nx - lastX < 48 ? 1 - row : 0;
+      lastX = nx;
+      s += '<line x1="' + nx.toFixed(1) + '" y1="' + (16 + row * 12) + '" x2="' + nx.toFixed(1) + '" y2="' + bot +
+        '" class="nbl"/><text x="' + nx.toFixed(1) + '" y="' + (13 + row * 12) + '" class="offl" ' +
+        'text-anchor="middle">' + esc(shortOffset(n)) + '</text>';
+    });
+    var cx = x(at).toFixed(1);
+    return s + '<line x1="' + cx + '" y1="16" x2="' + cx + '" y2="' + bot + '" class="cursor-s"/></svg>';
+  }
+
+  function closeInTime(view) {
+    var close = view.close_in_time, near = close.neighbours, list = document.getElementById('close');
+    var machines = near.reduce(function (ids, n) { if (ids.indexOf(n.machine) < 0) ids.push(n.machine); return ids; }, []);
+    document.getElementById('c-n').textContent = machines.length + ' other machine' + (machines.length === 1 ? '' : 's');
+    list.replaceChildren();
+    if (!near.length) {
+      list.appendChild(el('p', 'none', 'No other machine changed within ±' + close.seconds + ' s of ' +
+        clock(view.selected.at) + ' by arrival.'));
+      return;
+    }
+    var ol = el('ol');
+    near.forEach(function (n) {
+      var li = el('li'), who = el('span');
+      li.appendChild(el('span', 'sw sw-' + (n.state === 'Silent' ? 'Silent' : n.state), null)).setAttribute('aria-hidden', 'true');
+      who.appendChild(el('span', 'who', n.name));
+      who.appendChild(document.createTextNode(' '));
+      who.appendChild(el('span', 'muted', n.source_label + (n.area ? ' · ' + n.area : '')));
+      who.appendChild(el('br'));
+      who.appendChild(el('span', 'what', n.label + ' at ' + fine(n.at)));
+      li.appendChild(who);
+      li.appendChild(el('span', 'off', shortOffset(n)));
+      li.appendChild(el('span', 'rule', [n.offset, n.time_note, close.caveat].filter(Boolean).join(' · ')));
+      var act = el('span', 'act'), link = el('a', 'btn', 'Put cursor on ' + n.name);
+      link.href = '/investigate?machine=' + encodeURIComponent(n.machine) + '&at=' + encodeURIComponent(n.at) +
+        (FILTER ? '&f=' + encodeURIComponent(FILTER) : '');
+      act.appendChild(link);
+      li.appendChild(act);
+      ol.appendChild(li);
+    });
+    list.appendChild(ol);
+  }
+
   function facts(view) {
     var m = view.machine, sel = view.selected, rep = m.reporting_status;
     if (m.stale) rep += ' · last heard ' + clock(m.last_heard);
@@ -185,10 +270,16 @@
     facts(view);
     document.getElementById('tl-win').textContent = clock(view.window.start) + '–' + clock(view.window.end) +
       ' · by arrival time';
+    document.getElementById('zm-win').textContent = clock(view.close_in_time.zoom.start) + '–' +
+      clock(view.close_in_time.zoom.end) + ' · by arrival';
+    document.getElementById('zoom').innerHTML = zoom(view);
+    closeInTime(view);
     var tl = document.getElementById('tl');
     tl.innerHTML = timeline(view);
     var cursor = tl.querySelector('.cursor').getBoundingClientRect(), box = tl.getBoundingClientRect();
     tl.scrollLeft += cursor.left - box.left - box.width / 2; // on a narrow screen, start with the cursor in view
+    var zm = document.getElementById('zoom'), zc = zm.querySelector('.cursor-s').getBoundingClientRect();
+    zm.scrollLeft += zc.left - zm.getBoundingClientRect().left - zm.getBoundingClientRect().width / 2;
   }
 
   fetch('/api/investigate?machine=' + encodeURIComponent(MACHINE) + '&at=' + encodeURIComponent(AT),

@@ -133,3 +133,73 @@ def test_bad_parameters_unknown_machine_or_change_starting_and_unavailable_datab
     assert not missing.exists()
     with dashboard(broken) as url:
         assert error(url, "machine=sim&" + at) == (503, "Evidence database unavailable")
+
+
+def robot_fault_then_conveyor_fault(path, clock):
+    """Robot Faulted 17 at 10:00:30, conveyor Faulted 31 at 10:00:31 and clear at 10:00:34.5, then the conveyor
+    stops at 10:00:37 (7 s after the robot's fault, outside ±5 s). Now is 10:00:40."""
+    record(path, clock,
+           conveyor=[*RUNNING_BOTH["conveyor"], ("2026-11-05T10:00:31+00:00", "FaultCode", 31),
+                     ("2026-11-05T10:00:34.500000+00:00", "FaultCode", 0),
+                     ("2026-11-05T10:00:37+00:00", "Running", False)],
+           robot=[*RUNNING_BOTH["robot"], ("2026-11-05T10:00:30+00:00", "faulted", 17)])
+    diagnose(path, clock, "2026-11-05T10:00:38+00:00", conveyor=["collector_heartbeat"])
+    clock.at("2026-11-05T10:00:40+00:00")
+
+
+def test_other_machines_changes_within_five_seconds_carry_signed_offsets_by_arrival(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    robot_fault_then_conveyor_fault(path, Clock(monkeypatch, "2026-11-05T10:00:00+00:00"))
+    with dashboard(path) as url:
+        robot = investigate(url, "robot-sim", "2026-11-05T10:00:30+00:00")
+        conveyor = investigate(url, "sim", "2026-11-05T10:00:31+00:00")
+    close = robot["close_in_time"]
+    assert (close["seconds"], close["caveat"]) == (5, "Close in time; cause not established.")
+    assert [(n["machine"], n["at"], n["state"], n["offset_seconds"], n["offset"], n["time_unverified"])
+            for n in close["neighbours"]] == [
+        ("sim", "2026-11-05T10:00:31+00:00", "Faulted", 1.0, "+1.0 s by arrival", True),
+        ("sim", "2026-11-05T10:00:34.500000+00:00", "Running", 4.5, "+4.5 s by arrival", True)]
+    assert close["neighbours"][0]["label"] == "Faulted 31 · still reports running"
+    assert [(n["machine"], n["offset_seconds"], n["offset"]) for n in conveyor["close_in_time"]["neighbours"]] == [
+        ("robot-sim", -1.0, "−1.0 s by arrival")]
+
+
+def test_the_zoom_gives_ten_seconds_of_state_for_the_selected_and_listed_machines(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    robot_fault_then_conveyor_fault(path, Clock(monkeypatch, "2026-11-05T10:00:00+00:00"))
+    with dashboard(path) as url:
+        zoom = investigate(url, "robot-sim", "2026-11-05T10:00:30+00:00")["close_in_time"]["zoom"]
+    assert (zoom["start"], zoom["end"], zoom["received_until"]) == (
+        "2026-11-05T10:00:25+00:00", "2026-11-05T10:00:35+00:00", "2026-11-05T10:00:35+00:00")
+    assert [(m["id"], m["selected"], segments(m["segments"], "state")) for m in zoom["machines"]] == [
+        ("robot-sim", True, [("2026-11-05T10:00:25+00:00", "2026-11-05T10:00:30+00:00", "Running"),
+                             ("2026-11-05T10:00:30+00:00", "2026-11-05T10:00:35+00:00", "Faulted")]),
+        ("sim", False, [("2026-11-05T10:00:25+00:00", "2026-11-05T10:00:31+00:00", "Running"),
+                        ("2026-11-05T10:00:31+00:00", "2026-11-05T10:00:34.500000+00:00", "Faulted"),
+                        ("2026-11-05T10:00:34.500000+00:00", "2026-11-05T10:00:35+00:00", "Running")])]
+
+
+def test_our_outage_is_not_a_change_close_in_time_but_a_machine_going_silent_is(tmp_path, monkeypatch):
+    outage, death = tmp_path / "outage.sqlite", tmp_path / "death.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(outage, clock, **RUNNING_BOTH)
+    diagnose(outage, clock, "2026-11-05T10:00:03+00:00", conveyor=["collector_stopped"], robot=[HOST_STOPPED])
+    diagnose(outage, clock, "2026-11-05T10:00:08+00:00", conveyor=["collector_started", "connection_started"])
+    diagnose(outage, clock, "2026-11-05T10:00:09+00:00", conveyor=["subscribed", "collector_heartbeat"],
+             robot=[HOST_CONNECTED])
+    store = Store(outage)
+    observe(store, "FaultCode", 31, "2026-11-05T10:00:10+00:00")
+    store.close()
+    clock.at("2026-11-05T10:00:12+00:00")
+    with dashboard(outage) as url:
+        close = investigate(url, "sim", "2026-11-05T10:00:10+00:00")["close_in_time"]
+    assert close["neighbours"] == []
+    assert [m["id"] for m in close["zoom"]["machines"]] == ["sim"]
+
+    fault_then_robot_death(death, clock)
+    with dashboard(death) as url:
+        close = investigate(url, "sim", "2026-11-05T10:00:05+00:00")["close_in_time"]
+    assert [(n["machine"], n["state"], n["offset"], n["time_note"]) for n in close["neighbours"]] == [
+        ("robot-sim", "Running", "\u22124.0 s by arrival", "robot time unverified"),  # its first report
+        ("robot-sim", "Stopped", "−2.0 s by arrival", "robot time unverified"),
+        ("robot-sim", "Silent", "+2.0 s by arrival", "robot time unverified")]
