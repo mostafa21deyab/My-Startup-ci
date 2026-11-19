@@ -274,8 +274,9 @@ def _inside(gap, moment):
     return start is not None and start <= moment and (end is None or moment <= end)
 
 
-def late_reports(path, limit=200):
-    """Store-and-forward (is_historical) robot reports, ordered by their claimed time.
+def late_reports(path, limit=200, source=None):
+    """Store-and-forward (is_historical) robot reports, the newest `limit` by record order (of one source when
+    given), ordered by their claimed time.
 
     They are late observations of their claimed period, kept apart from live reports: their times are the
     robot's unverified claim, and they never close or fill a Collection gap (ADR 0002).
@@ -287,7 +288,8 @@ def late_reports(path, limit=200):
             return []
         rows = db.execute(f"SELECT {REPORT_COLUMNS} FROM sparkplug_reports r WHERE EXISTS (SELECT 1 FROM "
                           "sparkplug_metrics m WHERE m.report_id = r.id AND m.is_historical = 1) "
-                          "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+                          "AND (? IS NULL OR r.source = ?) ORDER BY id DESC LIMIT ?",
+                          (source, source, limit)).fetchall()
         reports = [_shape(db, row) for row in rows]
     gaps = robot_coverage(path)["gaps"]
     for report in reports:

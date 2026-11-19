@@ -8,8 +8,8 @@ Reported state rules (glossary terms):
 - not moving with no fault (including a robot's own `idle` or `stopped`) is Stopped, in the machine's own word;
 - moving with no fault is Running;
 - anything else (missing, unusable or unrecognised values) is Unknown.
-Reporting status: connected with no report in the window is Quiet; connected otherwise is Reporting. Not connected
-splits by side:
+Reporting status: connected with no change of what it says in the window is Quiet (repeated reports of the same
+state are not changes); connected otherwise is Reporting. Not connected splits by side:
 - collector side (Embodiq stopped, lost its broker connection or stopped heartbeating, or lost every source at once)
   is an "Embodiq not listening" interval; machines it covers are Not listening, never Silent for that reason alone;
 - machine side (robot death, sequence gap, no valid birth, a lost connection to one source) is Silent on that
@@ -19,7 +19,8 @@ A machine that is Silent or Not listening has reported state Unknown; what it la
 
 Areas: machines are placed by a small static config (area, then line, then machine), never by state, so a tile
 never moves when its state changes. A machine the config does not name goes to an "Unassigned" area at the end;
-a configured machine with no evidence is left out. Totals and each area count both axes from the same machines.
+a configured machine with no evidence is left out. Totals and each area count both axes from the same machines, and
+every reporting status (Not listening included) is counted, so each axis adds up to the machine count.
 """
 
 from contextlib import closing
@@ -36,10 +37,22 @@ WINDOW_MINUTES = 15
 MAX_WINDOW_MINUTES = 60
 TIME_ZONE = "UTC"
 ROBOT_MOTION = {"picking": True, "idle": False, "stopped": False}
-REPORTED_STATES = ("Faulted", "Stopped", "Running", "Unknown")
-REPORTING_STATUSES = ("Reporting", "Quiet", "Silent")
-# Area header order, worst first. A Silent machine is listed as Silent, whatever it last said.
-SUMMARY_ORDER = ("Faulted", "Silent", "Unknown", "Stopped", "Running")
+# Reported states and reporting statuses (glossary terms). Every module names them through these.
+FAULTED, STOPPED, RUNNING, UNKNOWN = "Faulted", "Stopped", "Running", "Unknown"
+REPORTING, QUIET, SILENT, NOT_LISTENING = "Reporting", "Quiet", "Silent", "Not listening"
+REPORTED_STATES = (FAULTED, STOPPED, RUNNING, UNKNOWN)
+REPORTING_STATUSES = (REPORTING, QUIET, SILENT, NOT_LISTENING)
+# What the page shows for each reporting status.
+REPORTING_LABELS = {REPORTING: "Reporting", QUIET: "Quiet · connected, no changes", SILENT: "Silent",
+                    NOT_LISTENING: "Embodiq not listening"}
+OUR_OUTAGE = "Embodiq not listening"
+# Area header order, worst first. A Silent or Not listening machine is listed by that status (its reported state
+# is Unknown); Unknown then counts only machines we hear without a usable state. Each number matches the area's
+# counts, so the header always agrees with the totals.
+SUMMARY_ORDER = (FAULTED, SILENT, NOT_LISTENING, UNKNOWN, STOPPED, RUNNING)
+# Wording for a machine-side gap, by the kind of gap that opened it.
+GAP_WORDS = {"robot_death": "robot death reported", "sequence_gap": "reports missed (sequence gap)",
+             "no_valid_birth": "no valid birth", "coverage_interrupted": "connection lost"}
 UNASSIGNED = "Unassigned"
 # The two demo machines. Tests pass their own config to the dashboard server.
 DEMO_AREAS = ({"name": "Inbound", "lines": ({"name": "Line A", "machines": ("conveyor-sim", "robot-sim")},)},)
@@ -48,14 +61,16 @@ DEMO_AREAS = ({"name": "Inbound", "lines": ({"name": "Line A", "machines": ("con
 def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS):
     if type(minutes) is not int or not 1 <= minutes <= MAX_WINDOW_MINUTES:
         raise ValueError(f"Live window minutes must be between 1 and {MAX_WINDOW_MINUTES}")
-    if not _collecting(path):
+    if not collecting(path):
         return _board("starting", live_assessment(path, False)["checked_at"], minutes, [], areas)
-    now, result = machine_evidence(path, minutes)
+    now, evidence = machine_evidence(path, minutes)
     start = instant(now) - timedelta(minutes=minutes)
-    outages = not_listening(result, start)
-    for machine, spans in result:
+    outages = not_listening(evidence, start)
+    for machine, spans in evidence:
         machine["strip"] = strip(machine, machine.pop("history"), spans, outages, start, now)
-    machines = [status(machine, spans, outages) for machine, spans in result]
+    machines = [status(machine, spans, outages) for machine, spans in evidence]
+    for machine in machines:
+        machine["show_strip"] = machine["reported_state"] != RUNNING
     ready = "ok" if any(machine["last_heard"] for machine in machines) else "no_data"
     return _board(ready, now, minutes, machines, areas, outages)
 
@@ -70,12 +85,12 @@ def machine_evidence(path, minutes=WINDOW_MINUTES):
     collection = {(s["source"], s["endpoint"]): s["collection"]["state"] for s in assessment["sources"]}
     with closing(connect_readonly(path)) as db:
         db.execute("BEGIN")
-        result = []
+        evidence = []
         for source, endpoint in db.execute(
                 "SELECT source, endpoint FROM observations UNION SELECT source, endpoint FROM "
                 f"collection_diagnostics WHERE {NOT_MQTT} ORDER BY source, endpoint").fetchall():
             state = collection.get((source, endpoint))
-            result.append((_conveyor(db, source, endpoint, state == "connected", start),
+            evidence.append((_conveyor(db, source, endpoint, state == "connected", start),
                            _opc_spans(db, source, endpoint, state)))
         robots = _robot_sources(db)
         if robots:
@@ -84,9 +99,9 @@ def machine_evidence(path, minutes=WINDOW_MINUTES):
                 spans = [_span(gap["start"], gap["end"], "machine" if gap["scope"] == "robot" else "collector",
                                gap["cause"])
                          for gap in coverage["gaps"] if (gap["source"], gap["endpoint"]) == (source, endpoint)]
-                result.append((_robot(db, source, endpoint, _robot_connected(coverage, source, endpoint), start),
+                evidence.append((_robot(db, source, endpoint, _robot_connected(coverage, source, endpoint), start),
                                spans))
-    return now, result
+    return now, evidence
 
 
 def _board(status, now, minutes, machines, config, outages=()):
@@ -149,14 +164,14 @@ def _opc_spans(db, source, endpoint, state):
     return spans
 
 
-def not_listening(result, window_start):
+def not_listening(evidence, window_start):
     """Merged collector-side intervals, plus periods when every source (two or more) was unreachable at once."""
-    everyone = {machine["id"] for machine, _ in result}
-    pieces = [(span["start"], span["end"], {machine["id"]}) for machine, spans in result
+    everyone = {machine["id"] for machine, _ in evidence}
+    pieces = [(span["start"], span["end"], {machine["id"]}) for machine, spans in evidence
               for span in spans if span["side"] == "collector"]
-    if len(result) >= 2:
-        shared = [(span["start"], span["end"]) for span in result[0][1] if span["side"] != "machine"]
-        for _, spans in result[1:]:
+    if len(evidence) >= 2:
+        shared = [(span["start"], span["end"]) for span in evidence[0][1] if span["side"] != "machine"]
+        for _, spans in evidence[1:]:
             shared = [(max(a0, b0, key=instant), _earliest(a1, b1)) for a0, a1 in shared
                       for b0, b1 in ((span["start"], span["end"]) for span in spans if span["side"] != "machine")
                       if _before(a0, b1) and _before(b0, a1)]
@@ -174,10 +189,10 @@ def not_listening(result, window_start):
         if item["end"] is not None and instant(item["end"]) < window_start:
             continue
         scope = "" if item["sources"] == everyone else " to " + ", ".join(sorted(item["sources"]))
-        until = _clock(item["end"]) if item["end"] else "now"
+        until = clock(item["end"]) if item["end"] else "now"
         outages.append({"start": item["start"], "end": item["end"], "open": item["end"] is None,
                         "sources": sorted(item["sources"]),
-                        "label": f"Embodiq not listening{scope} {_clock(item['start'])}–{until}"})
+                        "label": f"{OUR_OUTAGE}{scope} {clock(item['start'])}–{until}"})
     return outages
 
 
@@ -195,28 +210,30 @@ def strip(machine, history, spans, outages, window_start, now):
         text.setdefault(point, moment)
         return point
 
-    said = []  # (start, changed_at, state) per change of reported state
+    changes = []  # (start, changed_at, state) per change of what the machine says, its own word included
     for received_at, state in history:
-        key = (state["reported_state"], state["fault_code"])
-        if not said or said[-1][2]["key"] != key:
-            said.append((at(received_at), received_at, {**state, "key": key}))
+        key = _said(state)
+        if not changes or changes[-1][2]["key"] != key:
+            changes.append((at(received_at), received_at, {**state, "key": key}))
     silent = [(at(s["start"]), at(s["end"]), s["start"]) for s in spans if s["side"] != "collector"]
-    ours = [(at(o["start"]), at(o["end"]), o["start"]) for o in outages if machine["id"] in o["sources"]]
-    points = sorted({window_start, end, *(p for p, _, _ in said),
-                     *(p for a, b, _ in silent + ours for p in (a, b))})
+    our_outage = [(at(o["start"]), at(o["end"]), o["start"]) for o in outages if machine["id"] in o["sources"]]
+    points = sorted({window_start, end, *(p for p, _, _ in changes),
+                     *(p for a, b, _ in silent + our_outage for p in (a, b))})
     points = [p for p in points if window_start <= p <= end]
     segments = []
     for a, b in zip(points, points[1:]):
         cover = lambda intervals: next((i for i in intervals if i[0] <= a < i[1]), None)
-        if outage := cover(ours):
-            piece = {"state": "Not listening", "fault_code": None, "label": "Embodiq not listening",
+        if outage := cover(our_outage):
+            piece = {"state": NOT_LISTENING, "fault_code": None, "label": OUR_OUTAGE, "short_label": OUR_OUTAGE,
                      "changed_at": outage[2]}
         elif gap := cover(silent):
-            piece = {"state": "Silent", "fault_code": None, "label": "Silent", "changed_at": gap[2]}
-        elif last := next((s for s in reversed(said) if s[0] <= a), None):
+            piece = {"state": SILENT, "fault_code": None, "label": SILENT, "short_label": SILENT,
+                     "changed_at": gap[2]}
+        elif last := next((s for s in reversed(changes) if s[0] <= a), None):
             state = last[2]
             piece = {"state": state["reported_state"], "fault_code": state["fault_code"], "label": state["label"],
-                     "changed_at": last[1]}
+                     "short_label": f"{FAULTED} {state['fault_code']}" if state["reported_state"] == FAULTED
+                     else state["reported_state"], "changed_at": last[1]}
         else:
             continue
         if segments and segments[-1]["end"] == a and all(segments[-1][k] == piece[k] for k in piece):
@@ -230,6 +247,11 @@ def strip(machine, history, spans, outages, window_start, now):
     return segments
 
 
+def _said(state):
+    """What a machine says: a change of any part (state, fault code, own word, motion) is a new strip segment."""
+    return state["reported_state"], state["fault_code"], state["label"]
+
+
 def _before(a, b, strict=True):
     """Whether time a is before b; None is an open end, after every time."""
     if b is None:
@@ -241,22 +263,22 @@ def _earliest(a, b):
     return b if a is None else a if b is None else min(a, b, key=instant)
 
 
-def _clock(moment):
+def clock(moment):
     return instant(moment).strftime("%H:%M:%S")
 
 
 def status(machine, spans, outages):
     """A connected machine keeps its status; any other is Not listening (our outage) or Silent, and stale."""
-    if machine.pop("connected"):
-        return machine
-    ours = next((o for o in outages if o["open"] and machine["id"] in o["sources"]), None)
-    own = next((span for span in reversed(spans) if span["end"] is None), None)
-    last = machine["last_reported_state"]
-    word = "Embodiq not listening" if ours else "Silent"
-    machine.update(reported_state="Unknown", fault_code=None, motion_note=None, own_word=None,
-                   reporting_status="Not listening" if ours else "Silent", stale=last is not None,
-                   since=(ours or own or {}).get("start"),
-                   label=f"{word} · last said {last} · stale" if last else f"{word} · no reports yet")
+    if not machine.pop("connected"):
+        outage = next((o for o in outages if o["open"] and machine["id"] in o["sources"]), None)
+        own = next((span for span in reversed(spans) if span["end"] is None), None)
+        last = machine["last_reported_state"]
+        word = OUR_OUTAGE if outage else SILENT
+        machine.update(reported_state=UNKNOWN, fault_code=None, motion_note=None, own_word=None,
+                       reporting_status=NOT_LISTENING if outage else SILENT, stale=last is not None,
+                       since=(outage or own or {}).get("start"),
+                       label=f"{word} · last said {last} · stale" if last else f"{word} · no reports yet")
+    machine["reporting_label"] = REPORTING_LABELS[machine["reporting_status"]]
     return machine
 
 
@@ -279,16 +301,17 @@ def place(machines, config):
     for area, lines in areas:
         for line, members in lines:
             for machine in members:
-                machine.update(area=area, line=line)
+                machine.update(area=area, line=line, place=" · ".join(filter(None, (area, line))))
     return areas
 
 
 def _area(name, lines):
     members = [machine for _, line_members in lines for machine in line_members]
-    worst = dict.fromkeys(SUMMARY_ORDER, 0)
+    tally = dict.fromkeys(SUMMARY_ORDER, 0)
     for machine in members:
-        worst["Silent" if machine["reporting_status"] == "Silent" else machine["reported_state"]] += 1
-    summary = " · ".join(f"{worst[key]} {key}" for key in SUMMARY_ORDER if worst[key])
+        reporting = machine["reporting_status"]
+        tally[reporting if reporting in (SILENT, NOT_LISTENING) else machine["reported_state"]] += 1
+    summary = " · ".join(f"{tally[key]} {key}" for key in SUMMARY_ORDER if tally[key])
     return {"name": name, "summary": f"{name} {summary}", "machine_count": len(members), "counts": _counts(members),
             "lines": [{"name": line, "machines": [machine["id"] for machine in line_members]}
                       for line, line_members in lines]}
@@ -301,7 +324,7 @@ def _counts(machines):
                                  for key in REPORTING_STATUSES}}
 
 
-def _collecting(path):
+def collecting(path):
     """Whether a collector has recorded anything yet; before that Embodiq is starting up."""
     if not Path(path).exists():
         return False
@@ -362,12 +385,12 @@ def _robot_connected(coverage, source, endpoint):
 def _reported(fault, moving, word, noun):
     """The reported state, fault code, motion note and display label from one machine's latest values."""
     if fault:
-        state, code = "Faulted", fault
+        state, code = FAULTED, fault
         note = {True: "still reports running", False: "reports stopped"}.get(moving)
         label = f"Faulted {fault}" + (f" · {note}" if note else "")
     else:
-        state = {True: "Running", False: "Stopped"}.get(moving) if fault == 0 else None
-        state, code, note = state or "Unknown", None, None
+        state = {True: RUNNING, False: STOPPED}.get(moving) if fault == 0 else None
+        state, code, note = state or UNKNOWN, None, None
         label = state
     if word and word.lower() != state.lower() and not note:
         label += f" ({noun} says {word})"
@@ -381,7 +404,10 @@ def _machine(kind, source, history, last_heard, connected, start):
         if (state["reported_state"], state["fault_code"]) != (current["reported_state"], current["fault_code"]):
             break
         since = received_at
-    reporting = "Reporting" if last_heard and instant(last_heard) >= start else "Quiet"
+    changed = next((received_at for (received_at, state), (_, previous) in zip(
+        reversed(history), [*reversed(history[:-1]), (None, None)])
+        if previous is None or _said(state) != _said(previous)), None)  # the last change of what it says
+    reporting = REPORTING if changed and instant(changed) >= start else QUIET
     return {"id": source, "name": source, "source_kind": kind, "source_label": SOURCES[kind]["source_label"],
             **current, "since": since, "reporting_status": reporting, "last_heard": last_heard,
             "last_reported_state": current["reported_state"] if last_heard else None, "stale": False,

@@ -33,7 +33,8 @@ h1{font-size:22px;margin:0 0 12px}
 .row-l{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin:12px 0 6px}
 .cards{display:grid;gap:8px;margin-bottom:8px}
 .cards.state{grid-template-columns:repeat(4,minmax(0,1fr))}
-.cards.rep{grid-template-columns:repeat(3,minmax(0,1fr)) 1.333fr}
+.cards.rep{grid-template-columns:repeat(4,minmax(0,1fr))}
+.cards.rep .note{grid-column:1/-1;min-height:0}
 .card{display:grid;grid-template-columns:28px 1fr;grid-template-rows:auto auto;column-gap:10px;align-items:center;text-align:left;
   font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px 12px;cursor:pointer;min-height:68px;min-width:0}
 .card:hover{border-color:var(--ink-2)}
@@ -97,7 +98,7 @@ h1{font-size:22px;margin:0 0 12px}
 .lastheard th{font-weight:600;color:var(--ink-3);font-size:13px}
 .lastheard tr:last-child td{border-bottom:0}
 .stale{display:inline-block;border:1px dashed var(--ink-2);border-radius:3px;padding:0 6px;font-size:13px;color:var(--ink-2)}
-@media (max-width:640px){.cards.state,.cards.rep{grid-template-columns:1fr 1fr}.cards.rep .note{grid-column:1/-1}}
+@media (max-width:640px){.cards.state,.cards.rep{grid-template-columns:1fr 1fr}}
 /* 15-min state strips: the server sends segments; marks are never narrower than 4 px */
 .strip{position:relative;z-index:1;height:14px;margin:5px 0 2px;background:#fff;box-shadow:inset 0 0 0 1px var(--line)}
 .seg{position:absolute;top:0;bottom:0;cursor:pointer}
@@ -148,6 +149,7 @@ h1{font-size:22px;margin:0 0 12px}
       <button type="button" class="card" data-f="Silent" aria-pressed="false"><span class="sw sw-Silent" aria-hidden="true"></span><span class="n">0</span><span class="w">Silent<small>reports not reaching us</small></span></button>
       <button type="button" class="card" data-f="Quiet" aria-pressed="false"><span class="sw sw-Quiet" aria-hidden="true"></span><span class="n">0</span><span class="w">Quiet<small>connected, no changes</small></span></button>
       <button type="button" class="card" data-f="Reporting" aria-pressed="false"><span class="sw sw-Reporting" aria-hidden="true"></span><span class="n">0</span><span class="w">Reporting<small>changes arriving</small></span></button>
+      <button type="button" class="card" data-f="Not listening" aria-pressed="false"><span class="sw xh" aria-hidden="true"></span><span class="n">0</span><span class="w">Not listening<small>Embodiq not listening</small></span></button>
       <div class="card note"><p>Counts are filters. Click one to dim the rest. Board order never changes: area, then line.</p></div>
     </div>
     <p class="filt" id="filt" aria-live="polite"></p>
@@ -170,6 +172,7 @@ h1{font-size:22px;margin:0 0 12px}
   <div id="machines" class="areas"></div>
   <p class="foot">Embodiq shows what machines report. It does not establish why.</p>
 </main>
+<script src="/board.js"></script>
 <script src="/live.js"></script>
 </body>
 </html>

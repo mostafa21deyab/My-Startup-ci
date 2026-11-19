@@ -3,7 +3,11 @@
 // visible keyboard focus on every control, 44 px targets, and no timeline text crossing a cursor line.
 const assert = require('node:assert/strict');
 
-const BANNED = [/caused/i, /because/i, /root cause/i, /→/, /←/, /⇒/];
+// Causal wording and arrows, then the glossary's Avoid words (docs/GLOSSARY.md), as case-insensitive whole words.
+const AVOID = ['down', 'broken', 'offline', 'backfill', 'recovered data', 'explanation', 'diagnosis',
+               'machine control', 'generated sop', 'new sop', 'observed fact', 'guaranteed outcome', 'resolution'];
+const BANNED = [/caused/i, /because/i, /root cause/i, /→/, /←/, /⇒/,
+                ...AVOID.map(word => new RegExp('\\b' + word.replace(/ /g, '\\s+') + '\\b', 'i'))];
 
 async function guard(page) {
   const where = page.url() + ' at ' + page.viewportSize().width + ' px';

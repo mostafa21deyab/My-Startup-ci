@@ -4,17 +4,10 @@
   'use strict';
   var params = new URLSearchParams(location.search);
   var MACHINE = params.get('machine') || '', AT = params.get('at') || '', FILTER = params.get('f');
-  var MESSAGES = {
-    starting: ['Embodiq is starting up', 'The collector is not listening yet, so there is nothing to investigate.'],
-    unavailable: ['Evidence database unavailable', 'Embodiq cannot read its evidence database. Reload to try again.'],
-    unreachable: ['Embodiq is not reachable', 'Investigate cannot reach Embodiq. Reload to try again.']
-  };
-  var GAP_KIND = {robot_death: 'robot death reported', sequence_gap: 'reports missed (sequence gap)',
-                  no_valid_birth: 'no valid birth', coverage_interrupted: 'connection lost'};
-  var FILL = {Running: 'run', Stopped: 'stop', Faulted: 'fault', Unknown: 'unknown'};
+  var clock = Embodiq.clock, el = Embodiq.el, MARK = Embodiq.MARK, GAP_MARKS = Embodiq.GAP_MARKS;
+  var MESSAGES = Embodiq.messages('there is nothing to investigate', 'Reload to try again.');
   var MIN_MARK = 4;
 
-  function clock(iso) { return iso ? new Date(iso).toISOString().slice(11, 19) : '—'; }
   function fine(iso) { // HH:MM:SS, with tenths when the change was not on a whole second
     var d = new Date(iso), t = d.getUTCMilliseconds();
     return clock(iso) + (t ? '.' + Math.floor(t / 100) : '');
@@ -23,13 +16,6 @@
   function esc(text) {
     return String(text).replace(/[&<>"]/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; });
   }
-  function el(tag, cls, text) {
-    var node = document.createElement(tag);
-    if (cls) node.className = cls;
-    if (text != null) node.textContent = text;
-    return node;
-  }
-
   document.getElementById('back').href = FILTER ? '/live?f=' + encodeURIComponent(FILTER) : '/live';
   document.getElementById('nav-live').href = document.getElementById('back').href;
   document.getElementById('nav-inv').href = location.pathname + location.search;
@@ -75,13 +61,13 @@
   function stateLane(view, g, y, h) {
     var s = '';
     view.lanes.reported_state.forEach(function (seg) {
-      if (!FILL[seg.state]) return; // Silent and our outage are drawn as gaps
+      var mark = MARK[seg.state];
+      if (GAP_MARKS[mark]) return; // Silent and our outage are drawn as gaps
       var x0 = g.x(seg.start), w = Math.max(MIN_MARK, g.x(seg.end) - x0);
       s += '<rect x="' + x0.toFixed(1) + '" y="' + y + '" width="' + w.toFixed(1) + '" height="' + h +
-        '" class="f-' + FILL[seg.state] + '"><title>' + esc(seg.label + ' · ' + clock(seg.start) + '–' +
+        '" class="f-' + mark + '"><title>' + esc(seg.label + ' · ' + clock(seg.start) + '–' +
         clock(seg.end)) + '</title></rect>';
-      s += g.label(x0, w, y + 17, seg.state === 'Faulted' ? '! ' + seg.label.split(' · ')[0] : seg.state,
-                   seg.state === 'Stopped' ? 'vs' : 'vt');
+      s += g.label(x0, w, y + 17, (mark === 'fault' ? '! ' : '') + seg.short_label, mark === 'stop' ? 'vs' : 'vt');
     });
     return s;
   }
@@ -101,11 +87,7 @@
     return s;
   }
 
-  function gapWords(gap) {
-    if (gap.side === 'collector') return gap.label;
-    return 'Silent · ' + (GAP_KIND[gap.kind] || gap.kind) + ' ' + clock(gap.began_at) + '–' +
-      (gap.open ? 'now' : clock(gap.end));
-  }
+  function gapWords(gap) { return gap.label; }
 
   function timeline(view) {
     var W = 760, LX = 132, RX = 748, PT = 48, LH = 26;
@@ -199,16 +181,16 @@
       s += '<g data-zoom-machine="' + esc(m.id) + '"><text x="0" y="' + (y + 15) + '" class="ln">' + esc(m.name) +
         '</text>';
       m.segments.forEach(function (seg) {
-        var cls = FILL[seg.state] || (seg.state === 'Silent' ? 'silent' : 'gap');
+        var cls = MARK[seg.state];
         var x0 = x(seg.start), w = Math.max(MIN_MARK, x(seg.end) - x0);
         s += '<rect x="' + x0.toFixed(1) + '" y="' + y + '" width="' + w.toFixed(1) + '" height="' + LH +
           '" class="f-' + cls + '"><title>' + esc(seg.label + ' · ' + clock(seg.start) + '–' + clock(seg.end)) +
           '</title></rect>';
-        var text = seg.state === 'Faulted' ? '! ' + seg.label.split(' · ')[0] : seg.state;
+        var text = (cls === 'fault' ? '! ' : '') + seg.short_label;
         var tx = x0 + 8, tw = text.length * 7 + 8;
         if (tx < cx + 4 && tx + tw > cx - 4) tx = cx + 6; // kept off the cursor line; dropped when it does not fit
-        if (FILL[seg.state] && tx + tw <= x0 + w) s += '<text x="' + tx.toFixed(1) + '" y="' + (y + 14) +
-          '" class="' + (seg.state === 'Stopped' ? 'vs' : 'vt') + '">' + esc(text) + '</text>';
+        if (!GAP_MARKS[cls] && tx + tw <= x0 + w) s += '<text x="' + tx.toFixed(1) + '" y="' + (y + 14) +
+          '" class="' + (cls === 'stop' ? 'vs' : 'vt') + '">' + esc(text) + '</text>';
       });
       s += '</g>';
     });
@@ -242,7 +224,7 @@
     var ol = el('ol');
     near.forEach(function (n) {
       var li = el('li'), who = el('span');
-      li.appendChild(el('span', 'sw sw-' + (n.state === 'Silent' ? 'Silent' : n.state), null)).setAttribute('aria-hidden', 'true');
+      li.appendChild(el('span', 'sw sw-' + n.state, null)).setAttribute('aria-hidden', 'true');
       who.appendChild(el('span', 'who', n.name));
       who.appendChild(document.createTextNode(' '));
       who.appendChild(el('span', 'muted', n.source_label + (n.area ? ' · ' + n.area : '')));
@@ -255,6 +237,10 @@
       link.href = '/investigate?machine=' + encodeURIComponent(n.machine) + '&at=' + encodeURIComponent(n.at) +
         (FILTER ? '&f=' + encodeURIComponent(FILTER) : '');
       act.appendChild(link);
+      var rawLink = el('a', 'btn', 'Raw reports');
+      rawLink.href = n.raw + (FILTER ? '&f=' + encodeURIComponent(FILTER) : '');
+      rawLink.setAttribute('aria-label', 'Raw reports of ' + n.name);
+      act.appendChild(rawLink);
       li.appendChild(act);
       ol.appendChild(li);
     });
@@ -262,12 +248,12 @@
   }
 
   function facts(view) {
-    var m = view.machine, sel = view.selected, rep = m.reporting_status;
+    var m = view.machine, sel = view.selected, rep = m.reporting_label;
     if (m.stale) rep += ' · last heard ' + clock(m.last_heard);
     var rows = [
       ['Change', sel.label + ' at ' + clock(sel.at) + ' by arrival', 'd-change'],
       ['Source', m.source_label],
-      ['Area', [m.area, m.line].filter(Boolean).join(' · ')],
+      ['Area', m.place],
       ['Now', m.label],
       ['Reporting', rep],
       ['Window', clock(view.window.start) + ' – ' + clock(view.window.end) + ' (±10 min)' +
@@ -331,8 +317,7 @@
 
   function claimed(row) {
     if (!row.claimed_time) return el('td', 'muted', 'none');
-    var basis = row.late ? 'time not verified' : row.source_kind === 'sparkplug' ? row.claimed_time_basis : 'source';
-    return el('td', 'mono', stamp(row.claimed_time, row.received_at) + ' · ' + basis);
+    return el('td', 'mono', stamp(row.claimed_time, row.received_at) + ' · ' + row.claimed_time_note);
   }
 
   function drawRaw() {
@@ -374,9 +359,16 @@
     }
     var trunc = document.getElementById('trunc');
     trunc.replaceChildren();
+    if (view.late_reports.truncated) { // too many late reports: a notice, never a gap
+      var late = el('div', 'trunc', view.late_reports.notice);
+      late.setAttribute('role', 'note');
+      late.dataset.trunc = 'late';
+      trunc.appendChild(late);
+    }
     if (page.truncated) {
       var notice = el('div', 'trunc');
       notice.setAttribute('role', 'note');
+      notice.dataset.trunc = 'raw';
       var more = el('button', 'btn sm', 'Load more');
       more.type = 'button';
       more.addEventListener('click', function () { loadMore(more); });
@@ -412,6 +404,7 @@
     document.getElementById('p-tl').hidden = rawTab;
     document.getElementById('p-raw').hidden = !rawTab;
   }
+  if (params.get('tab') === 'raw') setTab(true); // a neighbour's Raw reports link opens here
   document.getElementById('tab-tl').addEventListener('click', function () { setTab(false); });
   document.getElementById('tab-raw').addEventListener('click', function () { setTab(true); });
   document.getElementById('tabs').addEventListener('keydown', function (event) {

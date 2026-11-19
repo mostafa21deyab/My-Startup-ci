@@ -2,20 +2,8 @@
 (function () {
   'use strict';
   var POLL_MS = 2000; // the collector heartbeat interval
-  var MESSAGES = {
-    starting: ['Embodiq is starting up',
-               'The collector is not listening yet, so no machine states are shown. This is not a collection gap.'],
-    no_data: ['No reports yet',
-              'Collection is running, but no machine has sent a report. This is not a collection gap.'],
-    unavailable: ['Evidence database unavailable',
-                  'Embodiq cannot read its evidence database, so no machine states are shown. Retrying every 2 s.'],
-    unreachable: ['Embodiq is not reachable',
-                  'The Live board cannot reach Embodiq, so no machine states are shown. Retrying every 2 s.']
-  };
-  var REPORTING = {Reporting: 'Reporting', Quiet: 'Quiet · connected, no changes', Silent: 'Silent',
-                   'Not listening': 'Embodiq not listening'};
-
-  function clock(iso) { return iso ? new Date(iso).toISOString().slice(11, 19) : '—'; }
+  var clock = Embodiq.clock, el = Embodiq.el, MARK = Embodiq.MARK;
+  var MESSAGES = Embodiq.messages('no machine states are shown', 'Retrying every 2 s.');
 
   function duration(from, to) {
     var s = Math.max(0, Math.round((new Date(to) - new Date(from)) / 1000));
@@ -24,17 +12,8 @@
     return Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min';
   }
 
-  function el(tag, cls, text) {
-    var node = document.createElement(tag);
-    if (cls) node.className = cls;
-    if (text != null) node.textContent = text;
-    return node;
-  }
-
   // The server returns time segments; here they only become marks, never narrower than MIN_MARK_PX.
   var MIN_MARK_PX = 4;
-  var MARK = {Running: 'run', Stopped: 'stop', Faulted: 'fault', Unknown: 'unknown', Silent: 'silent',
-              'Not listening': 'gap'};
 
   var filter = null; // the pressed count card: a Reported state or a Reporting status; view state only
 
@@ -87,10 +66,10 @@
     body.appendChild(el('span', 't-main', machine.label));
     var sub = [];
     if (machine.since && !machine.stale) sub.push('for ' + duration(machine.since, now));
-    sub.push(REPORTING[machine.reporting_status] || machine.reporting_status);
+    sub.push(machine.reporting_label);
     sub.push('last heard ' + clock(machine.last_heard));
     body.appendChild(el('span', 't-sub', sub.join(' · ')));
-    if (machine.reported_state !== 'Running') body.appendChild(strip(machine, window));
+    if (machine.show_strip) body.appendChild(strip(machine, window));
     node.appendChild(swatch);
     node.appendChild(body);
     return node;
@@ -119,8 +98,7 @@
     var rows = document.getElementById('lh-rows');
     rows.replaceChildren.apply(rows, silent.map(function (m) {
       var row = el('tr');
-      var area = [m.area, m.line].filter(Boolean).join(' · ') || 'Unassigned';
-      [m.name, area, clock(m.last_heard), m.last_reported_state || '—'].forEach(function (text) {
+      [m.name, m.place, clock(m.last_heard), m.last_reported_state || '—'].forEach(function (text) {
         row.appendChild(el('td', null, text));
       });
       var value = el('td');

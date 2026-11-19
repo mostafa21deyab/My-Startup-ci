@@ -4,10 +4,8 @@
 // 10:00:10. Case busy: the conveyor sent 505 reports in the window, more than one page of 500.
 const assert = require('node:assert/strict');
 const {guard} = require('./page-guard.cjs');
-const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright');
-(async () => {
-  const [kind, board] = process.argv.slice(2);
-  const browser = await chromium.launch({headless: true});
+const {run} = require('./check-runner.cjs');
+run(async (browser, [kind, board]) => {
   const open = (board, machine, at) =>
     board + '/investigate?machine=' + machine + '&at=' + encodeURIComponent(at);
   const checks = guard;
@@ -79,18 +77,14 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
     }
   };
   assert(cases[kind], "case is held or busy: " + kind);
-  try {
-    for (const viewport of [{width: 1440, height: 1000}, {width: 390, height: 844}]) {
-      const errors = [];
-      const page = await browser.newPage({viewport});
-      page.on('pageerror', error => errors.push(error.message));
+  for (const viewport of [{width: 1440, height: 1000}, {width: 390, height: 844}]) {
+    const errors = [];
+    const page = await browser.newPage({viewport});
+    page.on('pageerror', error => errors.push(error.message));
 
-      await cases[kind](page);
-      assert.deepEqual(errors, []);
-      await page.close();
-    }
-    console.log('investigate reports check passed: ' + kind);
-  } finally {
-    await browser.close();
+    await cases[kind](page);
+    assert.deepEqual(errors, []);
+    await page.close();
   }
-})().catch(error => { console.error(error); process.exit(1); });
+  console.log('investigate reports check passed: ' + kind);
+});

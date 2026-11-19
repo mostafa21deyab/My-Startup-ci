@@ -179,6 +179,15 @@ def diagnose(path, clock, at, conveyor=(), robot=()):
     robot_store.close()
 
 
+def our_outage(path, clock):
+    """Both demo machines Running from 10:00:01; both collectors stopped at 10:00:03 and were back by 10:00:09."""
+    record(path, clock, **RUNNING_BOTH)
+    diagnose(path, clock, "2026-11-05T10:00:03+00:00", conveyor=["collector_stopped"], robot=[HOST_STOPPED])
+    diagnose(path, clock, "2026-11-05T10:00:08+00:00", conveyor=["collector_started", "connection_started"])
+    diagnose(path, clock, "2026-11-05T10:00:09+00:00", conveyor=["subscribed", "collector_heartbeat"],
+             robot=[HOST_CONNECTED])
+
+
 def test_our_open_outage_is_one_not_listening_interval_and_no_machine_is_silent(tmp_path, monkeypatch):
     path = tmp_path / "evidence.sqlite"
     clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
@@ -266,6 +275,11 @@ def test_one_lost_source_is_silent_but_losing_every_source_at_once_is_our_outage
         "start": "2026-11-05T10:00:04+00:00", "end": None, "open": True, "sources": ["robot-sim", "sim"],
         "label": "Embodiq not listening 10:00:04–now"}]  # from the moment both were unreachable
     assert {m["reporting_status"] for m in both["machines"]} == {"Not listening"}
+    # Not listening is counted like every reporting status, and area headers agree with the totals.
+    assert both["totals"]["reporting_status"] == {"Reporting": 0, "Quiet": 0, "Silent": 0, "Not listening": 2}
+    assert [area["summary"] for area in both["areas"]] == ["Inbound 1 Not listening", "Unassigned 1 Not listening"]
+    assert {m["reporting_label"] for m in both["machines"]} == {"Embodiq not listening"}
+    assert {m["reporting_label"] for m in single["machines"]} == {"Silent", "Reporting"}
 
 
 def test_a_past_outage_of_both_collectors_is_one_closed_interval_and_machines_report_again(tmp_path, monkeypatch):
@@ -351,11 +365,7 @@ def test_strip_segments_keep_a_one_second_fault_and_split_by_received_time_with_
 def test_strip_shows_our_outage_as_not_listening_and_clips_an_older_state_to_the_window(tmp_path, monkeypatch):
     path = tmp_path / "evidence.sqlite"
     clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
-    record(path, clock, **RUNNING_BOTH)
-    diagnose(path, clock, "2026-11-05T10:00:03+00:00", conveyor=["collector_stopped"], robot=[HOST_STOPPED])
-    diagnose(path, clock, "2026-11-05T10:00:08+00:00", conveyor=["collector_started", "connection_started"])
-    diagnose(path, clock, "2026-11-05T10:00:09+00:00", conveyor=["subscribed", "collector_heartbeat"],
-             robot=[HOST_CONNECTED])
+    our_outage(path, clock)
     diagnose(path, clock, "2026-11-05T10:00:12+00:00", conveyor=["collector_heartbeat"], robot=[ROBOT_DEATH])
     clock.at("2026-11-05T10:00:13+00:00")
     with dashboard(path) as url:
@@ -377,3 +387,36 @@ def test_strip_shows_our_outage_as_not_listening_and_clips_an_older_state_to_the
     assert strip(later["sim"])[-1][0] == "Not listening"  # heartbeat stopped at 10:00:12: our side
     assert later["sim"]["strip"][0]["start"] == "2026-11-05T10:19:00+00:00"
     assert short["sim"]["strip"][0]["start"] == "2026-11-05T10:00:01+00:00"  # nothing drawn before the first report
+
+
+def test_a_strip_splits_when_the_machine_changes_its_own_word_so_the_label_stays_current(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(path, clock, conveyor=RUNNING_BOTH["conveyor"],
+           robot=[("2026-11-05T10:00:01+00:00", "picking", 0), ("2026-11-05T10:00:03+00:00", "idle", 0),
+                  ("2026-11-05T10:00:05+00:00", "stopped", 0)])
+    clock.at("2026-11-05T10:00:06+00:00")
+    with dashboard(path) as url:
+        robot = machines(live(url))["robot-sim"]
+    assert [(s["state"], s["label"], s["start"], s["changed_at"]) for s in robot["strip"]] == [
+        ("Running", "Running (robot says picking)", "2026-11-05T10:00:01+00:00", "2026-11-05T10:00:01+00:00"),
+        ("Stopped", "Stopped (robot says idle)", "2026-11-05T10:00:03+00:00", "2026-11-05T10:00:03+00:00"),
+        ("Stopped", "Stopped", "2026-11-05T10:00:05+00:00", "2026-11-05T10:00:05+00:00")]
+    assert (robot["label"], robot["since"]) == ("Stopped", "2026-11-05T10:00:03+00:00")  # Stopped since idle
+
+
+def test_a_connected_machine_whose_reports_repeat_the_same_state_is_quiet(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(path, clock,
+           conveyor=[*RUNNING_BOTH["conveyor"], ("2026-11-05T10:19:00+00:00", "Running", True),
+                     ("2026-11-05T10:19:30+00:00", "MotorTemperature", 38.0)],
+           robot=[("2026-11-05T10:00:01+00:00", "picking", 0), ("2026-11-05T10:19:00+00:00", "picking", 0),
+                  ("2026-11-05T10:19:40+00:00", "idle", 0)])
+    diagnose(path, clock, "2026-11-05T10:20:00+00:00", conveyor=["collector_heartbeat"])
+    clock.at("2026-11-05T10:20:02+00:00")
+    with dashboard(path) as url:
+        board = live(url)
+    conveyor, robot = machines(board)["sim"], machines(board)["robot-sim"]
+    assert (conveyor["reporting_status"], conveyor["last_heard"]) == ("Quiet", "2026-11-05T10:19:30+00:00")
+    assert robot["reporting_status"] == "Reporting"

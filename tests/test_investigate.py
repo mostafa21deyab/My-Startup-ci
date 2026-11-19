@@ -11,11 +11,11 @@ from urllib.request import urlopen
 
 import pytest
 
-from embodiq.robot_store import HOST_CONNECTED, HOST_STOPPED, ROBOT_DEATH
+from embodiq.robot_store import ROBOT_DEATH
 from embodiq.store import Store
 from test_combined_timeline import observe
 from test_dashboard import dashboard
-from test_live_board import CONVEYOR_ENDPOINT, RUNNING_BOTH, Clock, diagnose, record
+from test_live_board import CONVEYOR_ENDPOINT, RUNNING_BOTH, Clock, diagnose, our_outage, record
 
 
 def investigate(url, machine, at, **extra):
@@ -73,15 +73,11 @@ def test_a_robot_death_is_a_machine_side_gap_and_our_outage_is_a_collector_side_
     assert view["lanes"]["gaps"] == [{
         "start": "2026-11-05T10:00:07+00:00", "end": "2026-11-05T10:00:10+00:00",
         "began_at": "2026-11-05T10:00:07+00:00", "open": True, "side": "machine", "kind": "robot_death",
-        "label": "Silent"}]
+        "label": "Silent · robot death reported 10:00:07–now"}]
     assert segments(view["lanes"]["fault_code"], "fault_code") == [
         ("2026-11-05T10:00:01+00:00", "2026-11-05T10:00:07+00:00", 0)]  # not known while Silent
 
-    record(outage, clock.at("2026-11-05T10:00:00+00:00"), **RUNNING_BOTH)
-    diagnose(outage, clock, "2026-11-05T10:00:03+00:00", conveyor=["collector_stopped"], robot=[HOST_STOPPED])
-    diagnose(outage, clock, "2026-11-05T10:00:08+00:00", conveyor=["collector_started", "connection_started"])
-    diagnose(outage, clock, "2026-11-05T10:00:09+00:00", conveyor=["subscribed", "collector_heartbeat"],
-             robot=[HOST_CONNECTED])
+    our_outage(outage, clock.at("2026-11-05T10:00:00+00:00"))
     store = Store(outage)
     observe(store, "FaultCode", 31, "2026-11-05T10:00:10+00:00")
     store.close()
@@ -182,11 +178,7 @@ def test_the_zoom_gives_ten_seconds_of_state_for_the_selected_and_listed_machine
 def test_our_outage_is_not_a_change_close_in_time_but_a_machine_going_silent_is(tmp_path, monkeypatch):
     outage, death = tmp_path / "outage.sqlite", tmp_path / "death.sqlite"
     clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
-    record(outage, clock, **RUNNING_BOTH)
-    diagnose(outage, clock, "2026-11-05T10:00:03+00:00", conveyor=["collector_stopped"], robot=[HOST_STOPPED])
-    diagnose(outage, clock, "2026-11-05T10:00:08+00:00", conveyor=["collector_started", "connection_started"])
-    diagnose(outage, clock, "2026-11-05T10:00:09+00:00", conveyor=["subscribed", "collector_heartbeat"],
-             robot=[HOST_CONNECTED])
+    our_outage(outage, clock)
     store = Store(outage)
     observe(store, "FaultCode", 31, "2026-11-05T10:00:10+00:00")
     store.close()
@@ -203,3 +195,29 @@ def test_our_outage_is_not_a_change_close_in_time_but_a_machine_going_silent_is(
         ("robot-sim", "Running", "\u22124.0 s by arrival", "robot time unverified"),  # its first report
         ("robot-sim", "Stopped", "−2.0 s by arrival", "robot time unverified"),
         ("robot-sim", "Silent", "+2.0 s by arrival", "robot time unverified")]
+
+
+def test_offsets_round_half_away_from_zero_to_a_tenth_of_a_second(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(path, clock,
+           conveyor=[*RUNNING_BOTH["conveyor"], ("2026-11-05T10:00:29.750000+00:00", "FaultCode", 31),
+                     ("2026-11-05T10:00:30.250000+00:00", "FaultCode", 0)],
+           robot=[*RUNNING_BOTH["robot"], ("2026-11-05T10:00:30+00:00", "faulted", 17)])
+    diagnose(path, clock, "2026-11-05T10:00:38+00:00", conveyor=["collector_heartbeat"])
+    clock.at("2026-11-05T10:00:40+00:00")
+    with dashboard(path) as url:
+        close = investigate(url, "robot-sim", "2026-11-05T10:00:30+00:00")["close_in_time"]
+    assert [n["offset"] for n in close["neighbours"]] == ["−0.3 s by arrival", "+0.3 s by arrival"]
+
+
+def test_the_server_gives_the_words_the_page_shows_and_each_neighbour_links_to_its_raw_reports(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    robot_fault_then_conveyor_fault(path, Clock(monkeypatch, "2026-11-05T10:00:00+00:00"))
+    with dashboard(path) as url:
+        view = investigate(url, "robot-sim", "2026-11-05T10:00:30+00:00")
+    neighbour = view["close_in_time"]["neighbours"][0]
+    assert neighbour["raw"] == "/investigate?machine=sim&at=2026-11-05T10%3A00%3A31%2B00%3A00&tab=raw"
+    zoom = {m["id"]: [s["short_label"] for s in m["segments"]] for m in view["close_in_time"]["zoom"]["machines"]}
+    assert zoom == {"robot-sim": ["Running", "Faulted 17"], "sim": ["Running", "Faulted 31", "Running"]}
+    assert (view["machine"]["reporting_label"], view["machine"]["place"]) == ("Reporting", "Inbound · Line A")

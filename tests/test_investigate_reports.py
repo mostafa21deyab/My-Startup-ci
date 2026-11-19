@@ -9,22 +9,18 @@ from urllib.request import urlopen
 
 import pytest
 
-from embodiq.robot_store import HOST_CONNECTED, HOST_STOPPED, RobotStore
+from embodiq.robot_store import RobotStore
 from embodiq.store import Store
 from test_combined_timeline import observe, robot_report
 from test_dashboard import dashboard
 from test_investigate import investigate
-from test_live_board import RUNNING_BOTH, Clock, diagnose, record
+from test_live_board import RUNNING_BOTH, Clock, diagnose, our_outage, record
 
 
 def held_reports_after_our_outage(path, clock):
     """Both collectors stopped 10:00:03–10:00:09. The robot held two reports it claims are from 10:00:04 and
     10:00:06; they arrived late at 10:00:10. A live robot report arrived 10:00:11. Now is 10:00:12."""
-    record(path, clock, **RUNNING_BOTH)
-    diagnose(path, clock, "2026-11-05T10:00:03+00:00", conveyor=["collector_stopped"], robot=[HOST_STOPPED])
-    diagnose(path, clock, "2026-11-05T10:00:08+00:00", conveyor=["collector_started", "connection_started"])
-    diagnose(path, clock, "2026-11-05T10:00:09+00:00", conveyor=["subscribed", "collector_heartbeat"],
-             robot=[HOST_CONNECTED])
+    our_outage(path, clock)
     robots = RobotStore(path)
     for claimed in ("2026-11-05T10:00:04.000+00:00", "2026-11-05T10:00:06.000+00:00"):
         robot_report(robots, "2026-11-05T10:00:10+00:00", "picking", 0, asserted=claimed, historical=True)
@@ -129,3 +125,56 @@ def test_load_more_rejects_bad_parameters_and_unknown_changes(tmp_path, monkeypa
         with pytest.raises(HTTPError) as caught:
             urlopen(url + "/api/investigate/reports?machine=nope&before=1&" + at)
         assert caught.value.code == 404
+
+
+def test_every_late_mark_has_a_raw_row_even_when_it_arrived_after_the_window(tmp_path, monkeypatch):
+    """The robot held a report it claims is from 10:00:05; it arrived at 10:15:00, after the ±10 min window of its
+    10:00:01 change. Now is 10:16:00."""
+    path = tmp_path / "evidence.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(path, clock, **RUNNING_BOTH)
+    robots = RobotStore(path)
+    robot_report(robots, "2026-11-05T10:15:00+00:00", "picking", 0, asserted="2026-11-05T10:00:05.000+00:00",
+                 historical=True)
+    robots.close()
+    diagnose(path, clock, "2026-11-05T10:15:59+00:00", conveyor=["collector_heartbeat"])
+    clock.at("2026-11-05T10:16:00+00:00")
+    with dashboard(path) as url:
+        view = investigate(url, "robot-sim", "2026-11-05T10:00:01+00:00")
+    late = view["lanes"]["late_reports"]
+    assert [r["claimed_time"] for r in late] == ["2026-11-05T10:00:05.000+00:00"]
+    raw = {row["id"]: row for row in view["reports"]["reports"]}
+    assert set(raw) >= {r["id"] for r in late}, "every late mark has a raw row"
+    row = raw[late[0]["id"]]
+    assert (row["received_at"], row["claimed_time"], row["late"], row["claimed_time_note"]) == (
+        "2026-11-05T10:15:00+00:00", "2026-11-05T10:00:05.000+00:00", True, "time not verified")
+
+
+def test_too_many_late_reports_is_a_truncation_flag_not_a_gap(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(path, clock, **RUNNING_BOTH)
+    robots = RobotStore(path)
+    for n in range(501):
+        robot_report(robots, "2026-11-05T10:00:10+00:00", "picking", 0,
+                     asserted=f"2026-11-05T10:00:{2 + n // 100:02d}.{n % 100:02d}0+00:00", historical=True)
+    robots.close()
+    clock.at("2026-11-05T10:00:12+00:00")
+    with dashboard(path) as url:
+        view = investigate(url, "robot-sim", "2026-11-05T10:00:01+00:00")
+    assert len(view["lanes"]["late_reports"]) == 500
+    assert (view["late_reports"]["limit"], view["late_reports"]["truncated"]) == (500, True)
+    assert view["late_reports"]["notice"] == "Showing newest 500 late reports. Older late reports not shown."
+    assert view["lanes"]["gaps"] == []
+
+
+def test_raw_rows_carry_the_claimed_time_note_the_page_shows(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    held_reports_after_our_outage(path, Clock(monkeypatch, "2026-11-05T10:00:00+00:00"))
+    with dashboard(path) as url:
+        robot = investigate(url, "robot-sim", "2026-11-05T10:00:03+00:00")
+        conveyor = investigate(url, "sim", "2026-11-05T10:00:01+00:00")
+    assert rows(robot["reports"], "late", "claimed_time_note")[:2] == [
+        (False, "unverified publisher-asserted"), (True, "time not verified")]
+    assert {row["claimed_time_note"] for row in conveyor["reports"]["reports"]} == {"source"}
+    assert (robot["late_reports"]["truncated"], robot["late_reports"]["notice"]) == (False, None)

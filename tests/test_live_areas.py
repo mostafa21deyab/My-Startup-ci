@@ -35,14 +35,15 @@ def observe(store, source, signal, value, received_at):
 
 
 def record_fleet(path, clock, faulted=FAULTED, stopped=STOPPED):
-    """All 50 connected at 10:00:00 and Running at 10:00:01; at 10:20:00 each reports its fixture state."""
+    """All 50 connected at 10:00:00. At 10:00:01 the faulted, stopped and quiet ones say Running and the rest say
+    Stopped; at 10:20:00 each reports its fixture state (a change), except the quiet ones, which say nothing new."""
     store, robots = Store(path), RobotStore(path)
     clock.at(CONNECTED_AT)
     for source in CONVEYORS:
         store.diagnostic(source, endpoint(source), "subscribed", "fixture", "opc-" + source)
     connect_robot(robots, clock, CONNECTED_AT)
     for source in CONVEYORS:
-        observe(store, source, "Running", True, EARLY)
+        observe(store, source, "Running", source in faulted | stopped | QUIET, EARLY)
         observe(store, source, "FaultCode", 0, EARLY)
     robot_report(robots, EARLY, "picking", 0)
     clock.at(LATER)
@@ -70,7 +71,7 @@ def test_counts_agree_across_totals_areas_and_machines_for_a_50_machine_fleet(tm
         board = live(url)
     assert len(board["machines"]) == 50
     totals = board["totals"]
-    assert totals["reporting_status"] == {"Reporting": 46, "Quiet": 2, "Silent": 2}
+    assert totals["reporting_status"] == {"Reporting": 46, "Quiet": 2, "Silent": 2, "Not listening": 0}
     # The two Silent machines last said Running; their reported state is Running or Unknown, never Stopped/Faulted.
     assert (totals["reported_state"]["Faulted"], totals["reported_state"]["Stopped"]) == (3, 4)
     assert totals["reported_state"]["Running"] + totals["reported_state"]["Unknown"] == 43
@@ -131,4 +132,4 @@ def test_unconfigured_machines_go_to_unassigned_and_a_starting_board_counts_zero
     assert board["status"] == "starting"
     assert board["areas"] == []
     assert board["totals"] == {"reported_state": {"Faulted": 0, "Stopped": 0, "Running": 0, "Unknown": 0},
-                               "reporting_status": {"Reporting": 0, "Quiet": 0, "Silent": 0}}
+                               "reporting_status": {"Reporting": 0, "Quiet": 0, "Silent": 0, "Not listening": 0}}
