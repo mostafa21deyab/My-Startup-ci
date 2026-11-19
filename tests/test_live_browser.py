@@ -14,6 +14,7 @@ from test_dashboard import dashboard
 from test_evidence_browser import playwright
 from test_live_board import CONVEYOR_ENDPOINT, RUNNING_BOTH, Clock, diagnose, record
 
+AREAS = [{"name": "Inbound", "lines": [{"name": "Line A", "machines": ["robot-sim", "sim"]}]}]
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 CHECK, SILENT_CHECK = SCRIPTS / "live-board-check.cjs", SCRIPTS / "live-silent-check.cjs"
 
@@ -32,7 +33,8 @@ def test_live_board_tiles_and_status_messages_in_a_served_browser(tmp_path, monk
     unavailable.write_bytes(b"not a database, " * 64)
     clock.at("2026-11-05T10:00:06+00:00")
     with ExitStack() as stack:
-        urls = [stack.enter_context(dashboard(path)) for path in (board, starting, no_data, unavailable)]
+        urls = [stack.enter_context(dashboard(path, live_areas=AREAS))
+                for path in (board, starting, no_data, unavailable)]
         result = subprocess.run([node, str(CHECK), *urls], capture_output=True, text=True, timeout=120,
                                 env=os.environ | {"EMBODIQ_PLAYWRIGHT_MODULE": module})
     assert result.returncode == 0, result.stdout + result.stderr
@@ -49,7 +51,7 @@ def test_silent_tile_last_heard_table_and_one_not_listening_band_in_a_served_bro
              robot=[HOST_CONNECTED])
     diagnose(path, clock, "2026-11-05T10:00:12+00:00", conveyor=["collector_heartbeat"], robot=[ROBOT_DEATH])
     clock.at("2026-11-05T10:00:13+00:00")
-    with dashboard(path) as url:
+    with dashboard(path, live_areas=AREAS) as url:
         result = subprocess.run([node, str(SILENT_CHECK), url], capture_output=True, text=True, timeout=120,
                                 env=os.environ | {"EMBODIQ_PLAYWRIGHT_MODULE": module})
     assert result.returncode == 0, result.stdout + result.stderr

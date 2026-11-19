@@ -16,6 +16,10 @@ splits by side:
   machine only.
 A machine that is Silent or Not listening has reported state Unknown; what it last said is kept and marked stale.
 "Since" and "last heard" use Embodiq's receive time, the only clock shared by both sources.
+
+Areas: machines are placed by a small static config (area, then line, then machine), never by state, so a tile
+never moves when its state changes. A machine the config does not name goes to an "Unassigned" area at the end;
+a configured machine with no evidence is left out. Totals and each area count both axes from the same machines.
 """
 
 from contextlib import closing
@@ -32,13 +36,20 @@ WINDOW_MINUTES = 15
 MAX_WINDOW_MINUTES = 60
 TIME_ZONE = "UTC"
 ROBOT_MOTION = {"picking": True, "idle": False, "stopped": False}
+REPORTED_STATES = ("Faulted", "Stopped", "Running", "Unknown")
+REPORTING_STATUSES = ("Reporting", "Quiet", "Silent")
+# Area header order, worst first. A Silent machine is listed as Silent, whatever it last said.
+SUMMARY_ORDER = ("Faulted", "Silent", "Unknown", "Stopped", "Running")
+UNASSIGNED = "Unassigned"
+# The two demo machines. Tests pass their own config to the dashboard server.
+DEMO_AREAS = ({"name": "Inbound", "lines": ({"name": "Line A", "machines": ("conveyor-sim", "robot-sim")},)},)
 
 
-def live_board(path, minutes=WINDOW_MINUTES):
+def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS):
     if type(minutes) is not int or not 1 <= minutes <= MAX_WINDOW_MINUTES:
         raise ValueError(f"Live window minutes must be between 1 and {MAX_WINDOW_MINUTES}")
     if not _collecting(path):
-        return _board("starting", live_assessment(path, False)["checked_at"], minutes, [])
+        return _board("starting", live_assessment(path, False)["checked_at"], minutes, [], areas)
     assessment = live_assessment(path, True)
     now = assessment["checked_at"]
     start = instant(now) - timedelta(minutes=minutes)
@@ -63,14 +74,18 @@ def live_board(path, minutes=WINDOW_MINUTES):
     outages = _not_listening(result, start)
     machines = [_status(machine, spans, outages) for machine, spans in result]
     status = "ok" if any(machine["last_heard"] for machine in machines) else "no_data"
-    return _board(status, now, minutes, machines, outages)
+    return _board(status, now, minutes, machines, areas, outages)
 
 
-def _board(status, now, minutes, machines, outages=()):
+def _board(status, now, minutes, machines, config, outages=()):
     start = instant(now) - timedelta(minutes=minutes)
+    areas = _areas(machines, config)
     return {"status": status, "generated_at": now, "time_zone": TIME_ZONE,
             "window": {"start": start.isoformat(), "end": instant(now).isoformat(), "minutes": minutes},
-            "not_listening": list(outages), "machines": machines}
+            "not_listening": list(outages),
+            "totals": _counts(machines),
+            "areas": [_area(name, lines) for name, lines in areas],
+            "machines": [machine for _, lines in areas for _, members in lines for machine in members]}
 
 
 def _span(start, end, side):
@@ -181,6 +196,47 @@ def _status(machine, spans, outages):
                    since=(ours or own or {}).get("start"),
                    label=f"{word} · last said {last} · stale" if last else f"{word} · no reports yet")
     return machine
+
+
+def _areas(machines, config):
+    """(area, [(line, machines)]) in config order, then an Unassigned area by id. Sets each machine's area and line."""
+    by_id = {machine["id"]: machine for machine in machines}
+    placed, areas = set(), []
+    for area in config:
+        lines = []
+        for line in area["lines"]:
+            members = [by_id[name] for name in line["machines"] if name in by_id and name not in placed]
+            placed.update(machine["id"] for machine in members)
+            if members:
+                lines.append((line["name"], members))
+        if lines:
+            areas.append((area["name"], lines))
+    rest = sorted((machine for machine in machines if machine["id"] not in placed), key=lambda m: m["id"])
+    if rest:
+        areas.append((UNASSIGNED, [(None, rest)]))
+    for area, lines in areas:
+        for line, members in lines:
+            for machine in members:
+                machine.update(area=area, line=line)
+    return areas
+
+
+def _area(name, lines):
+    members = [machine for _, line_members in lines for machine in line_members]
+    worst = dict.fromkeys(SUMMARY_ORDER, 0)
+    for machine in members:
+        worst["Silent" if machine["reporting_status"] == "Silent" else machine["reported_state"]] += 1
+    summary = " · ".join(f"{worst[key]} {key}" for key in SUMMARY_ORDER if worst[key])
+    return {"name": name, "summary": f"{name} {summary}", "machine_count": len(members), "counts": _counts(members),
+            "lines": [{"name": line, "machines": [machine["id"] for machine in line_members]}
+                      for line, line_members in lines]}
+
+
+def _counts(machines):
+    """Both axes counted over the same machines; every value present, zero included."""
+    return {"reported_state": {key: sum(m["reported_state"] == key for m in machines) for key in REPORTED_STATES},
+            "reporting_status": {key: sum(m["reporting_status"] == key for m in machines)
+                                 for key in REPORTING_STATUSES}}
 
 
 def _collecting(path):

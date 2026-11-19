@@ -30,7 +30,7 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
       const rows = table.locator('tbody tr');
       assert.equal(await rows.count(), 1, 'only Silent machines are listed');
       const cells = await rows.first().locator('td').allInnerTexts();
-      assert.deepEqual(cells, ['robot-sim', 'Unassigned', '10:00:01', 'Running', 'stale']);
+      assert.deepEqual(cells, ['robot-sim', 'Inbound · Line A', '10:00:01', 'Running', 'stale']);
       for (const header of ['Machine', 'Area', 'Last heard', 'Last reported state']) {
         assert.match(await table.locator('thead').innerText(), new RegExp(header));
       }

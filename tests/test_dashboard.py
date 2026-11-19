@@ -15,8 +15,8 @@ from embodiq.store import Store, read_rows
 
 
 @contextmanager
-def dashboard(path):
-    server = make_server(path, 0)
+def dashboard(path, **options):
+    server = make_server(path, 0, **options)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

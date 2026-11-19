@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .investigation import live_assessment, recorded_investigation
-from .live_board import WINDOW_MINUTES, live_board
+from .live_board import DEMO_AREAS, WINDOW_MINUTES, live_board
 from .robot_store import late_reports, outgoing_publications, read_robot_report, robot_coverage, robot_reports
 from .store import read_observation, read_rows, utc_now
 from .timeline import combined_timeline
@@ -41,7 +41,7 @@ def evidence_id(identifier):
 
 
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
-                investigation_config=None):
+                investigation_config=None, live_areas=None):
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
     investigations = Investigations(workflow, investigation_config)
@@ -115,7 +115,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                     minutes = params.get("minutes", [str(WINDOW_MINUTES)])[-1]
                     if not minutes.isdecimal() or len(minutes) > 3:
                         raise ValueError("Live window minutes must be a whole number")
-                    payload = live_board(path, int(minutes))
+                    payload = live_board(path, int(minutes), DEMO_AREAS if live_areas is None else live_areas)
                 except ValueError as error:
                     self.json_response(400, {"error": str(error)})
                 except sqlite3.Error:

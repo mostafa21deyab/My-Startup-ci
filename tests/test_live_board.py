@@ -259,8 +259,8 @@ def test_one_lost_source_is_silent_but_losing_every_source_at_once_is_our_outage
     with dashboard(every) as url:
         both = live(url)
     assert single["not_listening"] == []
-    assert [(m["id"], m["reporting_status"]) for m in single["machines"]] == [
-        ("sim", "Silent"), ("robot-sim", "Reporting")]
+    assert {m["id"]: m["reporting_status"] for m in single["machines"]} == {
+        "sim": "Silent", "robot-sim": "Reporting"}
     assert machines(single)["sim"]["label"] == "Silent · last said Running · stale"
     assert both["not_listening"] == [{
         "start": "2026-11-05T10:00:04+00:00", "end": None, "open": True, "sources": ["robot-sim", "sim"],
@@ -297,8 +297,8 @@ def test_one_collector_down_names_its_machines_and_a_stopped_heartbeat_is_our_si
         board = live(url)
     assert [(o["sources"], o["label"]) for o in board["not_listening"]] == [
         (["robot-sim"], "Embodiq not listening to robot-sim 10:00:03–now")]
-    assert [(m["id"], m["reporting_status"]) for m in board["machines"]] == [
-        ("sim", "Reporting"), ("robot-sim", "Not listening")]
+    assert {m["id"]: m["reporting_status"] for m in board["machines"]} == {
+        "sim": "Reporting", "robot-sim": "Not listening"}
     clock.at("2026-11-05T10:00:00+00:00")
     record(crashed, clock, **RUNNING_BOTH)
     clock.at("2026-11-05T10:00:20+00:00")  # the conveyor collector's last heartbeat was at 10:00:00

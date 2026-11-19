@@ -88,23 +88,81 @@
     document.getElementById('last-heard').hidden = !silent.length;
   }
 
+  var filter = null; // the pressed count card: a Reported state or a Reporting status; view state only
+
+  function area(a, byId, now) {
+    var node = el('section', 'area');
+    node.dataset.area = a.name;
+    var head = el('header', 'area-h');
+    head.appendChild(el('h2', null, a.name));
+    head.appendChild(el('span', 'area-n', String(a.machine_count)));
+    head.appendChild(el('p', 'area-sum', a.summary));
+    node.appendChild(head);
+    a.lines.forEach(function (line) {
+      if (line.name) node.appendChild(el('div', 'line-h', line.name));
+      var list = el('div', 'tiles');
+      line.machines.forEach(function (id) { list.appendChild(tile(byId[id], now)); });
+      node.appendChild(list);
+    });
+    return node;
+  }
+
+  function applyFilter(board) {
+    var total = board ? board.machines.length : 0;
+    var matched = 0;
+    document.querySelectorAll('.card[data-f]').forEach(function (card) {
+      card.setAttribute('aria-pressed', String(card.dataset.f === filter));
+    });
+    document.querySelectorAll('#machines .tile').forEach(function (node) {
+      var match = node.dataset.state === filter || node.dataset.reporting === filter;
+      if (match) matched++;
+      if (filter) node.dataset.match = String(match); else delete node.dataset.match;
+    });
+    var out = document.getElementById('filt');
+    if (!filter) out.textContent = 'Showing all ' + total + ' machines.';
+    else if (!matched) out.textContent = 'No machines are ' + filter + ' right now. 0 of ' + total +
+      '. Click the card again to clear.';
+    else out.textContent = 'Showing ' + matched + ' ' + filter + ' of ' + total +
+      '. Others dimmed, order kept. Click the card again to clear.';
+  }
+
+  var latest = null;
+
   function render(board) {
+    latest = board;
     document.getElementById('updated').textContent = 'updated ' + clock(board.generated_at);
     var ready = board.status === 'ok';
     show(ready ? null : board.status);
     outage(ready ? board.not_listening : []);
     lastHeard(ready ? board.machines.filter(function (m) { return m.reporting_status === 'Silent'; }) : []);
+    document.getElementById('counts').hidden = !ready;
+    document.querySelectorAll('.card[data-f]').forEach(function (card) {
+      var totals = board.totals.reported_state[card.dataset.f] != null ?
+        board.totals.reported_state : board.totals.reporting_status;
+      card.querySelector('.n').textContent = String(totals[card.dataset.f] || 0);
+    });
+    var byId = {};
+    board.machines.forEach(function (m) { byId[m.id] = m; });
     var machines = document.getElementById('machines');
-    machines.replaceChildren.apply(machines, ready ? board.machines.map(function (m) {
-      return tile(m, board.generated_at);
+    machines.replaceChildren.apply(machines, ready ? board.areas.map(function (a) {
+      return area(a, byId, board.generated_at);
     }) : []);
+    applyFilter(board);
   }
+
+  document.querySelectorAll('.card[data-f]').forEach(function (card) {
+    card.addEventListener('click', function () {
+      filter = filter === card.dataset.f ? null : card.dataset.f;
+      applyFilter(latest);
+    });
+  });
 
   function fail(kind) {
     document.getElementById('updated').textContent = 'not updated';
     show(kind);
     outage([]);
     lastHeard([]);
+    document.getElementById('counts').hidden = true;
     document.getElementById('machines').replaceChildren();
   }
 

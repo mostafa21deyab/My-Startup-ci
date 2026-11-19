@@ -30,7 +30,34 @@ h1{font-size:22px;margin:0 0 12px}
 .status{background:#fff;border:1px solid var(--line);border-left:4px solid var(--ink);border-radius:6px;padding:12px 14px;margin-bottom:12px}
 .status h2{font-size:17px;margin:0 0 4px}
 .status p{margin:0;color:var(--ink-2);font-size:14px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:8px}
+.row-l{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin:12px 0 6px}
+.cards{display:grid;gap:8px;margin-bottom:8px}
+.cards.state{grid-template-columns:repeat(4,minmax(0,1fr))}
+.cards.rep{grid-template-columns:repeat(3,minmax(0,1fr)) 1.333fr}
+.card{display:grid;grid-template-columns:28px 1fr;grid-template-rows:auto auto;column-gap:10px;align-items:center;text-align:left;
+  font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px 12px;cursor:pointer;min-height:68px;min-width:0}
+.card:hover{border-color:var(--ink-2)}
+.card[aria-pressed="true"]{border:2px solid var(--ink);padding:9px 11px;background:#fff}
+.card .sw{grid-row:1/3;width:28px;height:44px;border-radius:3px;display:flex;align-items:center;justify-content:center}
+.card .n{font-size:28px;font-weight:700;line-height:1}
+.card .w{font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.card .w small{display:block;font-weight:400;color:var(--ink-3);font-size:14px}
+.card.fault .n{color:var(--fault)}
+.card.note{cursor:default;grid-template-columns:1fr;background:transparent;border-style:dashed}
+.card.note p{margin:0;font-size:14px;color:var(--ink-2)}
+.sw-Quiet{background:#e3ece5;box-shadow:inset 0 0 0 2px var(--run)}
+.sw-Reporting{background:var(--run)}
+.sw-Silent{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px);box-shadow:inset 0 0 0 2px var(--silent)}
+.filt{margin:4px 0 14px;font-size:14px;color:var(--ink-2)}
+.areas{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+.area{min-width:0}
+.area-h{border-bottom:2px solid var(--ink);margin-bottom:6px;padding-bottom:6px;display:grid;grid-template-columns:1fr auto;row-gap:2px}
+.area-h h2{margin:0;font-size:16px}
+.area-n{font-size:14px;color:var(--ink-3)}
+.area-sum{grid-column:1/3;margin:0;font-size:14px;color:var(--ink-2)}
+.line-h{font-size:13px;color:var(--ink-3);margin:8px 0 3px;font-weight:600}
+.tiles{display:flex;flex-direction:column;gap:4px}
+.tile[data-match="false"]{opacity:.35}
 .tile{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden;min-height:44px}
 .tile>.sw{width:22px;flex:none;display:flex;align-items:center;justify-content:center}
 .t-body{display:flex;flex-direction:column;padding:6px 10px;min-width:0}
@@ -64,6 +91,7 @@ h1{font-size:22px;margin:0 0 12px}
 .lastheard th{font-weight:600;color:var(--ink-3);font-size:13px}
 .lastheard tr:last-child td{border-bottom:0}
 .stale{display:inline-block;border:1px dashed var(--ink-2);border-radius:3px;padding:0 6px;font-size:13px;color:var(--ink-2)}
+@media (max-width:640px){.cards.state,.cards.rep{grid-template-columns:1fr 1fr}.cards.rep .note{grid-column:1/-1}}
 .foot{margin-top:24px;font-size:14px;color:var(--ink-3)}
 @media (max-width:600px){
   .outage{flex-wrap:wrap;padding:8px 16px;gap:4px 12px}
@@ -86,6 +114,23 @@ h1{font-size:22px;margin:0 0 12px}
 <main class="board" aria-labelledby="live-h">
   <h1 id="live-h">Live</h1>
   <section id="live-status" class="status" role="status" hidden></section>
+  <section id="counts" aria-label="Counts" hidden>
+    <div class="row-l" id="rl-state">Reported state · what the machine says</div>
+    <div class="cards state" role="group" aria-labelledby="rl-state">
+      <button type="button" class="card fault" data-f="Faulted" aria-pressed="false"><span class="sw sw-Faulted" aria-hidden="true"><span class="bang">!</span></span><span class="n">0</span><span class="w">Faulted<small>active fault code</small></span></button>
+      <button type="button" class="card" data-f="Stopped" aria-pressed="false"><span class="sw sw-Stopped" aria-hidden="true"></span><span class="n">0</span><span class="w">Stopped<small>says not moving</small></span></button>
+      <button type="button" class="card" data-f="Running" aria-pressed="false"><span class="sw sw-Running" aria-hidden="true"></span><span class="n">0</span><span class="w">Running<small>says moving</small></span></button>
+      <button type="button" class="card" data-f="Unknown" aria-pressed="false"><span class="sw sw-Unknown" aria-hidden="true"></span><span class="n">0</span><span class="w">Unknown<small>Silent or no usable state</small></span></button>
+    </div>
+    <div class="row-l" id="rl-rep">Reporting status · are we hearing it</div>
+    <div class="cards rep" role="group" aria-labelledby="rl-rep">
+      <button type="button" class="card" data-f="Silent" aria-pressed="false"><span class="sw sw-Silent" aria-hidden="true"></span><span class="n">0</span><span class="w">Silent<small>reports not reaching us</small></span></button>
+      <button type="button" class="card" data-f="Quiet" aria-pressed="false"><span class="sw sw-Quiet" aria-hidden="true"></span><span class="n">0</span><span class="w">Quiet<small>connected, no changes</small></span></button>
+      <button type="button" class="card" data-f="Reporting" aria-pressed="false"><span class="sw sw-Reporting" aria-hidden="true"></span><span class="n">0</span><span class="w">Reporting<small>changes arriving</small></span></button>
+      <div class="card note"><p>Counts are filters. Click one to dim the rest. Board order never changes: area, then line.</p></div>
+    </div>
+    <p class="filt" id="filt" aria-live="polite"></p>
+  </section>
   <section id="last-heard" class="lastheard" aria-labelledby="lh-h" hidden>
     <h2 id="lh-h"><span class="sw sw-Unknown" aria-hidden="true"></span><span id="lh-title"></span></h2>
     <div class="scroll-x"><table>
@@ -93,7 +138,7 @@ h1{font-size:22px;margin:0 0 12px}
       <tbody id="lh-rows"></tbody>
     </table></div>
   </section>
-  <div id="machines" class="tiles"></div>
+  <div id="machines" class="areas"></div>
   <p class="foot">Embodiq shows what machines report. It does not establish why.</p>
 </main>
 <script src="/live.js"></script>
