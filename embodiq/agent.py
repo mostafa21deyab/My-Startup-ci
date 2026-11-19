@@ -286,6 +286,10 @@ class Investigations:
             return result
 
     def update(self, run_id, *, deadline=None, **fields):
+        # Once stopping, close() owns the outcome: a worker that notices the stop first must not save its
+        # own failure over the interruption.
+        if self.stopped.is_set() and fields.get('status', 'interrupted') != 'interrupted':
+            return 0
         with self.workflow.connection(True) as db:
             if deadline is not None and time.monotonic() >= deadline:
                 raise InvestigationFailure('Investigation deadline exceeded')

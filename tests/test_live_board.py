@@ -179,10 +179,13 @@ def diagnose(path, clock, at, conveyor=(), robot=()):
     robot_store.close()
 
 
-def our_outage(path, clock):
-    """Both demo machines Running from 10:00:01; both collectors stopped at 10:00:03 and were back by 10:00:09."""
+def our_outage(path, clock, back=True):
+    """Both demo machines Running from 10:00:01; both collectors stopped at 10:00:03 and were back by 10:00:09
+    (back=False: still stopped)."""
     record(path, clock, **RUNNING_BOTH)
     diagnose(path, clock, "2026-11-05T10:00:03+00:00", conveyor=["collector_stopped"], robot=[HOST_STOPPED])
+    if not back:
+        return
     diagnose(path, clock, "2026-11-05T10:00:08+00:00", conveyor=["collector_started", "connection_started"])
     diagnose(path, clock, "2026-11-05T10:00:09+00:00", conveyor=["subscribed", "collector_heartbeat"],
              robot=[HOST_CONNECTED])
