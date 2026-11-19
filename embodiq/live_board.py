@@ -72,6 +72,8 @@ def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS):
                 result.append((_robot(db, source, endpoint, _robot_connected(coverage, source, endpoint), start),
                                spans))
     outages = _not_listening(result, start)
+    for machine, spans in result:
+        machine["strip"] = _strip(machine, machine.pop("history"), spans, outages, start, now)
     machines = [_status(machine, spans, outages) for machine, spans in result]
     status = "ok" if any(machine["last_heard"] for machine in machines) else "no_data"
     return _board(status, now, minutes, machines, areas, outages)
@@ -166,6 +168,55 @@ def _not_listening(result, window_start):
                         "sources": sorted(item["sources"]),
                         "label": f"Embodiq not listening{scope} {_clock(item['start'])}–{until}"})
     return outages
+
+
+def _strip(machine, history, spans, outages, window_start, now):
+    """State segments over the window, in receive time. Our outage wins over a Silent period, which wins over
+    what the machine last said; nothing is drawn before its first report. Each segment keeps changed_at, when
+    that state began (unclipped), so a click can open that change."""
+    end = instant(now)
+    text = {}
+
+    def at(moment):
+        if moment is None:
+            return end
+        point = instant(moment)
+        text.setdefault(point, moment)
+        return point
+
+    said = []  # (start, changed_at, state) per change of reported state
+    for received_at, state in history:
+        key = (state["reported_state"], state["fault_code"])
+        if not said or said[-1][2]["key"] != key:
+            said.append((at(received_at), received_at, {**state, "key": key}))
+    silent = [(at(s["start"]), at(s["end"]), s["start"]) for s in spans if s["side"] != "collector"]
+    ours = [(at(o["start"]), at(o["end"]), o["start"]) for o in outages if machine["id"] in o["sources"]]
+    points = sorted({window_start, end, *(p for p, _, _ in said),
+                     *(p for a, b, _ in silent + ours for p in (a, b))})
+    points = [p for p in points if window_start <= p <= end]
+    segments = []
+    for a, b in zip(points, points[1:]):
+        cover = lambda intervals: next((i for i in intervals if i[0] <= a < i[1]), None)
+        if outage := cover(ours):
+            piece = {"state": "Not listening", "fault_code": None, "label": "Embodiq not listening",
+                     "changed_at": outage[2]}
+        elif gap := cover(silent):
+            piece = {"state": "Silent", "fault_code": None, "label": "Silent", "changed_at": gap[2]}
+        elif last := next((s for s in reversed(said) if s[0] <= a), None):
+            state = last[2]
+            piece = {"state": state["reported_state"], "fault_code": state["fault_code"], "label": state["label"],
+                     "changed_at": last[1]}
+        else:
+            continue
+        if segments and segments[-1]["end"] == a and all(segments[-1][k] == piece[k] for k in piece):
+            segments[-1]["end"] = b
+        else:
+            segments.append({**piece, "start": a, "end": b})
+    for segment in segments:
+        for edge in ("start", "end"):
+            point = segment[edge]
+            segment[edge] = now if point == end else text.get(point, point.isoformat())
+    return segments
 
 
 def _before(a, b, strict=True):
@@ -323,4 +374,4 @@ def _machine(kind, source, history, last_heard, connected, start):
     return {"id": source, "name": source, "source_kind": kind, "source_label": SOURCES[kind]["source_label"],
             **current, "since": since, "reporting_status": reporting, "last_heard": last_heard,
             "last_reported_state": current["reported_state"] if last_heard else None, "stale": False,
-            "connected": connected}
+            "connected": connected, "history": history}

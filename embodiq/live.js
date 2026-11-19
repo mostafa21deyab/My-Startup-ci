@@ -31,7 +31,32 @@
     return node;
   }
 
-  function tile(machine, now) {
+  // The server returns time segments; here they only become marks, never narrower than MIN_MARK_PX.
+  var MIN_MARK_PX = 4;
+  var MARK = {Running: 'run', Stopped: 'stop', Faulted: 'fault', Unknown: 'unknown', Silent: 'silent',
+              'Not listening': 'gap'};
+
+  function strip(machine, window) {
+    var from = new Date(window.start), span = new Date(window.end) - from;
+    var node = el('div', 'strip');
+    node.setAttribute('role', 'group');
+    node.setAttribute('aria-label', machine.name + ', state over the last ' + window.minutes + ' min, ' +
+                      clock(window.start) + ' to ' + clock(window.end));
+    machine.strip.forEach(function (s) {
+      var mark = el('i', 'seg s-' + (MARK[s.state] || 'unknown'));
+      var left = (new Date(s.start) - from) / span * 100, width = (new Date(s.end) - new Date(s.start)) / span * 100;
+      mark.style.left = 'min(' + left.toFixed(3) + '%, calc(100% - ' + MIN_MARK_PX + 'px))';
+      mark.style.width = 'max(' + MIN_MARK_PX + 'px, ' + width.toFixed(3) + '%)';
+      mark.dataset.machine = machine.id;
+      mark.dataset.state = s.state;
+      mark.dataset.changedAt = s.changed_at; // with the machine id, what Investigate opens on
+      mark.title = s.label + ' · ' + clock(s.start) + '–' + clock(s.end) + ' · at ' + clock(s.changed_at);
+      node.appendChild(mark);
+    });
+    return node;
+  }
+
+  function tile(machine, now, window) {
     var node = el('article', 'tile');
     node.dataset.machine = machine.id;
     node.dataset.state = machine.reported_state;
@@ -48,6 +73,7 @@
     sub.push(REPORTING[machine.reporting_status] || machine.reporting_status);
     sub.push('last heard ' + clock(machine.last_heard));
     body.appendChild(el('span', 't-sub', sub.join(' · ')));
+    if (machine.reported_state !== 'Running') body.appendChild(strip(machine, window));
     node.appendChild(swatch);
     node.appendChild(body);
     return node;
@@ -90,7 +116,7 @@
 
   var filter = null; // the pressed count card: a Reported state or a Reporting status; view state only
 
-  function area(a, byId, now) {
+  function area(a, byId, now, window) {
     var node = el('section', 'area');
     node.dataset.area = a.name;
     var head = el('header', 'area-h');
@@ -101,7 +127,7 @@
     a.lines.forEach(function (line) {
       if (line.name) node.appendChild(el('div', 'line-h', line.name));
       var list = el('div', 'tiles');
-      line.machines.forEach(function (id) { list.appendChild(tile(byId[id], now)); });
+      line.machines.forEach(function (id) { list.appendChild(tile(byId[id], now, window)); });
       node.appendChild(list);
     });
     return node;
@@ -145,8 +171,11 @@
     board.machines.forEach(function (m) { byId[m.id] = m; });
     var machines = document.getElementById('machines');
     machines.replaceChildren.apply(machines, ready ? board.areas.map(function (a) {
-      return area(a, byId, board.generated_at);
+      return area(a, byId, board.generated_at, board.window);
     }) : []);
+    document.getElementById('strip-window').textContent = 'last ' + board.window.minutes + ' min, ' +
+      clock(board.window.start) + '–' + clock(board.window.end);
+    document.getElementById('strip-key').hidden = !ready;
     applyFilter(board);
   }
 
@@ -163,6 +192,7 @@
     outage([]);
     lastHeard([]);
     document.getElementById('counts').hidden = true;
+    document.getElementById('strip-key').hidden = true;
     document.getElementById('machines').replaceChildren();
   }
 

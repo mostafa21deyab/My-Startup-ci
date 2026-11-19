@@ -315,3 +315,65 @@ def test_one_collector_down_names_its_machines_and_a_stopped_heartbeat_is_our_si
         board = live(url)
     assert [o["label"] for o in board["not_listening"]] == ["Embodiq not listening to sim 10:00:00–10:00:20"]
     assert machines(board)["sim"]["reporting_status"] == "Reporting"
+
+
+def strip(machine):
+    return [(s["state"], s["start"], s["end"]) for s in machine["strip"]]
+
+
+def test_strip_segments_keep_a_one_second_fault_and_split_by_received_time_with_a_silent_tail(
+        tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(path, clock,
+           conveyor=[("2026-11-05T10:00:01+00:00", "Running", True), ("2026-11-05T10:00:01+00:00", "FaultCode", 0),
+                     ("2026-11-05T10:00:05+00:00", "FaultCode", 31), ("2026-11-05T10:00:06+00:00", "FaultCode", 0)],
+           robot=[("2026-11-05T10:00:01+00:00", "picking", 0), ("2026-11-05T10:00:03+00:00", "idle", 0)])
+    diagnose(path, clock, "2026-11-05T10:00:07+00:00", conveyor=["collector_heartbeat"], robot=[ROBOT_DEATH])
+    clock.at("2026-11-05T10:00:10+00:00")
+    with dashboard(path) as url:
+        board = machines(live(url))
+    conveyor, robot = board["sim"], board["robot-sim"]
+    assert strip(conveyor) == [
+        ("Running", "2026-11-05T10:00:01+00:00", "2026-11-05T10:00:05+00:00"),
+        ("Faulted", "2026-11-05T10:00:05+00:00", "2026-11-05T10:00:06+00:00"),
+        ("Running", "2026-11-05T10:00:06+00:00", "2026-11-05T10:00:10+00:00")]
+    fault = conveyor["strip"][1]
+    assert (fault["label"], fault["fault_code"], fault["changed_at"]) == (
+        "Faulted 31 · still reports running", 31, "2026-11-05T10:00:05+00:00")
+    assert strip(robot) == [
+        ("Running", "2026-11-05T10:00:01+00:00", "2026-11-05T10:00:03+00:00"),
+        ("Stopped", "2026-11-05T10:00:03+00:00", "2026-11-05T10:00:07+00:00"),
+        ("Silent", "2026-11-05T10:00:07+00:00", "2026-11-05T10:00:10+00:00")]
+    assert [s["label"] for s in robot["strip"]] == ["Running (robot says picking)", "Stopped (robot says idle)", "Silent"]
+
+
+def test_strip_shows_our_outage_as_not_listening_and_clips_an_older_state_to_the_window(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    record(path, clock, **RUNNING_BOTH)
+    diagnose(path, clock, "2026-11-05T10:00:03+00:00", conveyor=["collector_stopped"], robot=[HOST_STOPPED])
+    diagnose(path, clock, "2026-11-05T10:00:08+00:00", conveyor=["collector_started", "connection_started"])
+    diagnose(path, clock, "2026-11-05T10:00:09+00:00", conveyor=["subscribed", "collector_heartbeat"],
+             robot=[HOST_CONNECTED])
+    diagnose(path, clock, "2026-11-05T10:00:12+00:00", conveyor=["collector_heartbeat"], robot=[ROBOT_DEATH])
+    clock.at("2026-11-05T10:00:13+00:00")
+    with dashboard(path) as url:
+        board = machines(live(url))
+        short = machines(live(url, "?minutes=1"))
+    assert strip(board["sim"]) == [
+        ("Running", "2026-11-05T10:00:01+00:00", "2026-11-05T10:00:03+00:00"),
+        ("Not listening", "2026-11-05T10:00:03+00:00", "2026-11-05T10:00:09+00:00"),
+        ("Running", "2026-11-05T10:00:09+00:00", "2026-11-05T10:00:13+00:00")]
+    assert board["sim"]["strip"][2]["changed_at"] == "2026-11-05T10:00:01+00:00"  # same state, said before
+    assert board["sim"]["strip"][1]["label"] == "Embodiq not listening"
+    assert strip(board["robot-sim"])[1:] == [
+        ("Not listening", "2026-11-05T10:00:03+00:00", "2026-11-05T10:00:09+00:00"),
+        ("Running", "2026-11-05T10:00:09+00:00", "2026-11-05T10:00:12+00:00"),
+        ("Silent", "2026-11-05T10:00:12+00:00", "2026-11-05T10:00:13+00:00")]
+    clock.at("2026-11-05T10:20:00+00:00")
+    with dashboard(path) as url:
+        later = machines(live(url, "?minutes=1"))
+    assert strip(later["sim"])[-1][0] == "Not listening"  # heartbeat stopped at 10:00:12: our side
+    assert later["sim"]["strip"][0]["start"] == "2026-11-05T10:19:00+00:00"
+    assert short["sim"]["strip"][0]["start"] == "2026-11-05T10:00:01+00:00"  # nothing drawn before the first report
