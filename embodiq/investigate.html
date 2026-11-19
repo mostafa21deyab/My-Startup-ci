@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embodiq Investigate</title>
+<style>
+:root{
+  --bg:#dfe1e4; --panel:#eff0f2; --panel-2:#f7f7f8; --line:#c4c7cc; --line-2:#a9adb3;
+  --ink:#1b1f24; --ink-2:#454b53; --ink-3:#5d636b;
+  --run:#5c8a68; --stop:#a87a22; --stop-soft:#f1e6cf; --fault:#c4161c; --fault-soft:#f8dcdc;
+  --silent:#1d2126; --focus:#1f5fbf; --gapline:#8a9098; --gapbg:#dcdee1;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --sans:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 var(--sans);font-variant-numeric:tabular-nums;overflow-x:hidden}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+[hidden]{display:none!important}
+.mono{font-family:var(--mono)}
+.muted{color:var(--ink-3);font-size:14px}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;min-height:56px;padding:6px 16px;background:#2a2e34;color:#eef0f2}
+.brand{font-weight:700;font-size:16px}
+.nav{display:flex;gap:2px}
+.nav a{color:#c9ccd1;text-decoration:none;padding:0 12px;border-radius:4px;min-height:44px;display:inline-flex;align-items:center}
+.nav a:hover{color:#fff;background:#383d44}
+.nav a[aria-current]{background:#41464e;color:#fff;font-weight:600}
+.meta{margin-left:auto;display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;color:#c9ccd1}
+.pill{border:1px solid #8a8f97;border-radius:999px;padding:2px 10px;color:#eef0f2;white-space:nowrap}
+.drill{padding:16px 16px 40px;max-width:1600px;margin:0 auto}
+.d-top{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:10px}
+.crumb{font-size:14px;color:var(--ink-3);display:flex;gap:8px;align-items:center;flex-wrap:wrap;overflow-wrap:anywhere}
+.btn{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border:1px solid var(--ink-2);border-radius:4px;background:#fff;font-weight:600;font-size:14px;cursor:pointer;text-decoration:none;color:var(--ink)}
+.btn:hover{background:#eceef0}
+.d-title{display:flex;gap:12px;align-items:center;margin-bottom:12px}
+.d-title .sw{width:36px;height:36px;border-radius:4px;flex:none;display:flex;align-items:center;justify-content:center}
+.d-title h1{font-size:20px;margin:0;overflow-wrap:anywhere}
+.d-state{font-size:16px;font-weight:700;overflow-wrap:anywhere}
+.ds-Faulted{color:#8f0d12}.ds-Stopped{color:#6e4f12}
+.sw-Running{background:var(--run)}
+.sw-Stopped{background:repeating-linear-gradient(0deg,var(--stop) 0 3px,var(--stop-soft) 3px 6px)}
+.sw-Faulted{background:var(--fault)}
+.sw-Unknown{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px)}
+.bang{color:#fff;font-weight:800;font-size:20px}
+.status{background:#fff;border:1px solid var(--line);border-left:4px solid var(--ink);border-radius:6px;padding:12px 14px;margin-bottom:12px}
+.status h2{font-size:17px;margin:0 0 4px}
+.status p{margin:0;color:var(--ink-2);font-size:14px;overflow-wrap:anywhere}
+.d-grid{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:18px;align-items:start}
+.d-main,.d-side{min-width:0}
+.d-side{display:flex;flex-direction:column;gap:12px}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin:0;padding:10px 12px;background:#fff;border:1px solid var(--line);border-radius:6px}
+.facts dt{font-size:14px;color:var(--ink-3)}
+.facts dd{margin:0;font-size:14px;overflow-wrap:anywhere}
+.sec-h{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;margin:14px 0 6px}
+.sec-h h2{margin:0;font-size:15px}
+.stale{display:inline-block;border:1px dashed var(--ink-2);border-radius:3px;padding:0 6px;font-size:13px;color:var(--ink-2)}
+.tl-scroll{overflow-x:auto;background:#fff;border:1px solid var(--line);border-radius:6px}
+.tl-scroll svg{display:block;width:100%;min-width:680px;height:auto}
+svg text{font-family:var(--sans)}
+.ln{font-size:12.5px;font-weight:650;fill:var(--ink)}
+.ls{font-size:11.5px;fill:var(--ink-3)}
+.tick{font-size:11.5px;fill:var(--ink-3)}
+.grid{stroke:#e6e8eb;stroke-width:1}
+.track{fill:#f3f4f5;stroke:#d6d8dc}
+.f-run{fill:var(--run)}
+.f-fault{fill:var(--fault)}
+.f-stop{fill:url(#p-stop)}
+.f-unknown{fill:#c9ccd1}
+/* a machine's Silent period: bold hatch, strong outline; our outage: fine cross-hatch, no outline */
+.f-silent{fill:url(#p-silent);stroke:var(--silent);stroke-width:2}
+.f-gap{fill:url(#p-coll)}
+.gband{fill:#3a3f47}
+.sband{fill:url(#p-silent);stroke:var(--silent);stroke-width:1.5}
+.code0{stroke:#9aa0a8;stroke-width:2}
+.cv{font-size:11.5px;fill:var(--ink-3)}
+.vt{font-size:11.5px;fill:#fff;font-weight:650}
+.vs{font-size:11.5px;fill:#3a2a08;font-weight:700;stroke:#f6efe0;stroke-width:3;paint-order:stroke}
+.vf{font-size:12px;fill:#8f0d12;font-weight:700;stroke:#fff;stroke-width:3;paint-order:stroke}
+.note{font-size:11.5px;fill:var(--ink-2);font-weight:600}
+.cursor{stroke:var(--ink);stroke-width:2;stroke-dasharray:4 3}
+.curl{fill:var(--ink)}
+.curt{font-size:12px;fill:#fff;font-weight:700;font-family:var(--mono)}
+.future{fill:#f1f2f3}
+.futl{font-size:11.5px;fill:var(--ink-3)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:8px 0 0;font-size:13px;color:var(--ink-2)}
+.legend span{display:inline-flex;gap:6px;align-items:center}
+.legend i{display:inline-block;width:18px;height:12px;border-radius:2px}
+.lg-run{background:var(--run)}
+.lg-stop{background:repeating-linear-gradient(0deg,var(--stop) 0 3px,var(--stop-soft) 3px 6px)}
+.lg-fault{background:var(--fault)}
+.lg-silent{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px);box-shadow:inset 0 0 0 2px var(--silent)}
+.lg-gap{background:repeating-linear-gradient(45deg,var(--gapline) 0 1px,transparent 1px 5px),repeating-linear-gradient(-45deg,var(--gapline) 0 1px,transparent 1px 5px),var(--gapbg)}
+.zoom-h{margin-top:18px}
+.cursor-s{stroke:var(--ink);stroke-width:2}
+.nbl{stroke:var(--ink-2);stroke-width:1.5;stroke-dasharray:3 3}
+.offl{font-size:12px;font-weight:700;fill:var(--ink);font-family:var(--mono)}
+.sw-Silent{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px);box-shadow:inset 0 0 0 2px var(--silent)}
+.close{background:#fff;border:1px solid var(--line);border-radius:6px}
+.close .sec-h{margin:10px 12px 6px}
+.close ol{list-style:none;margin:0;padding:0}
+.close li{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:4px 10px;padding:10px 12px;border-top:1px solid #e3e5e8;align-items:start}
+.close li .sw{width:14px;height:14px;margin-top:3px;border-radius:2px}
+.close .who{font-weight:650;font-size:14px;overflow-wrap:anywhere}
+.close .what{font-size:14px;font-family:var(--mono);overflow-wrap:anywhere}
+.close .off{font-size:15px;font-weight:700;font-family:var(--mono);text-align:right;white-space:nowrap}
+.close .rule{grid-column:2/4;font-size:14px;color:var(--ink-2)}
+.close .act{grid-column:2/4}
+.close .none{display:block;margin:0;padding:10px 12px;border-top:1px solid #e3e5e8;font-size:14px;color:var(--ink-2)}
+/* late reports, raw reports, truncation notice */
+.late{fill:#fff;stroke:var(--ink);stroke-width:2.2}
+.notebg{fill:#f3f4f5}
+.legend .lg-late{border:2px solid var(--ink);border-radius:50%;width:12px;background:#fff}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line-2);margin:4px 0 0}
+.tab{min-height:44px;padding:0 14px;border:1px solid transparent;border-bottom:none;border-radius:4px 4px 0 0;background:transparent;font:600 14px var(--sans);color:var(--ink-2);cursor:pointer}
+.tab[aria-selected="true"]{background:#fff;border-color:var(--line-2);color:var(--ink);margin-bottom:-1px}
+.btn.sm{min-height:44px}
+.trunc{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px;padding:9px 12px;border:1px solid var(--line-2);border-left:4px solid var(--ink-2);background:#fff;border-radius:4px;font-size:14px}
+.raw{background:#fff;border:1px solid var(--line);border-radius:6px;overflow:auto;margin-top:10px;max-height:70vh}
+.raw table{border-collapse:collapse;width:100%;font-size:14px}
+.raw caption{text-align:left;padding:8px 12px}
+.raw th{position:sticky;top:0;background:var(--panel-2);text-align:left;font-weight:600;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.raw td{padding:5px 10px;border-bottom:1px solid #e9eaec;white-space:nowrap}
+.raw td.mono{font-family:var(--mono);font-size:13px}
+.raw td.link{padding-block:0}
+.raw td a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}
+.raw tr.cur td{background:#eef0f2;font-weight:600}
+.raw tr.latr td{background:repeating-linear-gradient(45deg,rgba(138,144,152,.13) 0 4px,transparent 4px 8px)}
+.late-tag{display:inline-flex;align-items:center;gap:6px;font-weight:600}
+.late-tag::before{content:"";width:9px;height:9px;border:2px solid var(--ink);border-radius:50%}
+.empty-box{padding:18px 16px;font-size:14px;color:var(--ink-2)}
+.foot{margin-top:24px;font-size:14px;color:var(--ink-3)}
+@media (max-width:1000px){.d-grid{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
+  <pattern id="p-silent" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#f4f4f2"/><rect width="3.2" height="8" fill="#1d2126"/></pattern>
+  <pattern id="p-coll" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="#dcdee1"/><path d="M0 0L6 6M6 0L0 6" stroke="#8a9098" stroke-width="1"/></pattern>
+  <pattern id="p-stop" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="#f1e6cf"/><rect width="6" height="3" fill="#a87a22"/></pattern>
+</defs></svg>
+<header class="top">
+  <span class="brand">Embodiq Edge</span>
+  <nav class="nav" aria-label="Main"><a href="/live" id="nav-live">Live</a><a href="" aria-current="page" id="nav-inv">Investigate</a><a href="/evidence">Evidence</a></nav>
+  <div class="meta"><span>Times in UTC</span><span class="pill">Read-only</span></div>
+</header>
+<main class="drill" aria-labelledby="d-h">
+  <div class="d-top">
+    <a class="btn" id="back" href="/live">Back to board</a>
+    <div class="crumb"><span>Live</span><span aria-hidden="true">/</span><span>Investigate</span><span aria-hidden="true">/</span><span id="d-crumb"></span></div>
+  </div>
+  <section id="inv-status" class="status" role="status" hidden></section>
+  <div id="inv-view" hidden>
+    <div class="d-title">
+      <span class="sw" id="d-sw" aria-hidden="true"></span>
+      <div><h1 id="d-h" tabindex="-1"></h1><div class="d-state" id="d-state"></div></div>
+    </div>
+    <div class="d-grid">
+      <div class="d-main" id="d-main">
+        <div id="trunc"></div>
+        <div class="tabs" id="tabs" role="tablist" aria-label="Evidence">
+          <button type="button" role="tab" class="tab" id="tab-tl" aria-controls="p-tl" aria-selected="true">Timeline</button>
+          <button type="button" role="tab" class="tab" id="tab-raw" aria-controls="p-raw" aria-selected="false" tabindex="-1">Raw reports (<span id="raw-n">0</span>)</button>
+        </div>
+        <section id="p-tl" role="tabpanel" aria-labelledby="tl-h">
+          <div class="sec-h"><h2 id="tl-h">Timeline · ±10 min</h2><span class="muted" id="tl-win"></span></div>
+          <div class="tl-scroll" id="tl"></div>
+          <div class="legend" aria-label="Legend">
+            <span><i class="lg-run"></i>Running</span>
+            <span><i class="lg-stop"></i>Stopped</span>
+            <span><i class="lg-fault"></i>Faulted</span>
+            <span><i class="lg-silent"></i>Silent (machine)</span>
+            <span><i class="lg-gap"></i>Embodiq not listening</span>
+            <span><i class="lg-late"></i>Late report · time not verified</span>
+          </div>
+          <div class="sec-h zoom-h"><h2 id="zm-h">±5 s around the cursor</h2><span class="muted" id="zm-win"></span></div>
+          <div class="tl-scroll" id="zoom"></div>
+        </section>
+        <section id="p-raw" role="tabpanel" aria-labelledby="tab-raw" hidden>
+          <div class="raw" id="raw"></div>
+        </section>
+      </div>
+      <aside class="d-side" id="d-side">
+        <dl class="facts" id="facts"></dl>
+        <section class="close" aria-labelledby="c-h">
+          <div class="sec-h"><h2 id="c-h">Close in time · ±5 s</h2><span class="muted" id="c-n"></span></div>
+          <div id="close"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+  <p class="foot">Facts reported by machines. Embodiq does not establish why a change happened.</p>
+</main>
+<script src="/board.js"></script>
+<script src="/investigate.js"></script>
+</body>
+</html>

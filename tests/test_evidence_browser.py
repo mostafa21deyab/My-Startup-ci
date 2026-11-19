@@ -37,6 +37,15 @@ def playwright():
     pytest.skip("Node and Playwright are not installed (set EMBODIQ_PLAYWRIGHT_MODULE)")
 
 
+def run_check(script, *args):
+    """Run scripts/<script> (a served-browser check on scripts/check-runner.cjs) with its arguments; fail on error."""
+    node, module = playwright()
+    check = Path(__file__).resolve().parents[1] / "scripts" / script
+    result = subprocess.run([node, str(check), *map(str, args)], capture_output=True, text=True, timeout=120,
+                            env=os.environ | {"EMBODIQ_PLAYWRIGHT_MODULE": module})
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def held_data(path, monkeypatch):
     """Embodiq stopped on purpose at :20 and started again at :30; a report held meanwhile arrived at :31.
 

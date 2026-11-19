@@ -7,7 +7,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from .investigate import NotFound, investigate
+from .investigate_reports import PAGE
 from .investigation import live_assessment, recorded_investigation
+from .live_board import DEMO_AREAS, WINDOW_MINUTES, live_board
 from .robot_store import late_reports, outgoing_publications, read_robot_report, robot_coverage, robot_reports
 from .store import read_observation, read_rows, utc_now
 from .timeline import combined_timeline
@@ -40,13 +43,33 @@ def evidence_id(identifier):
 
 
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
-                investigation_config=None):
+                investigation_config=None, live_areas=None):
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
     investigations = Investigations(workflow, investigation_config)
     from .watch import Watch
     watch = Watch(workflow, investigations)
     write_token = secrets.token_urlsafe(32)
+
+    def live(params, areas):
+        minutes = params.get("minutes", str(WINDOW_MINUTES))
+        if not minutes.isdecimal() or len(minutes) > 3:
+            raise ValueError("Live window minutes must be a whole number")
+        return live_board(path, int(minutes), areas)
+
+    def change(params, areas):
+        return investigate(path, params.get("machine", ""), params.get("at", ""), areas)
+
+    def older_reports(params, areas):  # Load more: the next, older page of raw reports
+        before = evidence_id(params.get("before", ""))
+        if before is None:
+            raise ValueError("Load more needs the id of the oldest report shown")
+        view = investigate(path, params.get("machine", ""), params.get("at", ""), areas, before)
+        return view.get("reports") or {"limit": PAGE, "reports": [], "truncated": False, "more": None}
+
+    READ_MODELS = {"/api/live": ("Live", {"minutes"}, live),
+                   "/api/investigate": ("Investigate", {"machine", "at"}, change),
+                   "/api/investigate/reports": ("Investigate", {"machine", "at", "before"}, older_reports)}
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             parsed = urlsplit(self.path)
@@ -87,7 +110,12 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
             elif parsed.path == "/evidence":
                 self.respond(200, "text/html; charset=utf-8",
                              Path(__file__).with_name("dashboard.html").read_bytes())
-            elif parsed.path in ("/workspace.js", "/workspace.css"):
+            elif parsed.path == "/live":
+                self.respond(200, "text/html; charset=utf-8", Path(__file__).with_name("live.html").read_bytes())
+            elif parsed.path == "/investigate":
+                self.respond(200, "text/html; charset=utf-8",
+                             Path(__file__).with_name("investigate.html").read_bytes())
+            elif parsed.path in ("/workspace.js", "/workspace.css", "/board.js", "/live.js", "/investigate.js"):
                 kind = "text/javascript" if parsed.path.endswith(".js") else "text/css"
                 self.respond(200, kind + "; charset=utf-8",
                              Path(__file__).with_name(parsed.path[1:]).read_bytes())
@@ -104,6 +132,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                     self.respond(503, "application/json", b'{"error":"Evidence database unavailable"}')
                 else:
                     self.respond(200, "application/json", json.dumps(payload).encode())
+            elif parsed.path in READ_MODELS:
+                self.read_model(*READ_MODELS[parsed.path], parsed.query)
             elif parsed.path == "/api/timeline":
                 try:
                     params = parse_qs(parsed.query)
@@ -199,6 +229,24 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                 self.json_response(error.status, {"error": str(error)})
             except (sqlite3.Error, OSError):
                 self.json_response(503, {"error": "Workflow or evidence database unavailable"})
+
+        def read_model(self, label, allowed, build, query):
+            """A Live or Investigate read: unknown parameter or bad value 400, unknown machine or change 404,
+            evidence database unreadable 503."""
+            try:
+                params = parse_qs(query, keep_blank_values=True)
+                if set(params) - allowed:
+                    raise ValueError(f"Unknown {label} parameter")
+                payload = build({key: values[-1] for key, values in params.items()},
+                                DEMO_AREAS if live_areas is None else live_areas)
+            except ValueError as error:
+                self.json_response(400, {"error": str(error)})
+            except NotFound as error:
+                self.json_response(404, {"error": str(error)})
+            except sqlite3.Error:
+                self.json_response(503, {"error": "Evidence database unavailable"})
+            else:
+                self.json_response(200, payload)
 
         def json_response(self, status, payload):
             self.respond(status, "application/json", json.dumps(payload).encode())
