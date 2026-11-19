@@ -13,6 +13,7 @@ from test_dashboard import dashboard
 from test_evidence_browser import playwright
 from test_live_board import CONVEYOR_ENDPOINT, Clock, record
 
+AREAS = [{"name": "Inbound", "lines": [{"name": "Line A", "machines": ["robot-sim", "sim"]}]}]
 CHECK = Path(__file__).resolve().parents[1] / "scripts" / "live-board-check.cjs"
 
 
@@ -30,7 +31,8 @@ def test_live_board_tiles_and_status_messages_in_a_served_browser(tmp_path, monk
     unavailable.write_bytes(b"not a database, " * 64)
     clock.at("2026-11-05T10:00:06+00:00")
     with ExitStack() as stack:
-        urls = [stack.enter_context(dashboard(path)) for path in (board, starting, no_data, unavailable)]
+        urls = [stack.enter_context(dashboard(path, live_areas=AREAS))
+                for path in (board, starting, no_data, unavailable)]
         result = subprocess.run([node, str(CHECK), *urls], capture_output=True, text=True, timeout=120,
                                 env=os.environ | {"EMBODIQ_PLAYWRIGHT_MODULE": module})
     assert result.returncode == 0, result.stdout + result.stderr

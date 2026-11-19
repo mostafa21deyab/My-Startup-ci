@@ -32,6 +32,40 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
       assert.match(robotText, /for 3 s/);
       assert.match(robotText, /last heard 10:00:03/);
       assert.equal(await conveyor.locator('.bang').count(), 1, 'Faulted carries "!" beside its colour');
+      // Count cards on both axes, and area columns with a worst-first header.
+      const card = f => page.locator('.card[data-f="' + f + '"]');
+      for (const [f, n] of [['Faulted', 1], ['Stopped', 1], ['Running', 0], ['Unknown', 0],
+                            ['Reporting', 2], ['Quiet', 0], ['Silent', 0]]) {
+        assert.equal(await card(f).locator('.n').innerText(), String(n), f + ' count');
+      }
+      const area = page.locator('.area');
+      assert.equal(await area.count(), 1);
+      assert.match(await area.locator('.area-sum').innerText(), /^Inbound 1 Faulted · 1 Stopped$/);
+      assert.match(await area.locator('.line-h').innerText(), /Line A/);
+      const order = () => tiles.evaluateAll(nodes => nodes.map(n => n.dataset.machine));
+      const before = await order();
+      assert.deepEqual(before, ['robot-sim', 'sim'], 'config order, not state order');
+      const filt = page.locator('#filt');
+      assert.match(await filt.innerText(), /Showing all 2 machines/);
+      await card('Faulted').click();
+      assert.equal(await card('Faulted').getAttribute('aria-pressed'), 'true');
+      assert.match(await filt.innerText(), /Showing 1 Faulted of 2/);
+      assert.equal(await conveyor.getAttribute('data-match'), 'true');
+      assert.equal(await robot.getAttribute('data-match'), 'false');
+      await page.waitForTimeout(2500); // a poll redraws the board; the filter and order stay
+      assert.equal(await card('Faulted').getAttribute('aria-pressed'), 'true');
+      assert.equal(await robot.getAttribute('data-match'), 'false');
+      assert.deepEqual(await order(), before);
+      await card('Running').click();
+      assert.equal(await card('Faulted').getAttribute('aria-pressed'), 'false');
+      assert.match(await filt.innerText(), /No machines are Running right now\. 0 of 2\./);
+      assert.equal(await page.locator('.tile[data-match="true"]').count(), 0);
+      assert.equal(await tiles.count(), 2, 'a zero-match filter hides nothing');
+      await card('Running').press('Enter');
+      assert.equal(await card('Running').getAttribute('aria-pressed'), 'false');
+      assert.match(await filt.innerText(), /Showing all 2 machines/);
+      assert.equal(await page.locator('.tile[data-match]').count(), 0);
+      assert((await card('Silent').boundingBox()).height >= 44, 'cards are 44 px targets');
       const body = await page.locator('body').innerText();
       assert.equal((body.match(/Times in UTC/g) || []).length, 1, 'one time zone, stated once');
       for (const word of [/caused/i, /because/i, /root cause/i, /→/]) assert.doesNotMatch(body, word);
