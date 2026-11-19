@@ -70,3 +70,13 @@ def test_state_strips_show_a_one_second_fault_and_keep_our_outage_unlike_silent_
     clock.at("2026-11-05T10:00:13+00:00")
     with dashboard(path, live_areas=AREAS) as url, dashboard(running, live_areas=AREAS) as running_url:
         run_check("live-strip-check.cjs", url, running_url)
+
+
+def test_not_listening_card_counts_every_machine_during_our_outage_in_a_served_browser(tmp_path, monkeypatch):
+    playwright()
+    path = tmp_path / "open-outage"
+    clock = Clock(monkeypatch, "2026-11-05T10:00:00+00:00")
+    our_outage(path, clock, back=False)
+    clock.at("2026-11-05T10:00:06+00:00")
+    with dashboard(path, live_areas=AREAS) as url:
+        run_check("live-outage-check.cjs", url)
