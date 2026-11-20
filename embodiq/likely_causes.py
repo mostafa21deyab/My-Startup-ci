@@ -61,7 +61,7 @@ class ModelMissing(LookupError):
 def check_coverage(value):
     """Coverage as a fraction strictly between 0 and 1 (default 0.9)."""
     if type(value) not in (int, float) or not 0.5 <= value < 1:
-        raise ValueError("Likely-causes coverage must be at least 0.5 and below 1, such as 0.9")
+        raise ValueError("Likely-causes confidence level must be at least 0.5 and below 1, such as 0.9")
     return float(value)
 
 
@@ -336,7 +336,7 @@ def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
     out.mkdir(parents=True, exist_ok=True)
     (out / "model.pkl").write_bytes(blob)
     (out / "model.json").write_text(json.dumps(card))
-    say(f"Held out at {DEFAULT_COVERAGE:.0%} coverage: {card['measures']}")
+    say(f"Held out at {DEFAULT_COVERAGE:.0%} confidence level (conformal coverage): {card['measures']}")
     say(f"Model {card['version']} written to {out}")
     return {key: value for key, value in card.items() if key not in ("calibration", "test")}
 
@@ -509,7 +509,7 @@ class Worker:
 def likely_causes_view(inference):
     p = inference["payload"]
     return {"id": inference["id"], "incident_id": inference["incident_id"], "coverage": p["coverage"],
-            "label": f"Likely causes ({p['coverage']:.0%} coverage)", "causes": p["causes"],
+            "label": f"Likely causes (configured {p['coverage']:.0%} confidence level)", "causes": p["causes"],
             "set_size": len(p["causes"]), "missing_sensors": p["missing_sensors"], "shared_with": p["shared_with"],
             "features": p["features"], "inference": inference["model"].get("title") or inference["model"]["id"],
             "model": inference["model"], "evidence": inference["evidence"], "recorded_at": inference["started_at"]}

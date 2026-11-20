@@ -12,6 +12,7 @@ the run ends (when playback ends, or on Ctrl-C).
 """
 
 import asyncio
+import json
 from contextlib import AsyncExitStack, ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -51,6 +52,19 @@ def workspace(endpoints):
                         "location": LOCATION, "demo": True, "response_team": "Packaging cell response (demo)",
                         "stakeholders": ["Demo operators", "Demo maintenance"]}
                        for station, endpoint in endpoints.items()]}
+
+
+CATALOG = Path(__file__).resolve().parent.parent / "examples" / "procedures.packaging.json"
+
+
+def procedure_catalog(endpoints):
+    """The fictional demo SOP catalog (German, tagged by known cause and component), with each station's endpoint
+    for this run filled in: `{pusher}` in an applicability endpoint becomes the pusher's."""
+    catalog = json.loads(CATALOG.read_text())
+    for item in catalog["procedures"]:
+        for asset in item["applicability"].get("assets", [item["applicability"]]):
+            asset["endpoint"] = asset["endpoint"].format(**endpoints)
+    return catalog
 
 
 class Palletizer(Thread):
@@ -101,9 +115,23 @@ def likely_causes_line(url, incident):
     named = request(url, f"/api/incidents/{incident['id']}").get("likely_causes")
     if not named:
         return None
-    causes = "; ".join(cause["name"] for cause in named["causes"]) or "no known cause reaches this coverage"
+    causes = "; ".join(cause["name"] for cause in named["causes"]) or "no known cause reaches this confidence level"
     return (f"  {STATIONS_BY_SOURCE.get(incident['source'], incident['source'])} · {named['label']}: {causes}. "
             "An inference from the evidence, not a confirmed cause.")
+
+
+def explanation_line(url, incident):
+    """Where to fix and the incident checklist the incident explanation shows, as one line, or None while its
+    evidence pack is not built yet."""
+    pack = request(url, f"/api/incidents/{incident['id']}").get("evidence_pack")
+    if not pack:
+        return None
+    where = "; ".join(f"{w['name']}, {w['location']}" for w in pack["where_to_fix"]) or "no component named"
+    procedure = pack["procedure"]
+    checklist = (f"approved SOP {procedure['id']} {procedure['version']}, "
+                 f"{sum(step['safety'] for step in procedure['steps'])} safety steps verbatim" if procedure
+                 else "procedure needed")
+    return f"  Incident explanation (template): where to fix: {where}. Checklist: {checklist}."
 
 
 async def narrate(url, events, until, wait, likely_causes=False):
@@ -170,6 +198,12 @@ async def narrate(url, events, until, wait, likely_causes=False):
                 await until(lambda: lines.append(likely_causes_line(url, incident)) or lines[-1],
                             f"likely causes for {label}", 20)
                 print(lines[-1], flush=True)
+        for source in sources:
+            incident = fault_episodes(url)[source][expected[source] - 1]
+            lines = []
+            await until(lambda: lines.append(explanation_line(url, incident)) or lines[-1],
+                        f"the incident explanation for {label}", 30)
+            print(lines[-1], flush=True)
 
 
 def stops(samples):
@@ -210,6 +244,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
     broker_port = free_port()
     broker = f"127.0.0.1:{broker_port}"
     endpoints = {station: f"opc.tcp://127.0.0.1:{free_port()}/embodiq/{station}/" for station in STATIONS}
+    catalog = directory / "procedures.json"  # the fictional demo SOPs, bound to this run's endpoints
+    catalog.write_text(json.dumps(procedure_catalog(endpoints), ensure_ascii=False, indent=1))
     with ExitStack() as sync_stack:
         broker_log = sync_stack.enter_context((directory / "mosquitto.log").open("w"))
         recorder_log = sync_stack.enter_context((directory / "recorder.log").open("w"))
@@ -224,7 +260,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
                                  investigation_config={}, live_areas=areas(),
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(),
-                                 inference_path=directory / "inferences.sqlite", likely_causes=named)
+                                 inference_path=directory / "inferences.sqlite", likely_causes=named,
+                                 procedure_catalog=catalog, explanations=True)
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}"

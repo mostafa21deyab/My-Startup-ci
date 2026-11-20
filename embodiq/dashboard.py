@@ -46,13 +46,15 @@ def evidence_id(identifier):
 
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
                 investigation_config=None, live_areas=None, truth_path=None, baseline=None, inference_path=None,
-                likely_causes=None):
+                likely_causes=None, explanations=False):
     """`truth_path`: the packaging demo's injected-fault truth store. Only the scorecard reads it, and only after
     the run ended; until then /scorecard and /api/scorecard answer like an unknown route.
     `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
     Deviations go to the inference store at `inference_path` (default beside the evidence file).
     `likely_causes`: {"model": trained model directory, "coverage": 0.9} names the likely causes of each fault
-    incident episode on a server thread (`embodiq.likely_causes`), stored in the same inference store."""
+    incident episode on a server thread (`embodiq.likely_causes`), stored in the same inference store.
+    `explanations`: build each fault incident episode's evidence pack on a server thread (`embodiq.explanation`);
+    the incident detail then carries it and its template explanation."""
     inference_path = inference_path or str(path) + ".inferences.sqlite"
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
@@ -66,6 +68,11 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     if likely_causes:
         model = LikelyCauses(likely_causes["model"], likely_causes.get("coverage", DEFAULT_COVERAGE))
         namer = Worker(workflow, path, inference_path, model)
+    explainer = None
+    if explanations:
+        from .explanation import Explainer, Worker as ExplainerWorker
+        explainer = ExplainerWorker(Explainer(workflow, path, inference_path, likely_causes=bool(likely_causes),
+                                              baseline=bool(baseline)))
     write_token = secrets.token_urlsafe(32)
 
     def live(params, areas):
@@ -306,6 +313,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                 monitor.close()
             if namer:
                 namer.close()
+            if explainer:
+                explainer.close()
             watch.close()
             investigations.close()
             super().server_close()
@@ -320,6 +329,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
         monitor.thread.start()
     if namer:
         namer.thread.start()
+    if explainer:
+        explainer.thread.start()
     return server
 
 

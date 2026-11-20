@@ -1,0 +1,517 @@
+"""Incident explanation: an evidence pack built by code alone for each fault incident episode, and a fixed template
+that words it.
+
+The evidence pack (`build_pack`) is the single source an incident explanation may draw on. It holds:
+- `evidence`: key observations, each with an evidence ID (a workflow evidence reference, `/api/references/{id}`,
+  signature-checked against the original report): the fault report, each tracked signal's first and last report
+  since the station last started, and where each deviation began.
+- `what_happened`: those observations as facts with numbers. `deviations`: deviations from the healthy baseline.
+- `likely_causes`: the named likely causes and their confidence level (an inference, never a confirmed cause).
+- `where_to_fix`: each likely cause's component and its location, from the machine map (`embodiq.machine_map`).
+- `procedure`: the approved SOP found by tag lookup (known cause + component; never a withdrawn one), else the
+  generic first-checks SOP, its steps verbatim with safety steps marked.
+- Slots later layers fill: `unfamiliar_pattern` (#52), `forecast` (#57), `case_matches`, `similar_episodes` (#58).
+
+Every number in the pack is stored with the text it is shown as (a `text` or `*_text` field). `allowed(pack)` lists
+what an explanation may say: those numbers, the units, component, SOP, step and evidence IDs and the safety steps.
+`unsupported(text, pack)` finds numbers and IDs in a text that the pack does not hold. `template(pack)` is the
+deterministic wording: the same pack always gives the same explanation, and it passes `unsupported` by construction.
+
+`Explainer` builds one pack per fault incident episode, once its likely causes are named and the healthy baseline
+has judged its fault report, and stores it in the workflow store (ADR 0002) beside the references it cites.
+"""
+
+from contextlib import closing
+from datetime import timedelta
+from hashlib import sha256
+import json
+import re
+import sqlite3
+from threading import Event, Thread
+
+from .baseline import DECIMALS, deviations_at
+from .inferences import consumer_state, evaluated_up_to, read_model
+from .likely_causes import MODEL_ID as LIKELY_CAUSES, for_incident
+from .machine_map import component
+from .packaging import PNEUMATIC, STATIONS
+from .procedures import FIRST_CHECKS, find_procedure, read_catalog
+from .store import connect_readonly, instant, utc_now
+from .workflow import WorkflowError, encode
+
+PACK_VERSION = 1
+BASELINE = "healthy-bands"
+AIR_LINE = STATIONS["air-line"]["source"]
+STATION_OF = {spec["source"]: name for name, spec in STATIONS.items()}
+MACHINES = {spec["source"]: spec["name"] for spec in STATIONS.values()}
+UNITS = ("packs/min", "ms", "bar")
+SECTIONS = ("what-happened", "likely-causes", "where-to-fix", "checklist")
+ARRIVAL = timedelta(seconds=1)  # the fault instant's other reports arrive within this of the fault report
+
+
+def tracked(source):
+    """The (source, signal, unit) a fault episode on `source` is explained with: its measured signals, and the air
+    line's header pressure for a pneumatic station."""
+    station = STATION_OF.get(source)
+    if station is None:
+        return []
+    signals = [(source, signal, unit) for signal, (_, unit) in STATIONS[station]["signals"].items()
+               if unit in ("ms", "bar")]
+    if station in PNEUMATIC:
+        signals.append((AIR_LINE, "HeaderPressure", STATIONS["air-line"]["signals"]["HeaderPressure"][1]))
+    return signals
+
+
+def number(value, unit=""):
+    return f"{round(value, DECIMALS.get(unit, 2)):g}"
+
+
+def measured(value, unit):
+    return f"{number(value, unit)} {unit}".strip()
+
+
+def percent(level):
+    return f"{level:.0%}"
+
+
+# ---- Building the pack --------------------------------------------------------------------------------------------
+
+def _moment(row):
+    return instant(row["source_timestamp"] or row["received_at"])
+
+
+def _good(row):
+    return row["status_code"] is not None and row["status_code"] >> 30 == 0
+
+
+def key_observations(db, incident, deviations):
+    """The evidence rows an explanation rests on, as [(role, row)]: the fault report, then per tracked signal its
+    first and last good report since the station last started, then where each deviation began.
+
+    Only what was known at decision time: a row counts only if its machine time is not after the fault report's and
+    it was received within `ARRIVAL` of the fault report (the other reports of the same machine instant arrive just
+    after it). Nothing after the fault, and nothing from the truth store or the fault scenario, can reach the pack."""
+    reference = next((r for r in incident["references"] if r["kind"] == "observation"), None)
+    fault = reference and db.execute("SELECT * FROM observations WHERE id=?", (reference["row_id"],)).fetchone()
+    if fault is None:
+        return []
+    end, known = _moment(fault), instant(fault["received_at"]) + ARRIVAL
+
+    def available(row):
+        return _moment(row) is not None and _moment(row) <= end and instant(row["received_at"]) <= known
+    starts = [_moment(row) for row in db.execute(
+        "SELECT * FROM observations WHERE source=? AND signal='Running' ORDER BY id", (incident["source"],))
+        if _good(row) and json.loads(row["value_json"]) is True and available(row) and _moment(row) < end]
+    since = starts[-1] if starts else None
+    chosen = [("fault", fault)]
+    for source, signal, _ in tracked(incident["source"]):
+        rows = [row for row in db.execute("SELECT * FROM observations WHERE source=? AND signal=? ORDER BY id",
+                                          (source, signal))
+                if _good(row) and available(row) and (since is None or _moment(row) >= since)]
+        rows.sort(key=lambda row: (_moment(row), row["id"]))
+        if len(rows) > 1:
+            chosen.append(("first", rows[0]))
+        if rows:
+            chosen.append(("last", rows[-1]))
+    for deviation in deviations:
+        row = db.execute("SELECT * FROM observations WHERE id=?",
+                         (deviation["evidence"]["first_observation_id"],)).fetchone()
+        if row is not None and available(row):
+            chosen.append(("deviation", row))
+    return chosen
+
+
+def evidence_item(role, row, reference):
+    value = json.loads(row["value_json"])
+    station = STATION_OF.get(row["source"])
+    unit = STATIONS[station]["signals"].get(row["signal"], (None, ""))[1] if station else ""
+    item = {"id": reference["id"], "url": reference["url"], "role": role, "source": row["source"],
+            "machine": MACHINES.get(row["source"], row["source"]), "signal": row["signal"], "value": value,
+            "unit": unit, "source_timestamp": row["source_timestamp"], "received_at": row["received_at"]}
+    if type(value) in (int, float):
+        item["text"] = measured(value, unit)
+    return item
+
+
+def _facts(evidence, fault_time):
+    facts = []
+    for item in evidence:
+        if item["role"] == "fault":
+            facts.append({"kind": "fault", "machine": item["machine"], "signal": item["signal"],
+                          "value": item["value"], "value_text": number(item["value"]), "evidence": [item["id"]]})
+    for item in evidence:
+        if item["role"] != "last":
+            continue
+        first = next((e for e in evidence if e["role"] == "first" and (e["source"], e["signal"]) == (
+            item["source"], item["signal"])), None)
+        fact = {"kind": "signal", "machine": item["machine"], "signal": item["signal"], "unit": item["unit"],
+                "from": first and {"value": first["value"], "text": first["text"]},
+                "to": {"value": item["value"], "text": item["text"]},
+                "evidence": [e["id"] for e in (first, item) if e]}
+        start = first and instant(first["source_timestamp"])
+        if start and fault_time and fault_time > start:
+            fact["machine_hours"] = round((fault_time - start).total_seconds() / 3600, 1)
+            fact["machine_hours_text"] = number(fact["machine_hours"], "h")
+        facts.append(fact)
+    return facts
+
+
+def _deviation(deviation, evidence, machine, source):
+    """A deviation as of the fault report. A stored deviation keeps updating while it holds, so its latest value may
+    come from after the fault: the value here is the signal's last reading in the pack (at or before the fault),
+    judged against the deviation's healthy band. None if that reading is back inside the band, or missing."""
+    unit, band = deviation["unit"], deviation["band"]
+    last = next((e for e in evidence if e["role"] == "last" and (e["source"], e["signal"]) == (
+        source, deviation["signal"])), None)
+    if last is None or band["low"] <= last["value"] <= band["high"]:
+        return None
+    above = last["value"] > band["high"]
+    cited = [e["id"] for e in evidence if e["role"] == "deviation" and e["source"] == source
+             and e["signal"] == deviation["signal"]]
+    return {"inference_id": deviation["id"], "machine": machine, "signal": deviation["signal"], "unit": unit,
+            "direction": "above" if above else "below", "value_text": last["text"],
+            "excess_text": measured(last["value"] - band["high"] if above else band["low"] - last["value"], unit),
+            "band_text": f"{number(deviation['band']['low'], unit)}–{number(deviation['band']['high'], unit)} {unit}",
+            "line_speed_text": (f"{deviation['line_speed']:g} packs/min" if deviation["line_speed"] is not None
+                                else None),
+            "since": deviation["since"], "model": deviation["model"], "evidence": cited[:1] + [last["id"]]}
+
+
+def wilson(hits, n, z=1.96):
+    """The 95% Wilson score interval of a proportion, as (low, high) fractions."""
+    if not n:
+        return None
+    p = hits / n
+    centre, half = p + z * z / (2 * n), z * (p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5
+    return (centre - half) / (1 + z * z / n), (centre + half) / (1 + z * z / n)
+
+
+def _measured(measures):
+    """The model's measured held-out coverage (from its model card, on generated simulated incidents), or None."""
+    if not measures or not measures.get("incidents"):
+        return None
+    n, share = measures["incidents"], measures["covered"] / 100
+    low, high = (round(x * 100, 1) for x in wilson(round(share * n), n))
+    return {"confidence_level": measures["coverage"], "incidents": n, "covered": measures["covered"],
+            "ci_low": low, "ci_high": high,
+            "text": (f"measured on {n} held-out simulated incidents at {percent(measures['coverage'])}: "
+                     f"{measures['covered']:g}% listed the true known cause (95% CI {low:g}–{high:g}%)")}
+
+
+def _likely_causes(named, measures=None):
+    if named is None:
+        return None
+    return {"inference_id": named["id"], "confidence_level": named["coverage"],
+            "confidence_text": percent(named["coverage"]),
+            "configured_text": f"configured: {percent(named['coverage'])}", "measured": _measured(measures),
+            "model": named["model"],
+            "causes": [{key: cause[key] for key in ("cause", "name", "failure", "station", "shared", "stations")}
+                       for cause in named["causes"]],
+            "missing_sensors": named["missing_sensors"], "shared_with": named["shared_with"]}
+
+
+def _procedure(catalog, incident, where):
+    top = where[0] if where else None
+    found = find_procedure(catalog, incident, top and top["cause"], top and top["id"])
+    if found is None:
+        return None
+    tag = {"known_cause": top["cause"], "component": top["id"]} if top else None
+    match = "tag" if tag and tag in found.get("tags", []) else "first_checks"
+    return {"id": found["id"], "version": found["version"], "title": found["title"],
+            "language": found.get("language"), "source": found["source"],
+            "source_signature": found["source_signature"], "match": match, "tag": tag if match == "tag" else None,
+            "steps": [{"id": s["id"], "section": s["section"], "instruction": s["instruction"],
+                       "safety": s.get("safety", False)} for s in found["steps"]]}
+
+
+def build_pack(incident, evidence, deviations, named, catalog, catalog_error=None, measures=None):
+    """The evidence pack of one incident episode (see the module docstring). Pure: the same inputs give the same
+    pack, and its `id` is a hash of its content."""
+    machine = MACHINES.get(incident["source"], incident.get("asset_name") or incident["source"])
+    fault = next((e for e in evidence if e["role"] == "fault"), None)
+    likely = _likely_causes(named, measures)
+    where = []
+    for cause in (likely or {}).get("causes", []):
+        place = component(cause["station"], cause["cause"])
+        if place and place["id"] not in {w["id"] for w in where}:
+            where.append({"cause": cause["cause"], **place})
+    pack = {"version": PACK_VERSION,
+            "incident": {key: incident.get(key) for key in ("id", "dataset_id", "kind", "title", "source",
+                                                             "endpoint", "asset_name", "location", "recorded_at")},
+            "machine": machine, "evidence": evidence,
+            "what_happened": _facts(evidence, fault and instant(fault["source_timestamp"])),
+            "deviations": [d for d in (_deviation(d, evidence, machine, incident["source"]) for d in deviations)
+                           if d],
+            "likely_causes": likely, "where_to_fix": where,
+            "procedure": _procedure(catalog, incident, where), "catalog_error": catalog_error,
+            "unfamiliar_pattern": None, "forecast": None, "case_matches": [], "similar_episodes": []}
+    pack["id"] = sha256(encode(pack).encode()).hexdigest()[:16]
+    return pack
+
+
+# ---- What an explanation may say ----------------------------------------------------------------------------------
+
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
+WORDS = {"held-out", "first-checks", "end-of-stroke"}  # hyphenated plain words, not IDs
+TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+|\d+(?:\.\d+)?|packs/min|\bms\b|\bbar\b")
+
+
+def _texts(value, key=""):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _texts(v, k)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _texts(v, key)
+    elif isinstance(value, str) and (key == "text" or key.endswith("_text")):
+        yield value
+
+
+def allowed(pack):
+    """What an incident explanation may state, all from the pack: numbers (as shown), units, component IDs, SOP IDs,
+    step IDs, evidence IDs, the safety steps (verbatim, in SOP order), and the literal names and texts it may
+    quote (machines, components, locations, causes, the SOP's title and steps)."""
+    procedure = pack["procedure"] or {}
+    steps = procedure.get("steps", [])
+    likely = pack["likely_causes"] or {}
+    units = {e["unit"] for e in pack["evidence"] if e["unit"]} | {d["unit"] for d in pack["deviations"]}
+    units |= {"packs/min" for d in pack["deviations"] if d["line_speed_text"]}
+    literals = {pack["machine"], *(e["machine"] for e in pack["evidence"]), *(e["signal"] for e in pack["evidence"]),
+                *(c["name"] for c in likely.get("causes", [])),
+                *(s for c in likely.get("causes", []) for s in c["stations"]),
+                *(w[key] for w in pack["where_to_fix"] for key in ("id", "name", "location", "machine")),
+                *(procedure.get(key) for key in ("id", "version", "title", "language") if procedure.get(key)),
+                *(s["id"] for s in steps), *(s["instruction"] for s in steps)}
+    return {"numbers": {n for text in _texts(pack) for n in NUMBER.findall(text)}, "units": units,
+            "components": {w["id"] for w in pack["where_to_fix"]},
+            "procedures": {procedure["id"]} if procedure else set(), "steps": {s["id"] for s in steps},
+            "evidence": {str(e["id"]) for e in pack["evidence"]},
+            "safety": [s["instruction"] for s in steps if s["safety"]], "literals": literals}
+
+
+def unsupported(text, pack):
+    """The numbers, units and IDs in `text` that the pack does not hold, in order. Quoted pack literals (names,
+    locations, SOP steps) are taken out first, so their own digits count as quoted, not stated."""
+    known = allowed(pack)
+    rest = text
+    for literal in sorted(known["literals"], key=len, reverse=True):
+        rest = rest.replace(literal, " ")
+    found = []
+    for token in TOKEN.findall(rest):
+        if token[0].isdigit():
+            ok = token in known["numbers"]
+        elif token in UNITS:
+            ok = token in known["units"]
+        else:
+            ok = token.lower() in WORDS or token in known["components"] | known["procedures"] | known["steps"]
+        if not ok:
+            found.append(token)
+    return found
+
+
+CAUSAL = re.compile(r"\b(because|caused|causes? the|root cause|diagnos[ei]s|due to)\b|→|->|⇒", re.I)
+
+
+def score(explanation, pack):
+    """Score an incident explanation against its evidence pack, whoever wrote it (the template, or #54's local
+    model, which must use the same shape: {sections: [{id, heading, lines: [{text, evidence}], steps?}]}).
+
+    Returns {checks: {name: bool}, passed, total, passes, unsupported, uncited}. The template passes every check
+    by construction; it is the baseline a model-written explanation is scored against."""
+    sections = {s.get("id"): s for s in explanation.get("sections", [])}
+    every = [line for s in explanation.get("sections", []) for line in s.get("lines", [])]
+    text = " ".join(line.get("text", "") for line in every)
+    known = {e["id"] for e in pack["evidence"]}
+    uncited = [line.get("text", "") for line in every if not line.get("evidence")
+               or not set(line["evidence"]) <= known]
+    found = unsupported(text, pack)
+    procedure = pack["procedure"] or {}
+    steps = [(s.get("id"), s.get("instruction"), bool(s.get("safety")))
+             for s in sections.get("checklist", {}).get("steps", [])]
+    section_text = {key: " ".join(line.get("text", "") for line in s.get("lines", [])) for key, s in sections.items()}
+    likely = pack["likely_causes"]
+    checks = {
+        "sections": [s.get("id") for s in explanation.get("sections", [])] == list(SECTIONS),
+        "pack": explanation.get("pack_id") == pack["id"],
+        "every_line_cited": not uncited,
+        "nothing_unsupported": not found,
+        "no_causal_wording": not CAUSAL.search(text),
+        "likely_causes_named": all(c["name"] in section_text.get("likely-causes", "")
+                                   for c in (likely or {}).get("causes", [])),
+        "confidence_labelled": likely is None or "configured" in section_text.get("likely-causes", ""),
+        "where_to_fix_named": all(w["id"] in section_text.get("where-to-fix", "")
+                                  and w["location"] in section_text.get("where-to-fix", "")
+                                  for w in pack["where_to_fix"]),
+        "sop_cited": not procedure or procedure["id"] in section_text.get("checklist", ""),
+        "steps_verbatim": steps == [(s["id"], s["instruction"], s["safety"]) for s in procedure.get("steps", [])],
+    }
+    passed = sum(checks.values())
+    return {"checks": checks, "passed": passed, "total": len(checks), "passes": passed == len(checks),
+            "unsupported": found, "uncited": uncited}
+
+
+# ---- The template -------------------------------------------------------------------------------------------------
+
+def _line(text, evidence):
+    return {"text": text, "evidence": list(evidence)}
+
+
+def _what_happened(pack):
+    lines = []
+    for fact in pack["what_happened"]:
+        if fact["kind"] == "fault":
+            lines.append(_line(f"{fact['machine']} reported fault code {fact['value_text']}.", fact["evidence"]))
+            continue
+        span = f" in the {fact['machine_hours_text']} machine hours before the fault" if fact.get(
+            "machine_hours_text") else " before the fault"
+        if fact["from"] and fact["from"]["text"] != fact["to"]["text"]:
+            text = f"{fact['machine']} {fact['signal']} went from {fact['from']['text']} to {fact['to']['text']}{span}."
+        else:
+            text = f"{fact['machine']} {fact['signal']} read {fact['to']['text']}{span}."
+        lines.append(_line(text, fact["evidence"]))
+    for d in pack["deviations"]:
+        speed = f" at {d['line_speed_text']}" if d["line_speed_text"] else ""
+        lines.append(_line(f"{d['machine']} {d['signal']} left its healthy baseline: {d['value_text']}, "
+                           f"{d['excess_text']} {d['direction']} the healthy band of {d['band_text']}{speed}. "
+                           "A deviation is an inference from the healthy bands.", d["evidence"] or _fault(pack)))
+    return lines
+
+
+def _fault(pack):
+    return [e["id"] for e in pack["evidence"] if e["role"] == "fault"][:1]
+
+
+def _likely(pack):
+    likely, cited = pack["likely_causes"], _fault(pack)
+    if likely is None:
+        return "Likely causes", [_line("No likely causes were named for this incident episode.", cited)]
+    level = likely["confidence_text"]
+    measured = likely["measured"]["text"] if likely["measured"] else "not measured (no held-out measures)"
+    lines = [_line(f"Confidence level {likely['configured_text']}; {measured}.", cited)]
+    for cause in likely["causes"]:
+        shared = f", one shared cause for {' and '.join(cause['stations'])}" if cause["shared"] else ""
+        lines.append(_line(f"{cause['name']}{shared}.", cited))
+    if not likely["causes"]:
+        lines.append(_line(f"No known cause reaches the {level} confidence level.", cited))
+    for sensor in likely["missing_sensors"]:
+        lines.append(_line(f"No {sensor} reports were available for this.", cited))
+    lines.append(_line("An inference from the evidence, not a confirmed cause.", cited))
+    return f"Likely causes (configured {level} confidence level)", lines
+
+
+def _where(pack):
+    cited = _fault(pack)
+    lines = [_line(f"{w['name']}: {w['location']} ({w['machine']}).", cited) for w in pack["where_to_fix"]]
+    if not lines:
+        lines.append(_line(f"No component is named. Start at {pack['machine']}.", cited))
+    return lines
+
+
+def _checklist(pack):
+    procedure, cited = pack["procedure"], _fault(pack)
+    if procedure is None:
+        return [_line("Procedure needed: no approved SOP applies. No steps have been generated.", cited)], []
+    lines = [_line(f"From approved SOP {procedure['id']} version {procedure['version']}: {procedure['title']}.",
+                   cited)]
+    if procedure["match"] == "tag":
+        lines.append(_line(f"Found by tag: known cause {procedure['tag']['known_cause']}, component "
+                           f"{procedure['tag']['component']}.", cited))
+    else:
+        lines.append(_line("No SOP is tagged for a likely cause: these are the generic first checks.", cited))
+    if procedure["language"]:
+        lines.append(_line(f"Steps in the manufacturer's language ({procedure['language']}), copied verbatim. "
+                           "Safety steps are marked.", cited))
+    return lines, [dict(step) for step in procedure["steps"]]
+
+
+def template(pack):
+    """The incident explanation a fixed template writes from the evidence pack alone. Deterministic."""
+    heading, likely = _likely(pack)
+    checklist, steps = _checklist(pack)
+    sections = [{"id": "what-happened", "heading": "What happened", "lines": _what_happened(pack)},
+                {"id": "likely-causes", "heading": heading, "lines": likely},
+                {"id": "where-to-fix", "heading": "Where to fix", "lines": _where(pack)},
+                {"id": "checklist", "heading": "Incident checklist", "lines": checklist, "steps": steps}]
+    return {"writer": "template", "pack_id": pack["id"], "title": "Incident explanation",
+            "notice": "Written by a fixed template from the evidence pack. It adds no facts.", "sections": sections}
+
+
+# ---- Runtime: one pack per fault incident episode -----------------------------------------------------------------
+
+class Explainer:
+    """Builds the evidence pack of each new fault incident episode once its inputs have settled: its likely causes
+    named (with `likely_causes`) and its fault report judged by the healthy baseline (with `baseline`), or after
+    `patience` seconds, whichever comes first."""
+
+    def __init__(self, workflow, evidence_path, inference_path, *, likely_causes=False, baseline=False, settle=1.0,
+                 patience=20.0):
+        self.workflow, self.evidence_path, self.inference_path = workflow, evidence_path, inference_path
+        self.likely_causes, self.baseline, self.settle, self.patience = likely_causes, baseline, settle, patience
+
+    def _ready(self, incident, now):
+        age = (now - instant(incident["recorded_at"])).total_seconds()
+        if age < self.settle:
+            return False
+        if age >= self.patience:
+            return True
+        if self.likely_causes and incident["id"] not in consumer_state(
+                self.inference_path, LIKELY_CAUSES)[1].get("incidents", []):
+            return False
+        fault = next((r for r in incident["references"] if r["kind"] == "observation"), None)
+        return not (self.baseline and fault and evaluated_up_to(self.inference_path, BASELINE) < fault["row_id"])
+
+    def step(self, now=None):
+        """Build every settled fault episode's pack not built yet. Returns how many were built."""
+        now = instant(now or utc_now())
+        if not self.workflow.path.exists():
+            return 0
+        done = self.workflow.evidence_pack_ids()
+        pending = [i for i in reversed(self.workflow.view()["incidents"])
+                   if i["kind"] == "fault" and i["id"] not in done and self._ready(i, now)]
+        if not pending:
+            return 0
+        try:
+            catalog, error = read_catalog(self.workflow.procedure_catalog), None
+        except WorkflowError as problem:
+            catalog, error = [], str(problem)
+        chosen = {}
+        with closing(connect_readonly(self.evidence_path)) as db:
+            for incident in pending:
+                deviations = deviations_at(self.inference_path, incident["source"], incident["recorded_at"])
+                named = for_incident(self.inference_path, incident["id"])
+                card = named and read_model(self.inference_path, named["model"]["id"], named["model"]["version"])
+                chosen[incident["id"]] = (deviations, key_observations(db, incident, deviations), named,
+                                          ((card or {}).get("params") or {}).get("measures"))
+        with self.workflow.connection(True) as db:
+            for incident in pending:
+                deviations, rows, named, measures = chosen[incident["id"]]
+                evidence = []
+                for role, row in rows:
+                    reference = self.workflow.reference(db, incident["dataset_id"], "observation", row)
+                    evidence.append(evidence_item(role, row, reference))
+                pack = build_pack(incident, evidence, deviations, named, catalog, error, measures)
+                db.execute("INSERT OR IGNORE INTO evidence_packs(incident_id,pack_id,payload,built_at) "
+                           "VALUES(?,?,?,?)", (incident["id"], pack["id"], encode(pack), utc_now()))
+        return len(pending)
+
+
+class Worker:
+    """Runs an Explainer on a server thread."""
+
+    def __init__(self, explainer, interval=0.25):
+        self.explainer, self.interval = explainer, interval
+        self.stopped, self.error = Event(), None
+        self.thread = Thread(target=self.run, daemon=True, name="embodiq-explanations")
+
+    def run(self):
+        while not self.stopped.is_set():
+            try:
+                self.explainer.step()
+                self.error = None
+            except (sqlite3.Error, OSError, WorkflowError) as error:
+                self.error = str(error)
+            self.stopped.wait(self.interval)
+
+    def close(self):
+        self.stopped.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=10)

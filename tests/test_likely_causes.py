@@ -106,7 +106,7 @@ def test_each_fault_incident_episode_gets_likely_causes_stored_as_an_inference(t
     found, inferences = episodes(tmp_path, single("B", "pusher", onset_hours=12, mode="dead"), model_dir=model_dir)
     assert len(found) == 1
     causes = found[0]["likely_causes"]
-    assert causes["coverage"] == 0.9 and causes["label"] == "Likely causes (90% coverage)"
+    assert causes["coverage"] == 0.9 and causes["label"] == "Likely causes (configured 90% confidence level)"
     assert names(found[0]) == ["B"]
     assert causes["causes"][0]["name"] == "Pusher P1 · extended end sensor dead or shifted"
     stored = read_inferences(inferences, kind="likely_causes")
@@ -151,7 +151,7 @@ def test_a_compressor_drop_that_stops_both_stations_is_one_shared_cause(tmp_path
 def test_coverage_is_a_setting(tmp_path, model_dir):
     found, _ = episodes(tmp_path, load_scenario("air-leak"), model_dir=model_dir, coverage=0.8)
     assert found[0]["likely_causes"]["coverage"] == 0.8
-    assert found[0]["likely_causes"]["label"] == "Likely causes (80% coverage)"
+    assert found[0]["likely_causes"]["label"] == "Likely causes (configured 80% confidence level)"
     for wrong in (1, 1.2, 0.2, "0.9", None):
         with pytest.raises(ValueError):
             check_coverage(wrong)
@@ -205,7 +205,7 @@ def test_the_scorecard_counts_listed_single_two_or_fewer_and_misses_over_trained
     assert set(trained) >= {"A1", "B1"}
     assert all(rows[f]["result"] in ("Listed", "Missed") for f in trained)
     measures = {m["label"]: m["value"] for m in section["measures"]}
-    assert measures["Coverage setting"] == 90 and measures["Incident episodes named (trained causes)"] == len(trained)
+    assert measures["Configured confidence level"] == 90 and measures["Incident episodes named (trained causes)"] == len(trained)
     listed = sum(rows[f]["result"] == "Listed" for f in trained)
     sizes = [rows[f]["set_size"] for f in trained]
     assert measures["Known cause listed"] == round(100 * listed / len(trained), 1)

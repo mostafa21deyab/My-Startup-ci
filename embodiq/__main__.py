@@ -90,9 +90,9 @@ def main():
     walkthrough.add_argument("--likely-causes-model", default="data/models/likely-causes",
                              help="With --packaging: trained likely-causes model directory (default "
                                   "data/models/likely-causes; make it with train-likely-causes)")
-    walkthrough.add_argument("--coverage", type=float, default=0.9,
-                             help="With --packaging: likely-causes coverage, the chance the true known cause is "
-                                  "listed (default 0.9)")
+    walkthrough.add_argument("--confidence-level", "--coverage", dest="coverage", type=float, default=0.9,
+                             help="With --packaging: likely-causes confidence level, the chance the true known "
+                                  "cause is listed (default 0.9)")
     trainer = commands.add_parser("train-likely-causes", help="Generate incidents on the simulated cell, train and "
                                   "calibrate the likely-causes model (CPU, about a minute)")
     trainer.add_argument("--incidents", type=int, default=10000, help="Generated incident episodes (default 10000: "

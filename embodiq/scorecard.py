@@ -213,7 +213,7 @@ def likely_causes_section(run):
         rows.append({"fault": fault["id"], "known_cause": fault["known_cause"],
                      "trained": "Yes" if trained else "No (unfamiliar)",
                      "incident_episode": incident["id"] if incident else None,
-                     "likely_causes": ("; ".join(c["name"] for c in view["causes"]) or "None reach the coverage")
+                     "likely_causes": ("; ".join(c["name"] for c in view["causes"]) or "None reach the confidence level")
                      if view else None,
                      "set_size": len(letters) if view else None,
                      "result": None if covered is None else "Listed" if covered else "Missed"})
@@ -224,8 +224,8 @@ def likely_causes_section(run):
     held = (model or {}).get("params", {}).get("measures") or {}
     return {"id": "likely-causes", "title": "Likely causes: known cause listed for each incident episode",
             "note": "Counts trained known causes only (A-D). Held-out values are the model's own test incidents "
-                    "(generated, never trained or calibrated on), at its training coverage.",
-            "measures": [measure("Coverage setting", round(coverage * 100) if coverage else None, "%"),
+                    "(generated, never trained or calibrated on), at its training confidence level.",
+            "measures": [measure("Configured confidence level", round(coverage * 100) if coverage else None, "%"),
                          measure("Incident episodes named (trained causes)", count),
                          measure("Known cause listed", share(sum(c for _, c in named)), "%"),
                          measure("Single cause", share(sum(v["set_size"] == 1 for v, _ in named)), "%"),
