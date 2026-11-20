@@ -1,9 +1,11 @@
 """Likely causes: a gradient-boosted tree model trained on generated incidents names the known causes the evidence
-supports for each fault incident episode, as a class-conditional conformal list with a stated coverage. Stored as
+supports for each fault incident episode, as a class-conditional conformal list with a stated confidence level. Stored as
 an inference beside the observations (ADR 0001), read per incident episode through `for_incident`."""
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
+import sqlite3
 import subprocess
 import sys
 import time
@@ -13,13 +15,16 @@ from asyncua import ua
 import pytest
 
 from embodiq.fault_scenarios import load_scenario, parse_scenario
-from embodiq.inferences import read_inferences
-from embodiq.likely_causes import (DEFAULT_COVERAGE, LikelyCauses, ModelMissing, Namer, check_coverage,
-                                   for_incident, train)
+from embodiq.inferences import read_inferences, read_model
+from embodiq.likely_causes import (DEFAULT_CONFIDENCE_LEVEL, LikelyCauses, ModelMissing, Namer,
+                                   check_confidence_level, for_incident, history_from_evidence, split_by_run,
+                                   train)
 from embodiq.packaging import NAMESPACE, PERIOD, SIGNAL_TYPES, STATIONS, play
+from embodiq.packaging_demo import procedure_catalog, workspace
 from embodiq.store import Store
 from embodiq.truth import TruthStore
 from embodiq.workflow import Workflow
+from test_evidence_browser import playwright, run_check
 from test_incidents import application, get, post
 
 TINY = 1200  # generated incident episodes for the test model: seconds, not minutes
@@ -65,15 +70,17 @@ def record(path, scenario, seed=None, run_seconds=60, drop=(), truth=None):
     store.close()
 
 
-def episodes(tmp_path, scenario, seed=None, drop=(), model_dir=None, coverage=DEFAULT_COVERAGE):
+def episodes(tmp_path, scenario, seed=None, drop=(), model_dir=None,
+             confidence_level=DEFAULT_CONFIDENCE_LEVEL, run_seconds=60):
     """Record a scenario, open its incident episodes, name their likely causes. Returns fault episodes oldest
     first, each with its likely causes."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
     evidence, inferences = tmp_path / "evidence.sqlite", tmp_path / "inferences.sqlite"
-    record(evidence, scenario, seed, drop=drop)
+    record(evidence, scenario, seed, run_seconds=run_seconds, drop=drop)
     workflow = Workflow(evidence, tmp_path / "workflow.sqlite")
     while workflow.sync(2000)["sync"]["more"]:
         pass
-    namer = Namer(workflow, evidence, inferences, LikelyCauses(model_dir, coverage))
+    namer = Namer(workflow, evidence, inferences, LikelyCauses(model_dir, confidence_level))
     namer.step()
     namer.close()
     faults = [i for i in reversed(workflow.view()["incidents"]) if i["kind"] == "fault"]
@@ -90,13 +97,15 @@ def single(cause, station, **fault):
                                        **fault}]})
 
 
-def test_training_generates_fits_calibrates_and_measures_held_out_coverage(model_dir):
+def test_training_generates_fits_calibrates_and_measures_held_out_confidence_level(model_dir):
     model = LikelyCauses(model_dir)
     card = model.card
     assert card["causes"] == ["A", "B", "C", "D"]  # E, the unfamiliar one, is never trained
-    assert card["split"] == {"fit": 720, "calibrate": 240, "test": 240}
+    split = card["split"]
+    assert split["by"] == "played run" and split["fit"] + split["calibrate"] + split["test"] == TINY
+    assert 720 <= split["fit"] <= 722 and 238 <= split["test"] <= 240
     held_out = model.held_out()
-    assert held_out["coverage"] == 0.9 and held_out["incidents"] == 240
+    assert held_out["confidence_level"] == 0.9 and held_out["incidents"] == split["test"]
     assert held_out["covered"] >= 80  # conformal: about 90% of held-out incidents hold their true cause
     assert held_out["single"] >= 50
     assert model.held_out(0.95)["covered"] >= model.held_out(0.8)["covered"]
@@ -106,7 +115,7 @@ def test_each_fault_incident_episode_gets_likely_causes_stored_as_an_inference(t
     found, inferences = episodes(tmp_path, single("B", "pusher", onset_hours=12, mode="dead"), model_dir=model_dir)
     assert len(found) == 1
     causes = found[0]["likely_causes"]
-    assert causes["coverage"] == 0.9 and causes["label"] == "Likely causes (90% coverage)"
+    assert causes["confidence_level"] == 0.9 and causes["label"] == "Likely causes · confidence level 90% (setting)"
     assert names(found[0]) == ["B"]
     assert causes["causes"][0]["name"] == "Pusher P1 · extended end sensor dead or shifted"
     stored = read_inferences(inferences, kind="likely_causes")
@@ -148,13 +157,13 @@ def test_a_compressor_drop_that_stops_both_stations_is_one_shared_cause(tmp_path
         assert episode["likely_causes"]["shared_with"] == [other["id"]]
 
 
-def test_coverage_is_a_setting(tmp_path, model_dir):
-    found, _ = episodes(tmp_path, load_scenario("air-leak"), model_dir=model_dir, coverage=0.8)
-    assert found[0]["likely_causes"]["coverage"] == 0.8
-    assert found[0]["likely_causes"]["label"] == "Likely causes (80% coverage)"
+def test_confidence_level_is_a_setting(tmp_path, model_dir):
+    found, _ = episodes(tmp_path, load_scenario("air-leak"), model_dir=model_dir, confidence_level=0.8)
+    assert found[0]["likely_causes"]["confidence_level"] == 0.8
+    assert found[0]["likely_causes"]["label"] == "Likely causes · confidence level 80% (setting)"
     for wrong in (1, 1.2, 0.2, "0.9", None):
         with pytest.raises(ValueError):
-            check_coverage(wrong)
+            check_confidence_level(wrong)
 
 
 def test_a_missing_model_says_how_to_train_one(tmp_path):
@@ -166,14 +175,14 @@ def test_the_incident_episode_shows_its_likely_causes_through_the_dashboard(tmp_
     evidence, workflow = tmp_path / "evidence.sqlite", tmp_path / "workflow.sqlite"
     record(evidence, load_scenario("air-leak"))
     with application(evidence, workflow, inference_path=tmp_path / "inferences.sqlite",
-                     likely_causes={"model": model_dir, "coverage": 0.9}) as url:
+                     likely_causes={"model": model_dir, "confidence_level": 0.9}) as url:
         while post(url, "/api/incidents/sync", {"limit": 2000})["sync"]["more"]:
             pass
         incident = next(i for i in get(url)["incidents"] if i["kind"] == "fault")
         wait_for(lambda: get(url, f"/api/incidents/{incident['id']}")["likely_causes"])
         detail = get(url, f"/api/incidents/{incident['id']}")
     assert [c["cause"] for c in detail["likely_causes"]["causes"]] == ["A"]
-    assert detail["likely_causes"]["coverage"] == 0.9
+    assert detail["likely_causes"]["confidence_level"] == 0.9
 
 
 def wait_for(check, seconds=30):
@@ -183,7 +192,7 @@ def wait_for(check, seconds=30):
         time.sleep(0.2)
 
 
-def test_the_scorecard_counts_listed_single_two_or_fewer_and_misses_over_trained_causes(tmp_path, model_dir):
+def test_the_scorecard_counts_listed_single_two_or_fewer_misses_and_unfamiliar_catches(tmp_path, model_dir):
     evidence, workflow, truth_path = tmp_path / "evidence.sqlite", tmp_path / "workflow.sqlite", tmp_path / "truth.db"
     scenario = load_scenario("full-story")
     with application(evidence, workflow, inference_path=tmp_path / "inferences.sqlite", truth_path=truth_path,
@@ -201,18 +210,36 @@ def test_the_scorecard_counts_listed_single_two_or_fewer_and_misses_over_trained
     [section] = [s for s in card["sections"] if s["id"] == "likely-causes"]
     rows = {row["fault"]: row for row in section["rows"]}
     trained = [f for f, row in rows.items() if row["trained"] == "Yes" and row["incident_episode"]]
-    assert rows["E1"]["trained"] == "No (unfamiliar)" and rows["E1"]["result"] is None  # listed, never counted
+    for fault in ("E1", "E2"):  # never trained: caught as an unfamiliar pattern, never counted as listed
+        assert rows[fault]["trained"] == "No (unfamiliar)" and rows[fault]["unfamiliar"] == "Yes"
+        assert rows[fault]["result"] == "Unfamiliar pattern caught"
+        assert rows[fault]["likely_causes"] == "Unfamiliar pattern" and rows[fault]["set_size"] == 0
     assert set(trained) >= {"A1", "B1"}
     assert all(rows[f]["result"] in ("Listed", "Missed") for f in trained)
     measures = {m["label"]: m["value"] for m in section["measures"]}
-    assert measures["Coverage setting"] == 90 and measures["Incident episodes named (trained causes)"] == len(trained)
+    assert measures["Confidence level (configured)"] == 90 and measures["Incident episodes named (trained causes)"] == len(trained)
     listed = sum(rows[f]["result"] == "Listed" for f in trained)
     sizes = [rows[f]["set_size"] for f in trained]
     assert measures["Known cause listed"] == round(100 * listed / len(trained), 1)
     assert measures["Misses"] == len(trained) - listed
     assert measures["Single cause"] == round(100 * sizes.count(1) / len(trained), 1)
     assert measures["Two or fewer"] == round(100 * sum(1 <= n <= 2 for n in sizes) / len(trained), 1)
-    assert measures["Held-out known cause listed"] >= 80
+    held = LikelyCauses(model_dir).held_out()
+    assert measures["Held-out incidents (measured)"] == held["incidents"]
+    assert measures["Held-out known cause listed (measured)"] == held["covered"]
+    low, high = held["covered_ci"]
+    assert measures["Held-out known cause listed, 95% interval"] == f"{low:g}–{high:g}%"
+    assert measures["Incident episodes of the unfamiliar cause"] == 2 and measures["Unfamiliar catches"] == 2
+    assert measures["False unfamiliar flags"] == 0
+    assert measures["Held-out unfamiliar catches"] >= 80 and measures["Held-out false unfamiliar flags"] <= 5
+    # The simple baseline (top cause probability below a threshold), scored on the same incidents.
+    simple = LikelyCauses(model_dir).card["unfamiliar"]["baseline"]["measures"]
+    assert measures["Baseline held-out unfamiliar catches"] == simple["caught"]
+    assert measures["Baseline held-out false unfamiliar flags"] == simple["false_flags"]
+    assert measures["Baseline unfamiliar catches"] == sum(rows[f]["baseline"] == "Yes" for f in ("E1", "E2"))
+    assert all(rows[f]["baseline"] in ("Yes", "No") for f in trained)
+    assert "Unfamiliar catches" in page and "False unfamiliar flags" in page and "Baseline: unfamiliar" in page
+    assert "Confidence level (configured)" in page and "Held-out known cause listed (measured)" in page
     assert "Likely causes" in page and "Two or fewer" in page
 
 
@@ -220,6 +247,144 @@ def test_the_train_command_writes_a_model(tmp_path):
     result = subprocess.run([sys.executable, "-m", "embodiq", "train-likely-causes", "--incidents", "300",
                              "--out", str(tmp_path / "model")], capture_output=True, text=True, timeout=300)
     assert result.returncode == 0, result.stderr
-    assert "coverage" in result.stdout
+    assert "confidence level" in result.stdout
     card = json.loads((tmp_path / "model" / "model.json").read_text())
-    assert card["id"] == "likely-causes" and card["split"]["fit"] == 180
+    assert card["id"] == "likely-causes" and 180 <= card["split"]["fit"] <= 182
+
+
+def test_valve_sticking_never_trained_shows_unfamiliar_pattern_not_a_known_cause(tmp_path, model_dir):
+    found, _ = episodes(tmp_path, single("E", "sealer", onset_hours=10, ramp_hours=2), model_dir=model_dir)
+    named = found[0]["likely_causes"]
+    assert named["unfamiliar"]["flag"] is True
+    assert named["unfamiliar"]["label"] == "Unfamiliar pattern"
+    assert named["causes"] == []  # no known cause is forced on it
+
+
+def test_a_known_cause_is_not_flagged_unfamiliar(tmp_path, model_dir):
+    found, _ = episodes(tmp_path, load_scenario("air-leak"), model_dir=model_dir)
+    assert found[0]["likely_causes"]["unfamiliar"]["flag"] is False
+    assert names(found[0]) == ["A"]
+
+
+def test_the_split_keeps_both_stations_of_one_scenario_run_in_the_same_split():
+    runs = [1, 2, 2, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 10, 11, 12, 13, 14, 15, 15]  # a run that stopped both stations
+    fit, calibrate, test = split_by_run(runs, seed=3)
+    assert sorted(fit + calibrate + test) == list(range(len(runs)))
+    sets = [{runs[i] for i in part} for part in (fit, calibrate, test)]
+    assert not (sets[0] & sets[1]) and not (sets[0] & sets[2]) and not (sets[1] & sets[2])
+    assert 10 <= len(fit) <= 14 and len(calibrate) >= 3 and len(test) >= 3
+
+
+def test_the_setting_is_shown_beside_what_it_measured_on_held_out_generated_incidents(tmp_path, model_dir):
+    found, inferences = episodes(tmp_path, load_scenario("air-leak"), model_dir=model_dir, confidence_level=0.8)
+    named, held = found[0]["likely_causes"], LikelyCauses(model_dir, 0.8).held_out()
+    assert named["label"] == "Likely causes · confidence level 80% (setting)"
+    assert named["measured"]["incidents"] == held["incidents"] > 200
+    assert named["measured"]["covered"] == held["covered"]
+    assert named["measured"]["text"].startswith(f"Measured {held['covered']:g}% on {held['incidents']} held-out "
+                                                "generated incidents (95% CI ")
+    # The registered held-out measures are at the configured level, not the training default.
+    stored = read_model(inferences, "likely-causes", named["model"]["version"])["params"]["measures"]
+    assert stored["confidence_level"] == 0.8 and stored["incidents"] == held["incidents"]
+
+
+def test_the_simple_baseline_is_scored_beside_the_unfamiliar_check(tmp_path, model_dir):
+    card = LikelyCauses(model_dir).card["unfamiliar"]
+    check, simple = card["measures"], card["baseline"]["measures"]
+    assert "top cause probability" in card["baseline"]["rule"]
+    assert simple["known_incidents"] == check["known_incidents"]  # the same held-out incidents
+    assert simple["unfamiliar_incidents"] == check["unfamiliar_incidents"]
+    found, _ = episodes(tmp_path, single("E", "sealer", onset_hours=10, ramp_hours=2), model_dir=model_dir)
+    baseline = found[0]["likely_causes"]["unfamiliar"]["baseline"]
+    assert set(baseline) == {"rule", "top_probability", "threshold", "flag"} and type(baseline["flag"]) is bool
+
+
+def test_no_later_report_or_run_truth_reaches_the_likely_causes(tmp_path, model_dir):
+    scenario = load_scenario("air-leak")
+    found, inferences = episodes(tmp_path, scenario, model_dir=model_dir, run_seconds=120)
+    [stored] = read_inferences(inferences, kind="likely_causes")
+    anchor, model = stored["evidence"]["last_observation_id"], LikelyCauses(model_dir)
+    full = sqlite3.connect(tmp_path / "evidence.sqlite")
+    full.row_factory = sqlite3.Row
+    later = "FROM observations WHERE source_timestamp > (SELECT source_timestamp FROM observations WHERE id = ?)"
+    assert full.execute(f"SELECT count(*) {later}", (anchor,)).fetchone()[0] > 0
+    cut = sqlite3.connect(tmp_path / "cut.sqlite")
+    full.backup(cut)
+    cut.execute(f"DELETE {later}", (anchor,))  # every report after the timeout's machine time
+    cut.commit()
+    cut.row_factory = sqlite3.Row
+    named = [model.name(history_from_evidence(db, "pusher-sim", anchor), "pusher-sim") for db in (full, cut)]
+    assert named[0] == named[1]  # the reports after the timeout change nothing
+    assert {k: v for k, v in stored["payload"].items() if k in named[0]} == named[0]
+    stored = json.dumps(read_inferences(inferences, kind="likely_causes"))
+    for leak in (scenario["name"], scenario["title"], '"onset_hours"', '"severity"'):
+        assert leak not in stored
+
+
+def test_with_no_pressure_sensor_an_a_or_c_timeout_names_the_measurement_that_separates_them(tmp_path, model_dir):
+    found, _ = episodes(tmp_path / "bare", single("A", "sealer", onset_hours=6, ramp_hours=10, severity=1.0),
+                        drop={("air-line", "HeaderPressure")}, model_dir=model_dir)
+    named = found[0]["likely_causes"]
+    assert named["missing_sensors"] == ["InletPressure", "HeaderPressure"]
+    hints = {s["sensor"]: s for s in named["separating_sensors"]}
+    assert set(hints) == {"InletPressure", "HeaderPressure"}
+    assert sorted(map(sorted, hints["InletPressure"]["separates"])) == [["A", "C"]]
+    assert hints["InletPressure"]["text"].startswith("Inlet pressure at Case sealer S1 is not reported here. "
+                                                     "It would tell ")
+    fitted, _ = episodes(tmp_path / "fitted", single("A", "sealer", onset_hours=6, ramp_hours=10, severity=1.0),
+                         model_dir=model_dir)
+    assert fitted[0]["likely_causes"]["separating_sensors"] == []  # header fitted: clear, no hint
+
+
+ENDPOINTS = {station: f"opc.tcp://127.0.0.1:4851/embodiq/{station}/" for station in STATIONS}  # as `record` writes
+
+
+def catalog(path, status):
+    """The demo's fictional generic first-checks SOPs on the recorded endpoints, every one with `status`."""
+    data = procedure_catalog(ENDPOINTS)
+    for item in data["procedures"]:
+        item["status"] = status
+    path.write_text(json.dumps(data))
+    return path
+
+
+@contextmanager
+def board(tmp_path, model_dir, scenario, status=None):
+    """A served demo board (demo assets) with one recorded fault timeout, named. Yields (url, incident). With
+    `status`, the generic first-checks SOPs are in the procedure catalog with that status."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    evidence = tmp_path / "evidence.sqlite"
+    record(evidence, scenario)
+    options = {"procedure_catalog": catalog(tmp_path / "procedures.json", status)} if status else {}
+    with application(evidence, tmp_path / "workflow.sqlite", inference_path=tmp_path / "inferences.sqlite",
+                     workspace_config=workspace(ENDPOINTS), likely_causes={"model": model_dir}, **options) as url:
+        while post(url, "/api/incidents/sync", {"limit": 2000})["sync"]["more"]:
+            pass
+        incident = next(i for i in get(url)["incidents"] if i["kind"] == "fault")
+        wait_for(lambda: get(url, f"/api/incidents/{incident['id']}")["likely_causes"])
+        yield url, incident
+
+
+def valve_sticking():
+    return single("E", "sealer", onset_hours=10, ramp_hours=2)
+
+
+def test_an_unfamiliar_pattern_shows_generic_first_checks_from_the_approved_sop_only(tmp_path, model_dir):
+    with board(tmp_path / "approved", model_dir, valve_sticking(), "approved") as (url, incident):
+        named = get(url, f"/api/incidents/{incident['id']}")["likely_causes"]
+    assert named["unfamiliar"]["flag"] is True and named["causes"] == []
+    sop = named["unfamiliar"]["first_checks"]
+    assert sop["id"] == "generic-first-checks-sealer"
+    assert sop["title"] == "Generic first checks for a pneumatic transfer timeout"
+    assert [step["id"] for step in sop["steps"]][:2] == ["lockout", "air-supply"]
+    with board(tmp_path / "withdrawn", model_dir, valve_sticking(), "withdrawn") as (url, incident):
+        named = get(url, f"/api/incidents/{incident['id']}")["likely_causes"]
+    assert named["unfamiliar"]["flag"] is True and named["unfamiliar"]["first_checks"] is None
+
+
+def test_the_workspace_shows_the_unfamiliar_pattern_and_the_measured_setting_in_a_browser(tmp_path, model_dir):
+    playwright()
+    with board(tmp_path / "approved", model_dir, valve_sticking(), "approved") as (approved, first), \
+            board(tmp_path / "withdrawn", model_dir, valve_sticking(), "withdrawn") as (withdrawn, second), \
+            board(tmp_path / "known", model_dir, load_scenario("air-leak")) as (known, third):
+        run_check("unfamiliar-check.cjs", approved, first["id"], withdrawn, second["id"], known, third["id"])

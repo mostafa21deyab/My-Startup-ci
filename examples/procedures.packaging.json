@@ -1,0 +1,38 @@
+{
+  "procedures": [
+    {
+      "id": "generic-first-checks-pusher",
+      "version": "1.0",
+      "title": "Generic first checks for a pneumatic transfer timeout",
+      "status": "approved",
+      "fictional": true,
+      "source": {"id": "embodiq-fictional-packaging-handbook", "title": "FICTIONAL packaging cell demo handbook — no real-machine approval", "section": "Generic first checks 2"},
+      "applicability": {"source": "pusher-sim", "endpoint": "opc.tcp://127.0.0.1:4840/embodiq/pusher/", "incident_kinds": ["fault"]},
+      "steps": [
+        {"id": "lockout", "section": "2.1", "instruction": "FICTIONAL DEMO: make the station safe first: stop it, lock out and isolate the air before you touch the actuator."},
+        {"id": "air-supply", "section": "2.2", "instruction": "FICTIONAL DEMO: check the air supply at the station: the regulator gauge, the supply hose and fittings for leaks or kinks."},
+        {"id": "manual-stroke", "section": "2.3", "instruction": "FICTIONAL DEMO: with the air isolated and vented, move the rod by hand over its full travel. Note any binding, rough spots or debris."},
+        {"id": "end-sensors", "section": "2.4", "instruction": "FICTIONAL DEMO: check both end-position sensors: mounting, cable, and that each indicator lights at its end of travel."},
+        {"id": "valve-manual", "section": "2.5", "instruction": "FICTIONAL DEMO: restore air and operate the valve with its manual override. Watch whether the rod moves at once and smoothly in both directions."},
+        {"id": "record", "section": "2.6", "instruction": "FICTIONAL DEMO: record what you found in the incident response, including checks that found nothing."}
+      ]
+    },
+    {
+      "id": "generic-first-checks-sealer",
+      "version": "1.0",
+      "title": "Generic first checks for a pneumatic transfer timeout",
+      "status": "approved",
+      "fictional": true,
+      "source": {"id": "embodiq-fictional-packaging-handbook", "title": "FICTIONAL packaging cell demo handbook — no real-machine approval", "section": "Generic first checks 2"},
+      "applicability": {"source": "sealer-sim", "endpoint": "opc.tcp://127.0.0.1:4840/embodiq/sealer/", "incident_kinds": ["fault"]},
+      "steps": [
+        {"id": "lockout", "section": "2.1", "instruction": "FICTIONAL DEMO: make the station safe first: stop it, lock out and isolate the air before you touch the actuator."},
+        {"id": "air-supply", "section": "2.2", "instruction": "FICTIONAL DEMO: check the air supply at the station: the regulator gauge, the supply hose and fittings for leaks or kinks."},
+        {"id": "manual-stroke", "section": "2.3", "instruction": "FICTIONAL DEMO: with the air isolated and vented, move the rod by hand over its full travel. Note any binding, rough spots or debris."},
+        {"id": "end-sensors", "section": "2.4", "instruction": "FICTIONAL DEMO: check both end-position sensors: mounting, cable, and that each indicator lights at its end of travel."},
+        {"id": "valve-manual", "section": "2.5", "instruction": "FICTIONAL DEMO: restore air and operate the valve with its manual override. Watch whether the rod moves at once and smoothly in both directions."},
+        {"id": "record", "section": "2.6", "instruction": "FICTIONAL DEMO: record what you found in the incident response, including checks that found nothing."}
+      ]
+    }
+  ]
+}

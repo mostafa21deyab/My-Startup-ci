@@ -1,5 +1,7 @@
-"""Likely causes: the short list of known causes the evidence supports for one fault incident episode, with a stated
-coverage (the chance the true cause is in the list). It is an inference, never an observation (ADR 0001).
+"""Likely causes: the short list of known causes the evidence supports for one fault incident episode. The
+confidence level is a setting: the share of incidents like the generated ones whose true cause the list should
+hold (conformal "coverage" target). What it actually held is measured on held-out generated incidents and always
+shown beside it, labelled apart. It is an inference, never an observation (ADR 0001).
 
 How it works:
 1. Generate incidents. `generate` plays about 10k single-fault scenarios on the simulated cell (known causes A-D;
@@ -11,9 +13,16 @@ How it works:
    pressure drop, and the other pneumatic station's stroke. A missing sensor is NaN.
 3. Fit a gradient-boosted tree classifier (scikit-learn's histogram GBDT, LightGBM's algorithm) on 60% of them.
 4. Calibrate on 20%: class-conditional (Mondrian) conformal prediction with crepes. A known cause is in the list
-   when its p-value is at least 1 - coverage, so for each true cause the list holds it at least `coverage` of the
-   time (on incidents like the generated ones). Clear evidence gives one cause; unclear evidence gives more.
-5. Measure on the last 20% (held out): coverage, share with one cause, share with two or fewer.
+   when its p-value is at least 1 - confidence level, so for each true cause the list holds it at least that share
+   of the time (on incidents like the generated ones). Clear evidence gives one cause; unclear evidence gives more.
+5. Check for an unfamiliar pattern first (`embodiq.unfamiliar`, a separate calibrated check fitted and calibrated
+   on the same splits). An unfamiliar incident gets no known cause. A familiar one always lists at least its most
+   supported known cause: an empty list is filled with it (lists only grow, so the confidence level still holds).
+6. Measure on the last 20% (held out): known cause listed, share with one cause, share with two or fewer, and the
+   unfamiliar check's false flags; and its catches on generated incidents of E (used only to measure).
+
+When two or more causes remain and a sensor that was not reported would separate them (in training, its feature
+told those two causes apart), the list names that sensor (`separating_sensors`).
 
 Known cause D (compressor pressure drop) acts on the shared air line. It is one cause shared by both pneumatic
 stations: each station's incident episode lists it once, as the air line's, and names the other's episode.
@@ -32,6 +41,7 @@ import random
 import sqlite3
 from threading import Event, Thread
 
+from . import unfamiliar
 from .fault_scenarios import KNOWN_CAUSES, parse_scenario
 from .inferences import InferenceStore, read_inferences
 from .packaging import PERIOD, PNEUMATIC, STATIONS, TIMEOUT_MS, TRANSFER_TIMEOUT, play
@@ -40,10 +50,11 @@ from .store import connect_readonly, has_table, instant
 MODEL_ID = "likely-causes"
 KIND = "likely_causes"
 TITLE = "Likely causes · gradient-boosted trees with class-conditional conformal sets"
-DEFAULT_COVERAGE = 0.9
+DEFAULT_CONFIDENCE_LEVEL = 0.9
 DEFAULT_DIR = Path("data/models/likely-causes")
 DEFAULT_INCIDENTS = 10000
 CAUSES = tuple(letter for letter, cause in KNOWN_CAUSES.items() if cause.trained)  # A-D; E is never trained
+UNTRAINED = tuple(letter for letter, cause in KNOWN_CAUSES.items() if not cause.trained)  # E: only to measure
 WINDOW_HOURS = 6  # machine hours of evidence before the timeout the features look at
 DROPOUT = 0.25  # chance each optional sensor is missing from one generated incident
 OPTIONAL = ("InletPressure", "HeaderPressure", "other station")
@@ -52,16 +63,21 @@ FEATURES = ("timeout_ms", "stroke_ratio", "early_ratio", "slowdown", "scatter", 
 AIR_LINE = STATIONS["air-line"]["source"]
 SOURCES = {STATIONS[name]["source"]: name for name in PNEUMATIC}
 SHARED = {letter for letter, cause in KNOWN_CAUSES.items() if cause.stations == ("air-line",)}
+# The features each optional sensor gives, for the missing-sensor hint.
+SENSOR_FEATURES = {"InletPressure": ("inlet_drop_bar",), "HeaderPressure": ("header_drop_bar",),
+                   "other station": ("other_ratio", "other_slowdown")}
+SEPARATES = 0.9  # a sensor separates two causes when its feature tells them apart this well (ROC AUC) in training
+PLAUSIBLE = 0.1  # a cause not listed still counts for the missing-sensor hint at this classifier probability
 
 
 class ModelMissing(LookupError):
     pass
 
 
-def check_coverage(value):
-    """Coverage as a fraction strictly between 0 and 1 (default 0.9)."""
+def check_confidence_level(value):
+    """The likely-causes confidence level as a fraction, at least 0.5 and below 1 (default 0.9)."""
     if type(value) not in (int, float) or not 0.5 <= value < 1:
-        raise ValueError("Likely-causes coverage must be at least 0.5 and below 1, such as 0.9")
+        raise ValueError("Likely-causes confidence level must be at least 0.5 and below 1, such as 0.9")
     return float(value)
 
 
@@ -206,8 +222,8 @@ def features(history, source, ref):
 
 # ---- Generated incidents -----------------------------------------------------------------------------------------
 
-def _scenario(rng, index):
-    cause = rng.choice(CAUSES)
+def _scenario(rng, index, causes=CAUSES):
+    cause = rng.choice(causes)
     station = "air-line" if cause in SHARED else rng.choice(PNEUMATIC)
     fault = {"id": "F1", "cause": cause, "station": station, "component": "generated",
              "onset_hours": round(rng.uniform(0.5, 20), 2), "severity": round(rng.uniform(0.5, 2.0), 2)}
@@ -222,14 +238,14 @@ def _scenario(rng, index):
                            "seed": rng.randrange(2**31), "faults": [fault]})
 
 
-def generate(count, seed=0, ref=None):
-    """`count` generated incident episodes: (features, cause letter, source). One played scenario gives one per
-    station that timed out; scenarios that never time out are skipped."""
+def generate(count, seed=0, ref=None, causes=CAUSES):
+    """`count` generated incident episodes: (features, cause letter, source, unfamiliar-check extras, run). One
+    played scenario run gives one per station that timed out; runs that never time out are skipped."""
     rng, ref = random.Random(seed), ref or reference()
     rows, index = [], 0
     while len(rows) < count:
         index += 1
-        scenario = _scenario(rng, index)
+        scenario = _scenario(rng, index, causes)
         step = rng.uniform(0.1, 0.3)
         samples = []
         for sample in play(scenario, run_seconds=min(3600, scenario["machine_hours"] / step * PERIOD)):
@@ -254,8 +270,26 @@ def generate(count, seed=0, ref=None):
                 for other in SOURCES:
                     if other != source:
                         view.pop(other, None)
-            rows.append((features(view, source, ref)[0], scenario["faults"][0]["cause"], source))
+            rows.append((features(view, source, ref)[0], scenario["faults"][0]["cause"], source,
+                         unfamiliar.extra(view, source, _at), index))
     return rows[:count]
+
+
+def split_by_run(runs, seed=0, shares=(0.6, 0.2)):
+    """Row indices for fit, calibration and test, about `shares` of the rows each, grouped by played scenario run
+    (`runs[i]` is row i's run): both stations' rows of one run always land in the same split."""
+    order = sorted(set(runs))
+    random.Random(seed).shuffle(order)
+    rank = {run: i for i, run in enumerate(order)}
+    rows = sorted(range(len(runs)), key=lambda i: (rank[runs[i]], i))
+
+    def cut(share):
+        at = int(len(rows) * share)
+        while 0 < at < len(rows) and runs[rows[at]] == runs[rows[at - 1]]:
+            at += 1
+        return at
+    fit_end, calibrate_end = cut(shares[0]), cut(shares[0] + shares[1])
+    return rows[:fit_end], rows[fit_end:calibrate_end], rows[calibrate_end:]
 
 
 # ---- Training and calibration ------------------------------------------------------------------------------------
@@ -289,62 +323,121 @@ def _p_values(conformal, probabilities):
                      for index in range(len(CAUSES))]).T
 
 
-def measure(p_values, labels, coverage):
-    """Held-out measures at one coverage: coverage reached, share with one cause, two or fewer, empty, misses."""
-    sets = p_values >= 1 - coverage
+def measure(p_values, labels, confidence_level, flagged=None):
+    """Held-out measures at one confidence level: known cause listed, share with one cause, two or fewer, misses.
+    Incidents `flagged` unfamiliar list no cause; any other empty list is filled with its most supported cause."""
+    import numpy as np
+    sets = p_values >= 1 - confidence_level
+    flagged = np.zeros(len(labels), bool) if flagged is None else np.asarray(flagged, bool)
+    empty = ~sets.any(axis=1) & ~flagged
+    sets[np.flatnonzero(empty), p_values[empty].argmax(axis=1)] = True
+    sets[flagged] = False
     sizes = sets.sum(axis=1)
     covered = sets[range(len(labels)), labels]
     n = len(labels)
-    return {"coverage": round(coverage, 3), "incidents": n, "covered": round(float(covered.mean()) * 100, 1),
+    return {"confidence_level": round(confidence_level, 3), "incidents": n,
+            "covered": round(float(covered.mean()) * 100, 1), "covered_ci": unfamiliar.wilson(int(covered.sum()), n),
             "single": round(float((sizes == 1).mean()) * 100, 1),
             "two_or_fewer": round(float(((sizes >= 1) & (sizes <= 2)).mean()) * 100, 1),
-            "empty": int((sizes == 0).sum()), "misses": int(n - covered.sum())}
+            "filled": int(empty.sum()), "unfamiliar": int(flagged.sum()), "misses": int(n - covered.sum())}
+
+
+def separation(X, y):
+    """How well each optional sensor's features tell each pair of known causes apart (ROC AUC, 0.5 to 1) on the fit
+    incidents where that sensor reported: the table behind the missing-sensor hint."""
+    import numpy as np
+    from sklearn.metrics import roc_auc_score
+    table = {}
+    for sensor, names in SENSOR_FEATURES.items():
+        columns = [FEATURES.index(name) for name in names]
+        for i, a in enumerate(CAUSES):
+            for b in CAUSES[i + 1:]:
+                best = 0.5
+                for column in columns:
+                    keep = np.isin(y, (CAUSES.index(a), CAUSES.index(b))) & ~np.isnan(X[:, column])
+                    if len(set(y[keep])) == 2:
+                        auc = roc_auc_score(y[keep] == CAUSES.index(a), X[keep, column])
+                        best = max(best, auc, 1 - auc)
+                table.setdefault(sensor, {})[f"{a}-{b}"] = round(float(best), 3)
+    return table
 
 
 def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
-    """Generate, fit, calibrate and measure; write the model to `out`. Returns its card (no classifier)."""
+    """Generate, fit, calibrate and measure the likely-causes model and its unfamiliar-pattern check; write both to
+    `out`. Returns the card (no classifier)."""
     import numpy as np
     import sklearn
     ref = reference()
     say = log or (lambda message: None)
-    say(f"Generating {incidents} incident episodes (known causes {', '.join(CAUSES)}; E left out)...")
-    rows = generate(incidents, seed, ref)
-    random.Random(seed).shuffle(rows)
+    say(f"Generating {incidents} incident episodes (known causes {', '.join(CAUSES)}; "
+        f"{', '.join(UNTRAINED)} left out)...")
+    generated = generate(incidents, seed, ref)
+    fit, calibrate, test = split_by_run([row[4] for row in generated], seed)
+    rows = [generated[i] for i in fit + calibrate + test]
     X = np.array([row[0] for row in rows], dtype=float)
+    P = np.array([row[0] + row[3] for row in rows], dtype=float)  # what the unfamiliar check sees
     y = np.array([CAUSES.index(row[1]) for row in rows])
-    fit_end, calibrate_end = int(len(rows) * 0.6), int(len(rows) * 0.8)
-    say(f"Fitting on {fit_end}, calibrating on {calibrate_end - fit_end}, testing on {len(rows) - calibrate_end}...")
+    fit_end, calibrate_end = len(fit), len(fit) + len(calibrate)
+    say(f"Fitting on {fit_end}, calibrating on {calibrate_end - fit_end}, testing on {len(rows) - calibrate_end} "
+        "(split by played run)...")
     learner = classifier(seed).fit(X[:fit_end], y[:fit_end])
     cal_p = learner.predict_proba(X[fit_end:calibrate_end])
     cal_alphas = nonconformity(cal_p[np.arange(len(cal_p)), y[fit_end:calibrate_end]])
     conformal = _conformal(cal_alphas, y[fit_end:calibrate_end])
-    test_p = _p_values(conformal, learner.predict_proba(X[calibrate_end:]))
+    test_probabilities = learner.predict_proba(X[calibrate_end:])
+    test_p = _p_values(conformal, test_probabilities)
     test_y = y[calibrate_end:]
+    check = unfamiliar.Check.fit(P[:fit_end], P[fit_end:calibrate_end])
+    known_p, _ = check.p_values(P[calibrate_end:])
+    count = max(20, incidents // 10)
+    say(f"Generating {count} incident episodes of {', '.join(UNTRAINED)} (the unfamiliar fault), only to measure "
+        "the unfamiliar-pattern check...")
+    unseen = generate(count, seed + 1, ref, UNTRAINED)
+    unseen_p, _ = check.p_values([row[0] + row[3] for row in unseen])
+    baseline = unfamiliar.Baseline(cal_p.max(axis=1))
+    known_top = test_probabilities.max(axis=1)
+    unseen_top = learner.predict_proba(np.array([row[0] for row in unseen], dtype=float)).max(axis=1)
+    compared = {"rule": baseline.RULE, "threshold": baseline.threshold(),
+                "calibration_top": [round(float(v), 6) for v in cal_p.max(axis=1)],
+                "measures": unfamiliar.measure(baseline.p_values(known_top), baseline.p_values(unseen_top))}
     card = {"id": MODEL_ID, "title": TITLE, "causes": list(CAUSES), "features": list(FEATURES),
             "window_hours": WINDOW_HOURS, "dropout": DROPOUT, "seed": seed, "reference": ref,
-            "split": {"fit": fit_end, "calibrate": calibrate_end - fit_end, "test": len(rows) - calibrate_end},
+            "split": {"fit": fit_end, "calibrate": calibrate_end - fit_end, "test": len(rows) - calibrate_end,
+                      "by": "played run"},
             "counts": {c: int((y == i).sum()) for i, c in enumerate(CAUSES)},
             "sklearn": sklearn.__version__, "learner": type(learner).__name__,
             "calibration": {"alphas": [round(float(a), 6) for a in cal_alphas],
                             "labels": [int(v) for v in y[fit_end:calibrate_end]]},
             "test": {"p_values": [[round(float(p), 6) for p in row] for row in test_p],
-                     "labels": [int(v) for v in test_y]}}
+                     "labels": [int(v) for v in test_y], "outlier_p": [round(float(p), 6) for p in known_p]},
+            "separation": separation(X[:fit_end], y[:fit_end]),
+            "unfamiliar": unfamiliar.card(check, unfamiliar.measure(known_p, unseen_p), compared)}
     blob = pickle.dumps(learner)
-    card["version"] = hashlib.sha256(blob + json.dumps(card["calibration"]).encode()).hexdigest()[:12]
-    card["measures"] = measure(test_p, test_y, DEFAULT_COVERAGE)
+    card["version"] = hashlib.sha256(blob + json.dumps(card["calibration"]).encode()
+                                     + check.version.encode()).hexdigest()[:12]
+    card["measures"] = measure(test_p, test_y, DEFAULT_CONFIDENCE_LEVEL, known_p < check.alpha)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "model.pkl").write_bytes(blob)
+    check.save(out)
     (out / "model.json").write_text(json.dumps(card))
-    say(f"Held out at {DEFAULT_COVERAGE:.0%} coverage: {card['measures']}")
+    say(f"Held out at {DEFAULT_CONFIDENCE_LEVEL:.0%} confidence level: {card['measures']}")
+    say(f"Unfamiliar-pattern check held out: {card['unfamiliar']['measures']}")
+    say(f"Baseline ({baseline.RULE}) held out: {compared['measures']}")
     say(f"Model {card['version']} written to {out}")
     return {key: value for key, value in card.items() if key not in ("calibration", "test")}
 
 
-class LikelyCauses:
-    """A trained model, loaded. `name(history, source)` gives the likely causes of one timeout."""
+def _retrain(directory, why):
+    return ModelMissing(f"The likely-causes model in {directory} {why}; run: python -m embodiq train-likely-causes "
+                        f"--out {directory}")
 
-    def __init__(self, directory, coverage=DEFAULT_COVERAGE):
+
+class LikelyCauses:
+    """A trained model, loaded. `name(history, source)` gives the likely causes of one timeout, after the
+    unfamiliar-pattern check."""
+
+    def __init__(self, directory, confidence_level=DEFAULT_CONFIDENCE_LEVEL):
         import numpy as np
         import sklearn
         directory = Path(directory)
@@ -353,35 +446,85 @@ class LikelyCauses:
                                f"--out {directory}")
         card = json.loads((directory / "model.json").read_text())
         if card.get("sklearn") != sklearn.__version__:
-            raise ModelMissing(f"The likely-causes model in {directory} was trained with scikit-learn "
-                               f"{card.get('sklearn')}, not {sklearn.__version__}; run: python -m embodiq "
-                               f"train-likely-causes --out {directory}")
-        self.card, self.coverage = card, check_coverage(coverage)
+            raise _retrain(directory, f"was trained with scikit-learn {card.get('sklearn')}, not "
+                                      f"{sklearn.__version__}")
+        if "unfamiliar" not in card or not (directory / unfamiliar.FILE).is_file():
+            raise _retrain(directory, "has no unfamiliar-pattern check (trained before it existed)")
+        self.card, self.confidence_level = card, check_confidence_level(confidence_level)
         self.learner = pickle.loads((directory / "model.pkl").read_bytes())
         self.conformal = _conformal(np.array(card["calibration"]["alphas"]), np.array(card["calibration"]["labels"]))
+        self.check = unfamiliar.Check.load(directory, card["unfamiliar"]["alpha"], card["unfamiliar"]["version"])
+        self.baseline = unfamiliar.Baseline(card["unfamiliar"]["baseline"]["calibration_top"], self.check.alpha)
         self.version = card["version"]
+        held = self.held_out()
+        # What the configured confidence level gave on this model's own held-out simulated incidents: measured,
+        # never the same thing as the setting.
+        self.measured = {"incidents": held["incidents"], "covered": held["covered"], "covered_ci": held["covered_ci"]}
 
-    def held_out(self, coverage=None):
+    def held_out(self, confidence_level=None):
         import numpy as np
         test = self.card["test"]
-        return measure(np.array(test["p_values"]), np.array(test["labels"]), coverage or self.coverage)
+        return measure(np.array(test["p_values"]), np.array(test["labels"]),
+                       confidence_level or self.confidence_level, np.array(test["outlier_p"]) < self.check.alpha)
 
     def p_values(self, rows):
         import numpy as np
         return _p_values(self.conformal, self.learner.predict_proba(np.array(rows, dtype=float)))
 
     def name(self, history, source):
-        """{coverage, causes: [{cause, failure, name, station, p_value, shared}], missing_sensors} for a timeout
-        on `source`; causes are those whose p-value is at least 1 - coverage, most supported first."""
+        """{confidence_level, causes: [{cause, failure, name, station, p_value, shared, below_level}],
+        missing_sensors, separating_sensors, unfamiliar, features} for a timeout on `source`. An unfamiliar pattern
+        lists no cause. Otherwise the causes are those whose p-value is at least 1 - confidence level, most
+        supported first, or the most supported one alone when none is."""
+        import numpy as np
         values, missing = features(history, source, self.card["reference"])
-        p_values = self.p_values([values])[0]
-        station = SOURCES[source]
-        causes = []
-        for index in sorted(range(len(CAUSES)), key=lambda i: -p_values[i]):
-            if p_values[index] >= 1 - self.coverage:
-                causes.append(cause_view(CAUSES[index], station, float(p_values[index])))
-        return {"coverage": self.coverage, "causes": causes, "missing_sensors": missing,
+        probabilities = self.learner.predict_proba(np.array([values], dtype=float))
+        p_values = _p_values(self.conformal, probabilities)[0]
+        top = float(probabilities.max())
+        [baseline_p] = self.baseline.p_values([top])
+        [outlier], [distance] = self.check.p_values([values + unfamiliar.extra(history, source, _at)])
+        flag = self.check.flag(outlier)
+        station, threshold = SOURCES[source], 1 - self.confidence_level
+        order = sorted(range(len(CAUSES)), key=lambda i: -p_values[i])
+        listed = [] if flag else [i for i in order if p_values[i] >= threshold] or order[:1]
+        causes = [cause_view(CAUSES[i], station, float(p_values[i])) | {"below_level": bool(p_values[i] < threshold)}
+                  for i in listed]
+        return {"confidence_level": self.confidence_level, "measured": self.measured, "causes": causes,
+                "missing_sensors": missing,
+                "separating_sensors": self.separating(
+                    [c["cause"] for c in causes], missing, station,
+                    [CAUSES[i] for i in order if probabilities[0][i] >= PLAUSIBLE]),
+                "unfamiliar": {"flag": flag, "p_value": round(float(outlier), 4), "alpha": self.check.alpha,
+                               "distance": round(float(distance), 3),
+                               "model": {"id": unfamiliar.MODEL_ID, "version": self.check.version},
+                               # The simple baseline, scored beside the check; it never changes what is listed.
+                               "baseline": {"rule": unfamiliar.Baseline.RULE, "top_probability": round(top, 4),
+                                            "threshold": self.baseline.threshold(),
+                                            "flag": bool(baseline_p < self.check.alpha)}},
                 "features": {name: (None if math.isnan(v) else round(v, 4)) for name, v in zip(FEATURES, values)}}
+
+    def separating(self, letters, missing, station, plausible=()):
+        """The sensors not reported here that would tell a listed cause from another listed or `plausible` one (the
+        classifier gives it at least PLAUSIBLE). Without the missing sensor, the list can settle on one of two causes
+        the evidence cannot tell apart: the hint names what would."""
+        table, found = self.card["separation"], []
+        others = list(letters) + [c for c in plausible if c not in letters]
+        pairs = [(a, b) for i, a in enumerate(letters) for b in others[i + 1:]]
+        for sensor in missing:
+            apart = [[a, b] for a, b in pairs if table.get(sensor, {}).get("-".join(sorted((a, b))), 0) >= SEPARATES]
+            if apart:
+                found.append({"sensor": sensor, "label": sensor_label(sensor, station), "separates": apart})
+        return found
+
+
+def sensor_label(sensor, station):
+    """An optional sensor as named in the missing-sensor hint."""
+    if sensor == "InletPressure":
+        return f"Inlet pressure at {STATIONS[station]['name']}"
+    if sensor == "HeaderPressure":
+        return "Compressor header pressure on the air line"
+    other = next(name for name in PNEUMATIC if name != station)
+    return f"Stroke time on {STATIONS[other]['name']}"
 
 
 def cause_view(letter, station, p_value):
@@ -406,8 +549,13 @@ class Namer:
         self.inference_path = inference_path
         self.store = InferenceStore(inference_path)
         params = {key: model.card[key] for key in ("causes", "features", "window_hours", "dropout", "split",
-                                                   "counts", "sklearn", "learner", "measures")}
-        self.store.register_model(MODEL_ID, model.version, KIND, TITLE, params | {"coverage": model.coverage})
+                                                   "counts", "sklearn", "learner")}
+        # Held-out measures at the configured confidence level, not the training default.
+        params["measures"] = model.held_out()
+        check = {key: value for key, value in model.card["unfamiliar"].items() if key != "test"}
+        check["baseline"] = {k: v for k, v in check.get("baseline", {}).items() if k != "calibration_top"}
+        self.store.register_model(MODEL_ID, model.version, KIND, TITLE,
+                                  params | {"confidence_level": model.confidence_level, "unfamiliar": check})
 
     def close(self):
         self.store.close()
@@ -507,12 +655,35 @@ class Worker:
 # ---- Read API ----------------------------------------------------------------------------------------------------
 
 def likely_causes_view(inference):
+    """One likely-causes inference as shown. `unfamiliar` is the unfamiliar-pattern check (flag, label, text,
+    p-value); `separating_sensors` the missing-sensor hint. `coverage` repeats `confidence_level` (older name)."""
     p = inference["payload"]
-    return {"id": inference["id"], "incident_id": inference["incident_id"], "coverage": p["coverage"],
-            "label": f"Likely causes ({p['coverage']:.0%} coverage)", "causes": p["causes"],
-            "set_size": len(p["causes"]), "missing_sensors": p["missing_sensors"], "shared_with": p["shared_with"],
+    level = p.get("confidence_level", p.get("coverage"))
+    separating = [s | {"text": separating_text(s)} for s in p.get("separating_sensors", ())]
+    return {"id": inference["id"], "incident_id": inference["incident_id"], "confidence_level": level,
+            "coverage": level, "label": f"Likely causes · confidence level {level:.0%} (setting)",
+            "measured": measured_view(level, p.get("measured")), "causes": p["causes"],
+            "set_size": len(p["causes"]), "missing_sensors": p["missing_sensors"], "separating_sensors": separating,
+            "unfamiliar": unfamiliar.view(p), "shared_with": p["shared_with"],
             "features": p["features"], "inference": inference["model"].get("title") or inference["model"]["id"],
             "model": inference["model"], "evidence": inference["evidence"], "recorded_at": inference["started_at"]}
+
+
+def measured_view(level, measured):
+    """The configured confidence level beside what it gave on held-out simulated incidents, labelled apart."""
+    if not measured:
+        return None
+    ci = measured.get("covered_ci")
+    band = f" (95% CI {ci[0]:.0f}–{ci[1]:.0f}%)" if ci else ""
+    return measured | {"text": f"Measured {measured['covered']:g}% on {measured['incidents']} held-out generated "
+                               f"incidents{band}: the share whose true known cause was listed at this setting. "
+                               "Simulated incidents, not a real factory."}
+
+
+def separating_text(sensor):
+    """The missing-sensor hint as shown: which listed causes the sensor would tell apart."""
+    pairs = ", ".join(f"{KNOWN_CAUSES[a].failure} from {KNOWN_CAUSES[b].failure}" for a, b in sensor["separates"])
+    return f"{sensor['label']} is not reported here. It would tell {pairs}."
 
 
 def for_incident(inference_path, incident_id):

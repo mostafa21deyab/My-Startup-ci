@@ -196,48 +196,87 @@ def baseline_section(model_id, section_id, title):
 
 def likely_causes_section(run):
     """For each injected fault, the likely causes named for its incident episode and whether they held its known
-    cause. Coverage, single-cause and two-or-fewer shares and misses count the trained known causes only; the
-    unfamiliar one (E) is never trained, so it is listed but not counted. Held-out measures come from the model."""
+    cause, and whether the unfamiliar-pattern check flagged it. Known-cause listed, single-cause and two-or-fewer
+    shares and misses count the trained known causes only. The unfamiliar one (E) is never trained: it counts as an
+    unfamiliar catch when flagged. A trained cause flagged unfamiliar is a false unfamiliar flag (and a miss).
+    Held-out measures come from the model."""
     from .fault_scenarios import KNOWN_CAUSES
     from .inferences import read_model
     from .likely_causes import MODEL_ID, for_incident
-    rows, named = [], []
+    rows, named, unseen, unseen_views = [], [], [], []
     for fault in run.faults:
         incident = run.matches[fault["id"]]
         view = for_incident(run.inference_path, incident["id"]) if incident else None
         trained = KNOWN_CAUSES[fault["cause"]].trained
+        flagged = bool(view and view["unfamiliar"] and view["unfamiliar"]["flag"])
         letters = [c["cause"] for c in view["causes"]] if view else None
         covered = fault["cause"] in letters if view and trained else None
         if view and trained:
-            named.append((view, covered))
+            named.append((view, covered, flagged))
+        elif view:
+            unseen.append(flagged)
+            unseen_views.append(view)
+        result = (None if not view else ("Unfamiliar pattern caught" if flagged else "Named a known cause")
+                  if not trained else "Listed" if covered else "Flagged unfamiliar" if flagged else "Missed")
         rows.append({"fault": fault["id"], "known_cause": fault["known_cause"],
                      "trained": "Yes" if trained else "No (unfamiliar)",
                      "incident_episode": incident["id"] if incident else None,
-                     "likely_causes": ("; ".join(c["name"] for c in view["causes"]) or "None reach the coverage")
-                     if view else None,
+                     "likely_causes": None if not view else "Unfamiliar pattern" if flagged else
+                     "; ".join(c["name"] for c in view["causes"]),
                      "set_size": len(letters) if view else None,
-                     "result": None if covered is None else "Listed" if covered else "Missed"})
+                     "unfamiliar": None if not view else "Yes" if flagged else "No",
+                     "baseline": None if not view else "Yes" if baseline_flag(view) else "No",
+                     "result": result})
     count = len(named)
     share = (lambda n: round(100 * n / count, 1)) if count else (lambda n: None)
-    coverage = named[0][0]["coverage"] if named else None
-    model = read_model(run.inference_path, MODEL_ID, named[0][0]["model"]["version"]) if named else None
-    held = (model or {}).get("params", {}).get("measures") or {}
+    views = [v for v, *_ in named]
+    level = views[0]["confidence_level"] if views else None
+    any_view = next((v for v, *_ in named), None)
+    model = read_model(run.inference_path, MODEL_ID, any_view["model"]["version"]) if any_view else None
+    params = (model or {}).get("params", {})
+    held, check = params.get("measures") or {}, (params.get("unfamiliar") or {}).get("measures") or {}
+    simple = ((params.get("unfamiliar") or {}).get("baseline") or {}).get("measures") or {}
+    span = lambda ci: f"{ci[0]:g}–{ci[1]:g}%" if ci else None  # noqa: E731
     return {"id": "likely-causes", "title": "Likely causes: known cause listed for each incident episode",
-            "note": "Counts trained known causes only (A-D). Held-out values are the model's own test incidents "
-                    "(generated, never trained or calibrated on), at its training coverage.",
-            "measures": [measure("Coverage setting", round(coverage * 100) if coverage else None, "%"),
+            "note": "The confidence level is a setting (configured); the held-out values are measured on the "
+                    "model's own simulated test incidents (generated, never trained or calibrated on), at the "
+                    "training confidence level, with 95% intervals. Known-cause shares count trained known causes "
+                    "only (A-D). Unfamiliar catches count the untrained one (E). The baseline is a simpler "
+                    "unfamiliar rule scored on the same incidents: unfamiliar if the top cause probability is below "
+                    "a threshold. It is shown only; it never changes what is listed.",
+            "measures": [measure("Confidence level (configured)", round(level * 100) if level else None, "%"),
                          measure("Incident episodes named (trained causes)", count),
-                         measure("Known cause listed", share(sum(c for _, c in named)), "%"),
-                         measure("Single cause", share(sum(v["set_size"] == 1 for v, _ in named)), "%"),
-                         measure("Two or fewer", share(sum(1 <= v["set_size"] <= 2 for v, _ in named)), "%"),
-                         measure("Misses", sum(not c for _, c in named)),
-                         measure("Held-out known cause listed", held.get("covered"), "%"),
+                         measure("Known cause listed", share(sum(c for _, c, _ in named)), "%"),
+                         measure("Single cause", share(sum(v["set_size"] == 1 for v in views)), "%"),
+                         measure("Two or fewer", share(sum(1 <= v["set_size"] <= 2 for v in views)), "%"),
+                         measure("Misses", sum(not c for _, c, _ in named)),
+                         measure("Incident episodes of the unfamiliar cause", len(unseen)),
+                         measure("Unfamiliar catches", sum(unseen)),
+                         measure("False unfamiliar flags", sum(f for *_, f in named)),
+                         measure("Baseline unfamiliar catches", sum(baseline_flag(v) for v in unseen_views)),
+                         measure("Baseline false unfamiliar flags", sum(baseline_flag(v) for v in views)),
+                         measure("Held-out incidents (measured)", held.get("incidents")),
+                         measure("Held-out known cause listed (measured)", held.get("covered"), "%"),
+                         measure("Held-out known cause listed, 95% interval", span(held.get("covered_ci"))),
                          measure("Held-out single cause", held.get("single"), "%"),
-                         measure("Held-out two or fewer", held.get("two_or_fewer"), "%")],
+                         measure("Held-out two or fewer", held.get("two_or_fewer"), "%"),
+                         measure("Held-out unfamiliar incidents (measured)", check.get("unfamiliar_incidents")),
+                         measure("Held-out unfamiliar catches", check.get("caught"), "%"),
+                         measure("Held-out unfamiliar catches, 95% interval", span(check.get("caught_ci"))),
+                         measure("Held-out false unfamiliar flags", check.get("false_flags"), "%"),
+                         measure("Held-out false unfamiliar flags, 95% interval", span(check.get("false_flags_ci"))),
+                         measure("Baseline held-out unfamiliar catches", simple.get("caught"), "%"),
+                         measure("Baseline held-out false unfamiliar flags", simple.get("false_flags"), "%")],
             "columns": [column("fault", "Injected fault"), column("known_cause", "Known cause"),
                         column("trained", "Trained"), column("likely_causes", "Likely causes"),
-                        column("set_size", "Causes listed"), column("result", "Known cause")],
+                        column("set_size", "Causes listed"), column("unfamiliar", "Unfamiliar pattern"),
+                        column("baseline", "Baseline: unfamiliar"), column("result", "Result")],
             "rows": rows}
+
+
+def baseline_flag(view):
+    """Whether the simple baseline (top cause probability below a threshold) would flag this episode unfamiliar."""
+    return bool(((view.get("unfamiliar") or {}).get("baseline") or {}).get("flag"))
 
 
 bands_section = baseline_section("healthy-bands", "healthy-baseline",
