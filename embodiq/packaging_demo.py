@@ -170,6 +170,10 @@ async def packaging_demo(duration, exit_event, scenario_name="air-leak", seed=No
                     seconds = index * PERIOD + 20
                     await until(lambda: (machines(url)[source]["reported_state"], machines(url)[source]["fault_code"])
                                 == ("Faulted", TRANSFER_TIMEOUT), f"{name} Faulted with fault 104", seconds)
+                    around = [spec["source"] for other, spec in STATIONS.items() if other not in (station, "air-line")]
+                    around.append(PALLETIZER["source"])
+                    await until(lambda: all(machines(url)[m]["reported_state"] == "Stopped" for m in around),
+                                f"the stations around {name} Stopped")
                     print(f"Step 2: {name}'s stroke time rose until it reported fault 104 (transfer timeout, stroke "
                           "over 1000 ms). It is Faulted; the stations around it report Stopped.", flush=True)
                     await until(lambda: any(i["kind"] == "fault" and i["source"] == source
