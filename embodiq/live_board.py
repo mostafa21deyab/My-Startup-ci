@@ -28,6 +28,7 @@ from datetime import timedelta
 import json
 from pathlib import Path
 
+from .baseline import open_deviations
 from .investigation import live_assessment
 from .robot_store import HOST_CONNECTED, robot_coverage
 from .store import NOT_MQTT, MQTT_ONLY, connect_readonly, has_table, instant
@@ -58,7 +59,9 @@ UNASSIGNED = "Unassigned"
 DEMO_AREAS = ({"name": "Inbound", "lines": ({"name": "Line A", "machines": ("conveyor-sim", "robot-sim")},)},)
 
 
-def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS):
+def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS, inferences=None):
+    """`inferences`: the inference store; each machine lists its deviations that still hold (inferences, not
+    reported state)."""
     if type(minutes) is not int or not 1 <= minutes <= MAX_WINDOW_MINUTES:
         raise ValueError(f"Live window minutes must be between 1 and {MAX_WINDOW_MINUTES}")
     if not collecting(path):
@@ -71,6 +74,7 @@ def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS):
     machines = [status(machine, spans, outages) for machine, spans in evidence]
     for machine in machines:
         machine["show_strip"] = machine["reported_state"] != RUNNING
+        machine["deviations"] = open_deviations(inferences, machine["id"])
     ready = "ok" if any(machine["last_heard"] for machine in machines) else "no_data"
     return _board(ready, now, minutes, machines, areas, outages)
 

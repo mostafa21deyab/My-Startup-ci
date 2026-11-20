@@ -6,7 +6,8 @@ Embodiq's MQTT recorder as its Primary Host, and the dashboard. Each step is ann
 seen its evidence through the dashboard's public HTTP API.
 
 The injected faults go only to the truth store (`truth.sqlite`, see `embodiq.truth`), never to evidence or the
-workflow store. Only the dashboard's scorecard reads it, through `truth.read_run`, so nothing is reachable until
+workflow store. Deviations from the healthy baseline go to the inference store (`inferences.sqlite`, see
+`embodiq.inferences`). Only the dashboard's scorecard reads the truth, through `truth.read_run`, so nothing is reachable until
 the run ends (when playback ends, or on Ctrl-C).
 """
 
@@ -18,6 +19,7 @@ import tempfile
 from threading import Event, Thread
 import time
 
+from .baseline import healthy_bands
 from .broker import accepting, find_mosquitto, free_port, mosquitto
 from .collector import collect
 from .dashboard import make_server
@@ -102,7 +104,8 @@ async def packaging_demo(duration, exit_event, scenario_name="air-leak", seed=No
                          checks=[lambda: broker_process.poll() is None or "Mosquitto exited; see mosquitto.log"])
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
                                  investigation_config={}, live_areas=areas(),
-                                 truth_path=directory / "truth.sqlite")
+                                 truth_path=directory / "truth.sqlite", baseline=healthy_bands(),
+                                 inference_path=directory / "inferences.sqlite")
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}"
@@ -169,18 +172,23 @@ async def packaging_demo(duration, exit_event, scenario_name="air-leak", seed=No
                     index, station = timeout
                     source, name = STATIONS[station]["source"], STATIONS[station]["name"]
                     seconds = index * PERIOD + 20
+                    await until(lambda: machines(url)[source]["deviations"], f"a deviation on {name}", seconds)
+                    deviation = machines(url)[source]["deviations"][0]
+                    print(f"Step 2: {name} is still Running, but its {deviation['signal']} left its healthy baseline "
+                          f"for this line speed. {deviation['label']}. A deviation is an inference from the "
+                          "healthy bands, not a reported state.", flush=True)
                     await until(lambda: (machines(url)[source]["reported_state"], machines(url)[source]["fault_code"])
                                 == ("Faulted", TRANSFER_TIMEOUT), f"{name} Faulted with fault 104", seconds)
                     around = [spec["source"] for other, spec in STATIONS.items() if other not in (station, "air-line")]
                     around.append(PALLETIZER["source"])
                     await until(lambda: all(machines(url)[m]["reported_state"] == "Stopped" for m in around),
                                 f"the stations around {name} Stopped")
-                    print(f"Step 2: {name}'s stroke time rose until it reported fault 104 (transfer timeout, stroke "
+                    print(f"Step 3: {name}'s stroke time rose until it reported fault 104 (transfer timeout, stroke "
                           "over 1000 ms). It is Faulted; the stations around it report Stopped.", flush=True)
                     await until(lambda: any(i["kind"] == "fault" and i["source"] == source
                                             for i in request(url, "/api/incidents")["incidents"]),
                                 f"the fault 104 incident episode for {name}")
-                    print(f"Step 3: fault 104 opened an incident episode in the workspace: {url}/?view=incidents",
+                    print(f"Step 4: fault 104 opened an incident episode in the workspace: {url}/?view=incidents",
                           flush=True)
                 await until(lambda: playback.done(), "the end of playback", timing["run_seconds"] + 20)
                 truth.end_run(run)

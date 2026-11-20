@@ -45,7 +45,7 @@ def test_the_scorecard_is_hidden_until_the_run_ends_then_scores_each_injected_fa
             page = response.read().decode()
 
     assert card["run"]["fault_scenario"] == "air-leak" and card["run"]["seed"] == 46
-    [section] = card["sections"]
+    [section] = [s for s in card["sections"] if s["id"] == "incident-episodes"]
     assert section["id"] == "incident-episodes"
     detected, missed = section["rows"]
     assert (detected["fault"], detected["result"], detected["incident_episode"], detected["incident_title"]) == (
