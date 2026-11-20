@@ -14,6 +14,7 @@ the run ends (when playback ends, or on Ctrl-C).
 import asyncio
 from contextlib import AsyncExitStack, ExitStack
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import tempfile
 from threading import Event, Thread
@@ -52,6 +53,17 @@ def workspace(endpoints):
                         "location": LOCATION, "demo": True, "response_team": "Packaging cell response (demo)",
                         "stakeholders": ["Demo operators", "Demo maintenance"]}
                        for station, endpoint in endpoints.items()]}
+
+
+def procedure_catalog(endpoints):
+    """The demo's fictional approved procedures (the generic first checks per pneumatic station), on this run's
+    endpoints."""
+    catalog = json.loads((Path(__file__).resolve().parent.parent / "examples" / "procedures.packaging.json")
+                         .read_text())
+    by_source = {STATIONS[station]["source"]: endpoint for station, endpoint in endpoints.items()}
+    for item in catalog["procedures"]:
+        item["applicability"]["endpoint"] = by_source[item["applicability"]["source"]]
+    return catalog
 
 
 class Palletizer(Thread):
@@ -102,8 +114,19 @@ def likely_causes_line(url, incident):
     named = request(url, f"/api/incidents/{incident['id']}").get("likely_causes")
     if not named:
         return None
-    causes = "; ".join(cause["name"] for cause in named["causes"]) or "no known cause reaches this coverage"
-    return (f"  {STATIONS_BY_SOURCE.get(incident['source'], incident['source'])} · {named['label']}: {causes}. "
+    station = STATIONS_BY_SOURCE.get(incident["source"], incident["source"])
+    check = named.get("unfamiliar")
+    if check and check["flag"]:
+        sop = check.get("first_checks")
+        steps = f" Generic first checks: {sop['title']}." if sop else " No generic first-checks SOP applies."
+        return (f"  {station} · {check['label']}: the evidence fits no known cause, so none is named.{steps} "
+                "An inference from the evidence, not a confirmed cause.")
+    causes = "; ".join(cause["name"] for cause in named["causes"])
+    hint = "".join(f" {sensor['text']}" for sensor in named.get("separating_sensors", ()))
+    measured = named.get("measured")
+    held = (f" Measured {measured['covered']:g}% on {measured['incidents']} held-out generated incidents."
+            if measured else "")
+    return (f"  {station} · {named['label']}: {causes}.{hint}{held} "
             "An inference from the evidence, not a confirmed cause.")
 
 
@@ -202,14 +225,14 @@ def health_model():
 
 async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60,
                          likely_causes=None):
-    """`likely_causes`: {"model": trained model directory, "coverage": 0.9}. Without a trained model the demo runs
-    without likely causes and says how to train one."""
+    """`likely_causes`: {"model": trained model directory, "confidence_level": 0.9}. Without a trained model the
+    demo runs without likely causes and says how to train one."""
     scenario = load_scenario(scenario_name)  # fail before starting anything
     named = None
     if likely_causes:
         from .likely_causes import LikelyCauses, ModelMissing
         try:
-            LikelyCauses(likely_causes["model"], likely_causes.get("coverage", 0.9))
+            LikelyCauses(likely_causes["model"], likely_causes.get("confidence_level", 0.9))
             named = likely_causes
         except ModelMissing as error:
             print(f"Likely causes off: {error}", flush=True)
@@ -224,6 +247,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
     broker_port = free_port()
     broker = f"127.0.0.1:{broker_port}"
     endpoints = {station: f"opc.tcp://127.0.0.1:{free_port()}/embodiq/{station}/" for station in STATIONS}
+    catalog = procedure_catalog(endpoints)
+    (directory / "procedures.json").write_text(json.dumps(catalog, indent=2))
     with ExitStack() as sync_stack:
         broker_log = sync_stack.enter_context((directory / "mosquitto.log").open("w"))
         recorder_log = sync_stack.enter_context((directory / "recorder.log").open("w"))
@@ -239,6 +264,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                                  investigation_config={}, live_areas=areas(),
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(),
                                  inference_path=directory / "inferences.sqlite", likely_causes=named,
+                                 procedure_catalog=directory / "procedures.json",
                                  health=health_model())
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()

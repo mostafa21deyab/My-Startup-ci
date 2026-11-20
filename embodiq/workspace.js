@@ -201,9 +201,17 @@ function deviationSection(item) {
 function likelyCausesSection(item) {
   const named = item.likely_causes;
   if (!named) return '';
-  const causes = named.causes.length ? `<ul>${named.causes.map(c => `<li><p>${escape(c.name)}</p><small>p-value ${escape(c.p_value)}${c.shared ? ' · one shared cause for ' + c.stations.map(escape).join(' and ') : ''}</small></li>`).join('')}</ul>` : '<p>No known cause reaches this coverage.</p>';
+  const check = named.unfamiliar;
+  if (check && check.flag) {
+    const sop = check.first_checks;
+    const steps = sop ? `<div class="first-checks"><h4>Generic first checks · ${escape(sop.title)}</h4><small>Approved SOP ${escape(sop.id)} v${escape(sop.version)} · ${escape(sop.source.title)}, ${escape(sop.source.section)}</small><ol>${sop.steps.map(step => `<li>${escape(step.instruction)}</li>`).join('')}</ol></div>` : '<p>No approved generic first-checks SOP applies here. Ask the response team for a suitable approved source.</p>';
+    return `<section class="deviations likely-causes unfamiliar"><div class="section-label"><h3>${escape(check.label)}</h3>${badge('Inference','amber')}</div><p>${escape(check.text)}</p>${steps}<p class="muted">${escape(check.inference)} · reports #${named.evidence.first_observation_id}–#${named.evidence.last_observation_id}. Inferred from the evidence; not a confirmed cause.</p></section>`;
+  }
+  const causes = `<ul>${named.causes.map(c => `<li><p>${escape(c.name)}</p><small>p-value ${escape(c.p_value)}${c.below_level ? ' · the most supported cause; below the confidence level' : ''}${c.shared ? ' · one shared cause for ' + c.stations.map(escape).join(' and ') : ''}</small></li>`).join('')}</ul>`;
   const missing = named.missing_sensors.length ? `<p class="muted">Not reported here: ${named.missing_sensors.map(escape).join(', ')}. Named from the other signals.</p>` : '';
-  return `<section class="deviations likely-causes"><div class="section-label"><h3>${escape(named.label)}</h3>${badge('Inference','amber')}</div>${causes}${missing}<p class="muted">${escape(named.inference)} · reports #${named.evidence.first_observation_id}–#${named.evidence.last_observation_id}. Inferred from the evidence; not a confirmed cause.</p></section>`;
+  const separating = (named.separating_sensors || []).map(s => `<p class="separating-sensor">${escape(s.text)}</p>`).join('');
+  const measured = named.measured ? `<p class="measured-coverage muted">${escape(named.measured.text)}</p>` : '';
+  return `<section class="deviations likely-causes"><div class="section-label"><h3>${escape(named.label)}</h3>${badge('Inference','amber')}</div>${measured}${causes}${separating}${missing}<p class="muted">${escape(named.inference)} · reports #${named.evidence.first_observation_id}–#${named.evidence.last_observation_id}. Inferred from the evidence; not a confirmed cause.</p></section>`;
 }
 function renderInvestigation(item, full) {
   const target = $('investigation-panel');

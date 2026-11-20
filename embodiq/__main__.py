@@ -90,9 +90,10 @@ def main():
     walkthrough.add_argument("--likely-causes-model", default="data/models/likely-causes",
                              help="With --packaging: trained likely-causes model directory (default "
                                   "data/models/likely-causes; make it with train-likely-causes)")
-    walkthrough.add_argument("--coverage", type=float, default=0.9,
-                             help="With --packaging: likely-causes coverage, the chance the true known cause is "
-                                  "listed (default 0.9)")
+    walkthrough.add_argument("--confidence-level", type=float, default=0.9,
+                             help="With --packaging: likely-causes confidence level setting (default 0.9). It is a "
+                                  "target, not a measurement; the share measured on held-out generated incidents "
+                                  "is shown beside it")
     trainer = commands.add_parser("train-likely-causes", help="Generate incidents on the simulated cell, train and "
                                   "calibrate the likely-causes model (CPU, about a minute)")
     trainer.add_argument("--incidents", type=int, default=10000, help="Generated incident episodes (default 10000: "
@@ -163,13 +164,14 @@ def main():
                     load_scenario(args.fault_scenario)
                 except ScenarioError as error:
                     parser.error(str(error))
-                from .likely_causes import check_coverage
+                from .likely_causes import check_confidence_level
                 try:
-                    check_coverage(args.coverage)
+                    check_confidence_level(args.confidence_level)
                 except ValueError as error:
                     parser.error(str(error))
                 packaging = {"scenario_name": args.fault_scenario, "seed": args.seed, "run_seconds": args.run_seconds,
-                             "likely_causes": {"model": args.likely_causes_model, "coverage": args.coverage}}
+                             "likely_causes": {"model": args.likely_causes_model,
+                                               "confidence_level": args.confidence_level}}
             asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds, packaging))
         elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario))

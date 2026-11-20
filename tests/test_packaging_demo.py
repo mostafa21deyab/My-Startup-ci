@@ -152,7 +152,7 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
                                    stdout=out, stderr=subprocess.PIPE, text=True)
         try:
             wait_for(output, process, "Step 4", 120)
-            wait_for(output, process, "Likely causes (", 30)
+            wait_for(output, process, "Likely causes · confidence level", 30)
             log = output.read_text()
             url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", log)[1]
             board, evidence, incidents = get(url, "/api/live"), get(url, "/api/evidence"), get(url, "/api/incidents")
@@ -226,14 +226,16 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     assert "StrokeTime" in {d["signal"] for d in detail["deviations"]}
     assert "Step 2: Pusher P1 is still Running, but its StrokeTime left its healthy baseline" in log
 
-    # The incident episode names its likely causes: an inference from the evidence (model, coverage, the reports it
+    # The incident episode names its likely causes: an inference from the evidence (model, confidence level, the reports it
     # read), shown in the workspace and narrated, never a statement of which fault was injected.
     named = detail["likely_causes"]
-    assert named["label"] == "Likely causes (90% coverage)" and named["model"]["id"] == "likely-causes"
+    assert named["label"] == "Likely causes · confidence level 90% (setting)" and named["model"]["id"] == "likely-causes"
     assert named["inference"].startswith("Likely causes · ")
     assert named["evidence"]["first_observation_id"] <= named["evidence"]["last_observation_id"]
     assert "Pusher P1 · fitting leak" in [cause["name"] for cause in named["causes"]]
-    assert "  Pusher P1 · Likely causes (90% coverage): " in log
+    assert "  Pusher P1 · Likely causes · confidence level 90% (setting): " in log
+    measured = named["measured"]  # what the setting gave on held-out generated incidents, labelled apart
+    assert f" Measured {measured['covered']:g}% on {measured['incidents']} held-out generated incidents." in log
     assert "An inference from the evidence, not a confirmed cause." in log
     assert "likelyCausesSection" in shown["/workspace.js"]
 
@@ -304,7 +306,7 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     assert (row["fault"], row["trained"], row["incident_episode"]) == ("A1", "Yes", faults[0]["id"])
     assert row["result"] == "Listed" and "Pusher P1 · fitting leak" in row["likely_causes"]
     measures = {m["label"]: m["value"] for m in causes["measures"]}
-    assert measures["Coverage setting"] == 90 and measures["Misses"] == 0
+    assert measures["Confidence level (configured)"] == 90 and measures["Misses"] == 0
     assert "Single cause" in page and "Two or fewer" in page
     for word in ("target", "pass", "fail", "goal"):
         assert word not in page.lower() and word not in json.dumps(card).lower(), word
@@ -390,6 +392,22 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
         (fault, "Detected") for fault in ("A1", "B1", "E1", "C1", "D1", "E2")]
     assert sorted(row["incident_episode"] for row in section["rows"]) == sorted(i["id"] for i in faults)
     assert {m["label"]: m["value"] for m in section["measures"]}["Incident episodes with no injected fault"] == 0
+
+    # The unfamiliar one (E, never trained) is caught as an unfamiliar pattern twice: no known cause is forced on
+    # it, the approved generic first-checks SOP is shown instead, and the narration says so.
+    unfamiliar = [named[i["id"]] for i in faults if named[i["id"]]["unfamiliar"]["flag"]]
+    assert len(unfamiliar) == 2 and all(n["causes"] == [] for n in unfamiliar)
+    for check in (n["unfamiliar"] for n in unfamiliar):
+        assert check["label"] == "Unfamiliar pattern"
+        assert check["first_checks"]["title"] == "Generic first checks for a pneumatic transfer timeout"
+        assert check["first_checks"]["id"].startswith("generic-first-checks") and check["first_checks"]["steps"]
+    assert log.count("Unfamiliar pattern: the evidence fits no known cause, so none is named. Generic first "
+                     "checks: Generic first checks for a pneumatic transfer timeout.") == 2
+    [causes] = [s for s in card["sections"] if s["id"] == "likely-causes"]
+    rows = {row["fault"]: row for row in causes["rows"]}
+    assert [rows[f]["result"] for f in ("E1", "E2")] == ["Unfamiliar pattern caught"] * 2
+    measures = {m["label"]: m["value"] for m in causes["measures"]}
+    assert (measures["Unfamiliar catches"], measures["False unfamiliar flags"]) == (2, 0)
 
 
 def test_packaging_demo_refuses_an_unknown_fault_scenario_before_starting_anything():

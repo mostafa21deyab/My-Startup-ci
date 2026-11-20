@@ -52,8 +52,9 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
     `health`: a TSPulse health model (`embodiq.tspulse.Health`) to score new observations with on its own thread.
     Deviations and health scores go to the inference store at `inference_path` (default beside the evidence file).
-    `likely_causes`: {"model": trained model directory, "coverage": 0.9} names the likely causes of each fault
-    incident episode on a server thread (`embodiq.likely_causes`), stored in the same inference store."""
+    `likely_causes`: {"model": trained model directory, "confidence_level": 0.9} names the likely causes of each
+    fault incident episode on a server thread (`embodiq.likely_causes`), stored in the same inference store. An
+    unfamiliar pattern shows the approved generic first-checks SOP from the procedure catalog, when one applies."""
     inference_path = inference_path or str(path) + ".inferences.sqlite"
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
@@ -64,10 +65,12 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     from .tspulse import Monitor as HealthMonitor, health_score_at
     monitors = ([Monitor(path, inference_path, baseline)] if baseline else []) + (
         [HealthMonitor(path, inference_path, health)] if health else [])
-    from .likely_causes import DEFAULT_COVERAGE, LikelyCauses, Worker, for_incident
+    from .likely_causes import DEFAULT_CONFIDENCE_LEVEL, LikelyCauses, Worker, for_incident
+    from .unfamiliar import first_checks
     namer = None
     if likely_causes:
-        model = LikelyCauses(likely_causes["model"], likely_causes.get("coverage", DEFAULT_COVERAGE))
+        model = LikelyCauses(likely_causes["model"],
+                             likely_causes.get("confidence_level", DEFAULT_CONFIDENCE_LEVEL))
         namer = Worker(workflow, path, inference_path, model)
     write_token = secrets.token_urlsafe(32)
 
@@ -121,7 +124,10 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                             payload['investigation'] = investigations.view(identifier)
                             payload['deviations'] = deviations_at(inference_path, payload.get('source'),
                                                                   payload.get('recorded_at'))
-                            payload['likely_causes'] = for_incident(inference_path, identifier)
+                            named = payload['likely_causes'] = for_incident(inference_path, identifier)
+                            if named and named['unfamiliar'] and named['unfamiliar']['flag']:
+                                named['unfamiliar']['first_checks'] = first_checks(
+                                    payload['response_plan']['applicable_procedures'])
                             payload['health_score'] = health_score_at(inference_path, payload.get('source'),
                                                                       payload.get('recorded_at'))
                     self.json_response(200, payload)

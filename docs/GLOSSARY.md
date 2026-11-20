@@ -137,6 +137,10 @@ _Avoid_: Failure code
 The short list of physical causes the evidence supports for one incident episode, with a stated confidence that the true cause is in the list. It is an inference, never an observation or a confirmed cause.
 _Avoid_: Diagnosis, root cause
 
+**Confidence level**:
+The stated chance that the true known cause is in the likely causes, such as 90%, held on incidents like the training ones. A higher level lists more causes. It is a setting, not how sure Embodiq is about one episode.
+_Avoid_: Coverage (for this setting; coverage is about collection), accuracy, certainty
+
 **Unfamiliar pattern**:
 Evidence for an incident episode that resembles neither a known cause nor any case. It means Embodiq has no basis to name a cause, not that the cause is new.
 _Avoid_: Unknown fault, new fault
