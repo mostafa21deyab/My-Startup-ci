@@ -90,7 +90,7 @@ def test_an_air_line_fault_is_one_fault_detected_by_either_station_and_each_faul
         episodes = [i for i in reversed(get(url)["incidents"]) if i["kind"] == "fault"]
         card = get(url, "/api/scorecard")
 
-    [section] = card["sections"]
+    [section] = [s for s in card["sections"] if s["id"] == "incident-episodes"]
     assert [e["source"] for e in episodes] == ["pusher-sim", "sealer-sim", "pusher-sim"]
     rows = {row["fault"]: row for row in section["rows"]}
     assert (rows["A1"]["result"], rows["A1"]["incident_episode"]) == ("Detected", episodes[0]["id"])
