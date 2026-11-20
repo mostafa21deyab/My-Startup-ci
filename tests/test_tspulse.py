@@ -251,7 +251,9 @@ def test_a_scorecard_without_tspulse_has_no_tspulse_sections(tmp_path):
                                                       truth_path=truth_path) as url:
         truth.end_run(truth.start_run(scenario, seed=46, run_seconds=1))
         card = get(url, "/api/scorecard")
-    assert {s["id"] for s in card["sections"]} == {"incident-episodes", "healthy-baseline"}
+    ids = {s["id"] for s in card["sections"]}
+    assert {"incident-episodes", "healthy-baseline"} <= ids
+    assert not ids & {"tspulse-health", "baseline-comparison"}
 
 
 def test_tspulse_without_its_weights_is_unavailable_with_the_setup_step_and_downloads_nothing(tmp_path, monkeypatch):
