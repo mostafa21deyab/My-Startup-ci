@@ -71,6 +71,13 @@ def test_check_only_reports_a_missing_model_file_and_runtime_without_downloading
     assert f"llama-server -m {tmp_path / 'tiny.gguf'} --alias tiny-q4 --port 9 --jinja" in text
 
 
+def test_an_ollama_runtime_listing_the_model_with_its_latest_tag_counts_as_serving_it(tmp_path):
+    (tmp_path / 'tiny.gguf').write_bytes(WEIGHTS)
+    with provider(lambda *_: (500, {}), served=('tiny-q4:latest',)) as (config, _):
+        code, text = run(TINY, tmp_path, config['base_url'], check_only=True)
+    assert code == 0, text
+
+
 def test_a_runtime_that_does_not_serve_the_model_is_reported(tmp_path):
     (tmp_path / 'tiny.gguf').write_bytes(WEIGHTS)
     with provider(lambda *_: (500, {}), served=('other-model',)) as (config, _):
