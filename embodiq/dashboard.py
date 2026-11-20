@@ -45,21 +45,26 @@ def evidence_id(identifier):
 
 
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
-                investigation_config=None, live_areas=None, truth_path=None):
+                investigation_config=None, live_areas=None, truth_path=None, baseline=None, inference_path=None):
     """`truth_path`: the packaging demo's injected-fault truth store. Only the scorecard reads it, and only after
-    the run ended; until then /scorecard and /api/scorecard answer like an unknown route."""
+    the run ended; until then /scorecard and /api/scorecard answer like an unknown route.
+    `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
+    Deviations go to the inference store at `inference_path` (default beside the evidence file)."""
+    inference_path = inference_path or str(path) + ".inferences.sqlite"
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
     investigations = Investigations(workflow, investigation_config)
     from .watch import Watch
     watch = Watch(workflow, investigations)
+    from .baseline import Monitor, deviations_at
+    monitor = Monitor(path, inference_path, baseline) if baseline else None
     write_token = secrets.token_urlsafe(32)
 
     def live(params, areas):
         minutes = params.get("minutes", str(WINDOW_MINUTES))
         if not minutes.isdecimal() or len(minutes) > 3:
             raise ValueError("Live window minutes must be a whole number")
-        return live_board(path, int(minutes), areas)
+        return live_board(path, int(minutes), areas, inference_path)
 
     def change(params, areas):
         return investigate(path, params.get("machine", ""), params.get("at", ""), areas)
@@ -103,6 +108,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                         else:
                             payload = workflow.detail(identifier)
                             payload['investigation'] = investigations.view(identifier)
+                            payload['deviations'] = deviations_at(inference_path, payload.get('source'),
+                                                                  payload.get('recorded_at'))
                     self.json_response(200, payload)
                 except WorkflowError as error:
                     self.json_response(error.status, {"error": str(error)})
@@ -123,7 +130,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                 try:
                     if truth_path is None:
                         raise LookupError("No truth store")
-                    card = scorecard(truth_path, workflow, path)
+                    card = scorecard(truth_path, workflow, path, inference_path)
                 except (LookupError, RunStillLive):
                     self.respond(404, "text/plain", b"Not found")
                 except (sqlite3.Error, OSError):
@@ -286,6 +293,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
 
     class ApplicationServer(ThreadingHTTPServer):
         def server_close(self):
+            if monitor:
+                monitor.close()
             watch.close()
             investigations.close()
             super().server_close()
@@ -296,6 +305,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
         investigations.close()
         raise
     watch.thread.start()
+    if monitor:
+        monitor.thread.start()
     return server
 
 

@@ -1,0 +1,243 @@
+"""Healthy baseline: per-line-speed bands of what each signal reports while a machine runs healthy.
+
+A band is median ± k·MAD of one signal on one machine at one line speed, fitted from healthy runs. The MAD is
+scaled by 1.4826 so it estimates one standard deviation of normal noise (Leys et al. 2013, k = 3). A signal on a
+machine with no LineSpeed (the air line's HeaderPressure) has one band, at line speed None.
+
+A deviation is an inference, never a fault and never an observation (ADR 0001): a banded signal reported outside
+its band `persist` times in a row while the machine reports Running with no fault code. It is stored in the
+inference store (`embodiq.inferences`, kind "deviation"), opened at its first report outside the band and
+closed at its first report back inside, once `persist` reports in a row are back inside. Reports are judged
+in receive order against the machine's latest LineSpeed; a report while the machine is stopped or faulted is not
+judged. `Monitor` judges new observations on a server thread; it resumes from its stored cursor after a restart.
+
+#50 (TSPulse) writes the same "deviation" kind under its own model id, so the tile, incident and scorecard read
+both the same way (`deviation_view`).
+"""
+
+from collections import defaultdict
+from functools import lru_cache
+import hashlib
+import json
+import sqlite3
+from statistics import median
+from threading import Event, Thread
+from contextlib import closing
+from pathlib import Path
+
+from .fault_scenarios import load_scenario
+from .inferences import InferenceStore, read_inferences
+from .packaging import STATIONS, play
+from .store import connect_readonly, has_table, instant
+
+MODEL_ID = "healthy-bands"
+TITLE = "Healthy baseline · median ± 3·MAD bands"
+K, PERSIST, MAD_SCALE = 3, 3, 1.4826
+FIT_SEEDS = tuple(range(1, 13))  # healthy runs to fit from; the demo plays seed 45, never fitted
+SPEED = "LineSpeed"
+DECIMALS = {"ms": 1, "bar": 3}
+
+
+def banded_signals():
+    """(source, signal) -> unit of every banded signal: each Double a station reports, except its line speed."""
+    return {(spec["source"], name): unit for spec in STATIONS.values()
+            for name, (kind, unit) in spec["signals"].items() if kind.name == "Double" and name != SPEED}
+
+
+def fit(rows, units, k=K, persist=PERSIST):
+    """Bands from healthy (source, signal, line_speed, value) rows. A group with no spread (MAD 0) gets no band."""
+    groups = defaultdict(list)
+    for source, signal, speed, value in rows:
+        groups[(source, signal, speed)].append(value)
+    bands = []
+    for (source, signal, speed), values in sorted(groups.items(), key=lambda item: (*item[0][:2], item[0][2] or 0)):
+        middle = median(values)
+        mad = median(abs(value - middle) for value in values) * MAD_SCALE
+        if mad <= 0:
+            continue
+        bands.append({"source": source, "signal": signal, "unit": units[(source, signal)], "line_speed": speed,
+                      "median": round(middle, 4), "mad": round(mad, 4), "low": round(middle - k * mad, 4),
+                      "high": round(middle + k * mad, 4), "samples": len(values)})
+    params = {"method": "median ± k·MAD per line speed", "k": k, "persist": persist, "mad_scale": MAD_SCALE,
+              "bands": bands}
+    version = hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()[:12]
+    return {"model": {"id": MODEL_ID, "version": version, "title": TITLE, "k": k, "persist": persist,
+                      "mad_scale": MAD_SCALE}, "bands": bands}
+
+
+def simulated_healthy(seeds=FIT_SEEDS):
+    """Healthy rows from the simulated cell's `healthy` scenario, one per banded signal per running sample."""
+    scenario, banded = load_scenario("healthy"), banded_signals()
+    for seed in seeds:
+        for sample in play(scenario, seed):
+            for station, report in sample["stations"].items():
+                if report.get("Running") is True and not report.get("FaultCode"):
+                    source = STATIONS[station]["source"]
+                    for signal, value in report.items():
+                        if (source, signal) in banded:
+                            yield source, signal, report.get(SPEED), value
+
+
+@lru_cache(maxsize=1)
+def _simulated():
+    return json.dumps(fit(simulated_healthy(), banded_signals()))
+
+
+def healthy_bands():
+    """Bands fitted from the simulated cell's healthy runs (a fresh copy each call)."""
+    return json.loads(_simulated())
+
+
+class Evaluator:
+    """Judges observations after its cursor against a baseline and writes deviations. One `step` is one
+    transaction: deviations and the cursor move together."""
+
+    def __init__(self, evidence_path, inference_path, baseline):
+        self.evidence_path, self.baseline = evidence_path, baseline
+        model = baseline["model"]
+        self.model, self.persist = (model["id"], model["version"]), model["persist"]
+        self.bands = {(b["source"], b["signal"], b["line_speed"]): b for b in baseline["bands"]}
+        self.signals = {(b["source"], b["signal"]) for b in baseline["bands"]}
+        self.store = InferenceStore(inference_path)
+        self.store.register_model(model["id"], model["version"], "deviation", model["title"], baseline)
+
+    def close(self):
+        self.store.close()
+
+    def step(self, limit=2000):
+        """Judge up to `limit` new observations. Returns how many were read."""
+        if not Path(self.evidence_path).exists():
+            return 0
+        cursor, state = self.store.consumer(self.model[0])
+        if state.get("version") != self.model[1]:
+            cursor, state = 0, {"version": self.model[1], "machines": {}, "signals": {}}
+        with closing(connect_readonly(self.evidence_path)) as db:
+            if not has_table(db, "observations"):
+                return 0
+            rows = db.execute("SELECT id, source, endpoint, signal, value_json, status_code, received_at "
+                              "FROM observations WHERE id > ? ORDER BY id LIMIT ?", (cursor, limit)).fetchall()
+        if not rows:
+            return 0
+        with self.store.transaction():
+            for row in rows:
+                self._judge(row, state)
+            self.store.advance(self.model[0], rows[-1]["id"], state)
+        return len(rows)
+
+    def _judge(self, row, state):
+        source, signal = row["source"], row["signal"]
+        usable = row["status_code"] is not None and row["status_code"] >> 30 == 0
+        value = json.loads(row["value_json"]) if usable else None
+        machine = state["machines"].setdefault(source, {"running": None, "fault": None, "speed": None})
+        if signal in ("Running", "FaultCode", SPEED):
+            machine[{"Running": "running", "FaultCode": "fault", SPEED: "speed"}[signal]] = value
+            return
+        if (source, signal) not in self.signals or type(value) not in (int, float):
+            return
+        if machine["running"] is not True or machine["fault"] not in (0, None):
+            return  # stopped or faulted: not judged
+        band = self.bands.get((source, signal, machine["speed"]))
+        if band is None:
+            return
+        track = state["signals"].setdefault(f"{source}\t{signal}", {"out": 0, "back": 0, "first": None,
+                                                                     "returned": None, "open": None,
+                                                                     "payload": None})
+        if band["low"] <= value <= band["high"]:
+            track["out"], track["first"] = 0, None
+            if track["open"] is not None:
+                track["back"] += 1
+                if track["back"] == 1:
+                    track["returned"] = row["received_at"]
+                if track["back"] >= self.persist:
+                    self.store.update(track["open"], track["payload"]["last_observation_id"], track["payload"],
+                                      ended_at=track["returned"])
+                    track.update(open=None, back=0, returned=None, payload=None)
+            return
+        track["back"], track["returned"] = 0, None
+        track["out"] += 1
+        if track["first"] is None:
+            track["first"] = [row["id"], row["received_at"]]
+        payload = _payload(signal, band, machine["speed"], value, track["payload"], row["id"])
+        if track["open"] is not None:
+            track["payload"] = payload
+            self.store.update(track["open"], row["id"], payload)
+        elif track["out"] >= self.persist:
+            first_id, first_at = track["first"]
+            track["payload"] = payload
+            track["open"] = self.store.open("deviation", self.model, source, row["endpoint"], signal, first_at,
+                                            first_id, payload)
+            self.store.update(track["open"], row["id"], payload)
+
+
+def _payload(signal, band, speed, value, previous, observation_id):
+    edge = band["high"] if value > band["high"] else band["low"]
+    excess = round(abs(value - edge), 3)
+    peak = previous["peak"] if previous and abs(previous["peak"] - band["median"]) >= abs(value - band["median"]) \
+        else value
+    return {"signal": signal, "unit": band["unit"], "line_speed": speed,
+            "band": {"low": band["low"], "median": band["median"], "high": band["high"]},
+            "value": value, "peak": peak, "excess": excess, "direction": "above" if value > band["high"] else "below",
+            "last_observation_id": observation_id}
+
+
+class Monitor:
+    """Runs an Evaluator on a server thread, polling for new observations."""
+
+    def __init__(self, evidence_path, inference_path, baseline, interval=0.25):
+        self.args, self.interval = (evidence_path, inference_path, baseline), interval
+        self.stopped, self.error = Event(), None
+        self.thread = Thread(target=self.run, daemon=True, name="embodiq-baseline")
+
+    def run(self):
+        evaluator = Evaluator(*self.args)
+        try:
+            while not self.stopped.is_set():
+                try:
+                    read = evaluator.step()
+                    self.error = None
+                except (sqlite3.Error, OSError) as error:
+                    read, self.error = 0, str(error)
+                if not read:
+                    self.stopped.wait(self.interval)
+        finally:
+            evaluator.close()
+
+    def close(self):
+        self.stopped.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=10)
+
+
+def _number(value, unit):
+    return f"{round(value, DECIMALS.get(unit, 2)):g}"
+
+
+def deviation_view(inference):
+    """A stored deviation as the tile and the incident show it: signal, size and since, labelled as an inference."""
+    from .live_board import clock
+    p = inference["payload"]
+    unit = p["unit"]
+    speed = f" at {p['line_speed']:g} packs/min" if p["line_speed"] is not None else ""
+    healthy = f"{_number(p['band']['low'], unit)}–{_number(p['band']['high'], unit)} {unit}"
+    label = (f"Deviation · {p['signal']} {_number(p['value'], unit)} {unit}, {_number(p['excess'], unit)} {unit} "
+             f"{p['direction']} its healthy baseline (healthy {healthy}{speed}) since {clock(inference['started_at'])}")
+    return {"id": inference["id"], "signal": p["signal"], "unit": unit, "line_speed": p["line_speed"],
+            "band": p["band"], "value": p["value"], "peak": p["peak"], "excess": p["excess"],
+            "direction": p["direction"], "since": inference["started_at"], "ended_at": inference["ended_at"],
+            "label": label, "inference": inference["model"].get("title") or inference["model"]["id"],
+            "model": inference["model"], "evidence": inference["evidence"]}
+
+
+def open_deviations(inference_path, source):
+    """Deviations on a machine that still hold, as shown."""
+    return [deviation_view(i) for i in read_inferences(inference_path, kind="deviation", source=source,
+                                                       open_only=True)]
+
+
+def deviations_at(inference_path, source, moment):
+    """Deviations on a machine that had begun by `moment` and not ended before it, as shown."""
+    when = instant(moment)
+    if source is None or when is None:
+        return []
+    return [deviation_view(i) for i in read_inferences(inference_path, kind="deviation", source=source)
+            if instant(i["started_at"]) <= when and (i["ended_at"] is None or instant(i["ended_at"]) >= when)]

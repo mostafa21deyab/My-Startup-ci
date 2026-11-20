@@ -121,7 +121,7 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
                                     "air-leak", "--run-seconds", "32", "--duration", "60"],
                                    stdout=out, stderr=subprocess.PIPE, text=True)
         try:
-            wait_for(output, process, "Step 3", 120)
+            wait_for(output, process, "Step 4", 120)
             log = output.read_text()
             url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", log)[1]
             board, evidence, incidents = get(url, "/api/live"), get(url, "/api/evidence"), get(url, "/api/incidents")
@@ -153,7 +153,7 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     assert process.returncode == 0, errors
     assert "Traceback" not in errors, errors
     assert [line.split(":")[0] for line in log.splitlines() if line.startswith("Step ")] == [
-        "Step 1", "Step 2", "Step 3"]
+        "Step 1", "Step 2", "Step 3", "Step 4"]
 
     # The four stations and the air line are on the live board, placed and named by the static area config.
     machines = {m["id"]: m for m in board["machines"]}
@@ -184,6 +184,16 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     assert faults[0]["asset_name"] == "Pusher P1"
     assert incidents["notifications"]
 
+    # Before fault 104, the pusher's stroke time left its healthy baseline for the line speed: a deviation, shown on
+    # its tile and in the incident episode, and stored as an inference beside the observations.
+    [deviation] = [d for d in machines["pusher-sim"]["deviations"] if d["signal"] == "StrokeTime"]
+    assert deviation["label"].startswith("Deviation · StrokeTime ") and deviation["excess"] > 0
+    assert deviation["inference"] == "Healthy baseline · median ± 3·MAD bands"
+    assert deviation["since"] < faults[0]["recorded_at"]
+    detail = json.loads(shown[f"/api/incidents/{faults[0]['id']}"])
+    assert "StrokeTime" in {d["signal"] for d in detail["deviations"]}
+    assert "Step 2: Pusher P1 is still Running, but its StrokeTime left its healthy baseline" in log
+
     # The injected fault is never shown while the run is live, and never stored with evidence or workflow data.
     assert live_while_checked, "the checks must run while the run is still live"
     for route, text in shown.items():
@@ -192,7 +202,7 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     # No scorecard is reachable while the run is live: the routes answer like any unknown route.
     assert scorecard_while_live == {"/scorecard": (404, "Not found"), "/api/scorecard": (404, "Not found")}
     directory = Path(re.search(r"Owned demo data/config: (\S+)", log)[1])
-    for name in ("evidence.sqlite", "workflow.sqlite"):
+    for name in ("evidence.sqlite", "workflow.sqlite", "inferences.sqlite"):
         text = stored_text(directory / name, human_records=("confirmed_causes",)).lower()
         assert not [m for m in MARKERS if m in text], name
     # The confirmed-cause form offers each station's fixed known-cause list, whatever was injected.
@@ -235,6 +245,15 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
         "Injected faults": 1, "Detected as an incident episode": 1, "Missed": 0,
         "Incident episodes with no injected fault": 0}
     assert "A1" in page and "fitting P1-F2" in page and "Detected" in page
+    # The healthy baseline is scored too: a deviation before the incident episode, and how many were false.
+    [bands] = [s for s in card["sections"] if s["id"] == "healthy-baseline"]
+    [row] = bands["rows"]
+    assert (row["fault"], row["deviation_source"], row["deviation_signal"]) == ("A1", "pusher-sim", "StrokeTime")
+    assert row["lead_hours"] > 0 and row["deviation_machine_hours"] < row["incident_machine_hours"]
+    measures = {m["label"]: m["value"] for m in bands["measures"]}
+    assert measures["Injected faults with a deviation before their incident episode"] == 1
+    assert measures["False deviations"] == 0
+    assert "Lead time" in page and "False deviations" in page
     for word in ("target", "pass", "fail", "goal"):
         assert word not in page.lower() and word not in json.dumps(card).lower(), word
 
