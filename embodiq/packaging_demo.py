@@ -6,7 +6,8 @@ Embodiq's MQTT recorder as its Primary Host, and the dashboard. Each step is ann
 seen its evidence through the dashboard's public HTTP API.
 
 The injected faults go only to the truth store (`truth.sqlite`, see `embodiq.truth`), never to evidence or the
-workflow store. Only the dashboard's scorecard reads it, through `truth.read_run`, so nothing is reachable until
+workflow store. Deviations from the healthy baseline go to the inference store (`inferences.sqlite`, see
+`embodiq.inferences`). Only the dashboard's scorecard reads the truth, through `truth.read_run`, so nothing is reachable until
 the run ends (when playback ends, or on Ctrl-C).
 """
 
@@ -18,6 +19,7 @@ import tempfile
 from threading import Event, Thread
 import time
 
+from .baseline import healthy_bands
 from .broker import accepting, find_mosquitto, free_port, mosquitto
 from .collector import collect
 from .dashboard import make_server
@@ -93,9 +95,10 @@ def shown(url, source, state, code=None):
 
 async def narrate(url, events, until, wait):
     """Announce each stop and fault reset only after the dashboard shows it. `wait(index)` is how long until
-    playback reaches a sample."""
+    playback reaches a sample. Before the first stop, a deviation from the healthy baseline on a station about to
+    stop is announced if the live board shows it first."""
     total = sum(len(stations) for kind, _, stations in events if kind == "stop")
-    expected, opened, step = {}, 0, 1
+    expected, opened, step, first_episode = {}, 0, 1, True
     for kind, index, stations in events:
         sources = [STATIONS[station]["source"] for station in stations]
         label = " and ".join(STATIONS[station]["name"] for station in stations)
@@ -114,6 +117,20 @@ async def narrate(url, events, until, wait):
             expected[source] = expected.get(source, 0) + 1
         opened += len(sources)
         if step == 1:  # the first stop: show it on the live board first
+            ahead = {}
+
+            def warned_or_stopped():
+                board = machines(url)
+                ahead.update(next(({"machine": board[s], "deviation": board[s]["deviations"][0]} for s in sources
+                                   if board[s]["deviations"] and board[s]["reported_state"] == "Running"), {}))
+                return ahead or all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources)
+            await until(warned_or_stopped, f"{label} Faulted with fault 104", seconds)
+            if ahead:
+                step += 1
+                name, deviation = ahead["machine"]["name"], ahead["deviation"]
+                print(f"Step {step}: {name} is still Running, but its {deviation['signal']} left its healthy "
+                      f"baseline for this line speed. {deviation['label']}. A deviation is an inference from the "
+                      "healthy bands, not a reported state.", flush=True)
             await until(lambda: all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources),
                         f"{label} Faulted with fault 104", seconds)
             around = [spec["source"] for other, spec in STATIONS.items() if other not in (*stations, "air-line")]
@@ -126,7 +143,8 @@ async def narrate(url, events, until, wait):
         await until(lambda: all(len(fault_episodes(url).get(s, [])) >= expected[s] for s in sources),
                     f"the fault 104 incident episode for {label}", seconds)
         step += 1
-        if opened == len(sources) and step == 3:
+        if first_episode:
+            first_episode = False
             print(f"Step {step}: fault 104 opened an incident episode in the workspace: {url}/?view=incidents",
                   flush=True)
         else:
@@ -174,7 +192,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                          checks=[lambda: broker_process.poll() is None or "Mosquitto exited; see mosquitto.log"])
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
                                  investigation_config={}, live_areas=areas(),
-                                 truth_path=directory / "truth.sqlite")
+                                 truth_path=directory / "truth.sqlite", baseline=healthy_bands(),
+                                 inference_path=directory / "inferences.sqlite")
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}"
