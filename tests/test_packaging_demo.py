@@ -1,4 +1,4 @@
-"""`embodiq demo --packaging`: the simulated packaging cell plays the air-leak fault scenario, observed through the
+"""`embodiq demo --packaging`: the simulated packaging cell plays a fault scenario (air-leak, full-story), observed through the
 demo's public HTTP API against real processes (OPC UA servers and collectors, Mosquitto, the MQTT recorder, the
 simulated robot and the dashboard)."""
 
@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from embodiq.truth import read_run
 
@@ -90,10 +90,11 @@ def hidden(url, route):
 def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_fault(tmp_path):
     output = tmp_path / "demo.log"
     with output.open("w") as out:
-        process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--run-seconds", "32",
-                                    "--duration", "60"], stdout=out, stderr=subprocess.PIPE, text=True)
+        process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--fault-scenario",
+                                    "air-leak", "--run-seconds", "32", "--duration", "60"],
+                                   stdout=out, stderr=subprocess.PIPE, text=True)
         try:
-            wait_for(output, process, "Step 3", 120)
+            wait_for(output, process, "Step 4", 120)
             log = output.read_text()
             url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", log)[1]
             board, evidence, incidents = get(url, "/api/live"), get(url, "/api/evidence"), get(url, "/api/incidents")
@@ -112,9 +113,9 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
                 process.wait()
     log = output.read_text()
     assert process.returncode == 0, errors
-    assert "Traceback" not in errors
+    assert "Traceback" not in errors, errors
     assert [line.split(":")[0] for line in log.splitlines() if line.startswith("Step ")] == [
-        "Step 1", "Step 2", "Step 3"]
+        "Step 1", "Step 2", "Step 3", "Step 4"]
 
     # The four stations and the air line are on the live board, placed and named by the static area config.
     machines = {m["id"]: m for m in board["machines"]}
@@ -145,6 +146,16 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     assert faults[0]["asset_name"] == "Pusher P1"
     assert incidents["notifications"]
 
+    # Before fault 104, the pusher's stroke time left its healthy baseline for the line speed: a deviation, shown on
+    # its tile and in the incident episode, and stored as an inference beside the observations.
+    [deviation] = [d for d in machines["pusher-sim"]["deviations"] if d["signal"] == "StrokeTime"]
+    assert deviation["label"].startswith("Deviation · StrokeTime ") and deviation["excess"] > 0
+    assert deviation["inference"] == "Healthy baseline · median ± 3·MAD bands"
+    assert deviation["since"] < faults[0]["recorded_at"]
+    detail = json.loads(shown[f"/api/incidents/{faults[0]['id']}"])
+    assert "StrokeTime" in {d["signal"] for d in detail["deviations"]}
+    assert "Step 2: Pusher P1 is still Running, but its StrokeTime left its healthy baseline" in log
+
     # The injected fault is never shown while the run is live, and never stored with evidence or workflow data.
     assert live_while_checked, "the checks must run while the run is still live"
     for route, text in shown.items():
@@ -153,7 +164,7 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     # No scorecard is reachable while the run is live: the routes answer like any unknown route.
     assert scorecard_while_live == {"/scorecard": (404, "Not found"), "/api/scorecard": (404, "Not found")}
     directory = Path(re.search(r"Owned demo data/config: (\S+)", log)[1])
-    for name in ("evidence.sqlite", "workflow.sqlite"):
+    for name in ("evidence.sqlite", "workflow.sqlite", "inferences.sqlite"):
         text = stored_text(directory / name).lower()
         assert not [m for m in MARKERS if m in text], name
 
@@ -182,5 +193,104 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
         "Injected faults": 1, "Detected as an incident episode": 1, "Missed": 0,
         "Incident episodes with no injected fault": 0}
     assert "A1" in page and "fitting P1-F2" in page and "Detected" in page
+    # The healthy baseline is scored too: a deviation before the incident episode, and how many were false.
+    [bands] = [s for s in card["sections"] if s["id"] == "healthy-baseline"]
+    [row] = bands["rows"]
+    assert (row["fault"], row["deviation_source"], row["deviation_signal"]) == ("A1", "pusher-sim", "StrokeTime")
+    assert row["lead_hours"] > 0 and row["deviation_machine_hours"] < row["incident_machine_hours"]
+    measures = {m["label"]: m["value"] for m in bands["measures"]}
+    assert measures["Injected faults with a deviation before their incident episode"] == 1
+    assert measures["False deviations"] == 0
+    assert "Lead time" in page and "False deviations" in page
     for word in ("target", "pass", "fail", "goal"):
         assert word not in page.lower() and word not in json.dumps(card).lower(), word
+
+# The full story's components and causes: none may appear while the run is live either.
+STORY_MARKERS = MARKERS + ("full-story", "p1-s2", "s1-g1", "s1-v1", "al-k1", "friction", "guide", "sticking",
+                           "shifted")
+
+
+def status(url, route, method="GET"):
+    try:
+        with urlopen(Request(url + route, method=method, data=b"{}" if method == "POST" else None,
+                             headers={"Content-Type": "application/json"}), timeout=10) as response:
+            return response.status
+    except HTTPError as error:
+        return error.code
+
+
+def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incident_episode(tmp_path):
+    output = tmp_path / "demo.log"
+    with output.open("w") as out:
+        process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--run-seconds", "30",
+                                    "--duration", "8"], stdout=out, stderr=subprocess.PIPE, text=True)
+        try:
+            wait_for(output, process, "(3 of 6)", 120)
+            url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", output.read_text())[1]
+            shown = everything_shown(url)
+            # No control can inject a fault while the run plays: the run is fixed before it starts.
+            controls = {(route, method): status(url, route, method) for route in ("/api/inject", "/api/faults",
+                        "/api/scenario") for method in ("GET", "POST")}
+            live_while_checked = "Run ended" not in output.read_text()
+            wait_for(output, process, "Run ended", 120)
+            incidents, card = get(url, "/api/incidents")["incidents"], get(url, "/api/scorecard")
+            wait_for(output, process, "Demo stopped", 60)
+            _, errors = process.communicate(timeout=30)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    log = output.read_text()
+    assert process.returncode == 0, errors
+    assert "Traceback" not in errors, errors
+    assert "Fault scenario: full-story (seed 47)" in log
+    steps = [line.split(":")[0] for line in log.splitlines() if line.startswith("Step ")]
+    assert steps == [f"Step {n}" for n in range(1, len(steps) + 1)]
+    assert "(6 of 6)" in log and log.count("maintenance reset") == 6
+
+    # Each stop opened its own fault 104 incident episode, and each showed observed recovery after the reset.
+    faults = [i for i in reversed(incidents) if i["kind"] == "fault"]
+    assert len(faults) == 6
+    assert {i["source"] for i in faults} == {"pusher-sim", "sealer-sim"}
+    assert all(i["title"] == "Fault code 104 reported" and i["recovery"] == "reported" for i in faults)
+
+    assert controls == {(route, method): 404 if method == "GET" else 501 for route, method in controls}
+    assert live_while_checked, "the checks must run while the run is still live"
+    for route, text in shown.items():
+        for marker in STORY_MARKERS:
+            assert marker not in text.lower(), (route, marker)
+    directory = Path(re.search(r"Owned demo data/config: (\S+)", log)[1])
+    for name in ("evidence.sqlite", "workflow.sqlite"):
+        text = stored_text(directory / name).lower()
+        assert not [m for m in STORY_MARKERS if m in text], name
+
+    # The truth: all five causes, the unfamiliar one (E) twice, each repaired by maintenance after its stop.
+    truth = read_run(directory / "truth.sqlite")
+    assert truth["scenario"]["name"] == "full-story"
+    injected = truth["injected_faults"]
+    assert [f["id"] for f in injected] == ["A1", "B1", "E1", "C1", "D1", "E2"]
+    assert [f["cause"] for f in injected] == ["A", "B", "E", "C", "D", "E"]
+    assert all(f["repaired_machine_hours"] > f["began_machine_hours"] >= f["onset_hours"] for f in injected)
+
+    # The scorecard credits each injected fault with its own incident episode.
+    [section] = [s for s in card["sections"] if s["id"] == "incident-episodes"]
+    assert [(row["fault"], row["result"]) for row in section["rows"]] == [
+        (fault, "Detected") for fault in ("A1", "B1", "E1", "C1", "D1", "E2")]
+    assert sorted(row["incident_episode"] for row in section["rows"]) == sorted(i["id"] for i in faults)
+    assert {m["label"]: m["value"] for m in section["measures"]}["Incident episodes with no injected fault"] == 0
+
+
+def test_packaging_demo_refuses_an_unknown_fault_scenario_before_starting_anything():
+    result = subprocess.run([sys.executable, "-m", "embodiq", "demo", "--packaging", "--fault-scenario", "nope"],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 2
+    assert "Unknown fault scenario 'nope'; built in: air-leak, full-story, healthy" in result.stderr
+    assert "Live board" not in result.stdout
+
+
+def test_the_presenter_picks_the_scenario_at_start_and_no_option_injects_a_fault():
+    result = subprocess.run([sys.executable, "-m", "embodiq", "demo", "--help"], capture_output=True, text=True,
+                            timeout=60)
+    text = " ".join(result.stdout.split()).replace("- ", "-")
+    assert "default full-story; built in: air-leak, full-story, healthy" in text
+    assert "inject" not in text.lower()

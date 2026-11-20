@@ -22,7 +22,8 @@ from functools import cached_property
 from html import escape
 from pathlib import Path
 
-from .packaging import PALLETIZER, STATIONS
+from .inferences import read_inferences
+from .packaging import PALLETIZER, PNEUMATIC, STATIONS
 from .truth import read_run
 
 # Incident kinds that count as Embodiq showing a machine condition. Coverage episodes are about collection.
@@ -38,12 +39,26 @@ def source_of(station):
     return PALLETIZER["source"] if station == "palletizer" else STATIONS[station]["source"]
 
 
+def affected_sources(station):
+    """Where a fault on this station can show: an air-line fault acts on every pneumatic station through the
+    shared air line, so it is one fault that either station's incident episode detects."""
+    stations = (station, *PNEUMATIC) if station == "air-line" else (station,)
+    return {source_of(name) for name in stations}
+
+
 class Run:
     """One ended run, as the sections see it."""
 
-    def __init__(self, truth, workflow, evidence_path):
+    def __init__(self, truth, workflow, evidence_path, inference_path=None):
         self.truth, self.workflow, self.evidence_path = truth, workflow, evidence_path
+        self.inference_path = inference_path
         self.faults = truth["injected_faults"]
+
+    def deviations(self, model_id):
+        """Deviations one model inferred during the run, oldest first."""
+        start, end = at(self.truth["started_at"]), at(self.truth["ended_at"])
+        return [d for d in read_inferences(self.inference_path, kind="deviation", model_id=model_id, limit=100000)
+                if start <= at(d["started_at"]) <= end]
 
     @cached_property
     def incidents(self):
@@ -53,19 +68,32 @@ class Run:
                        if i["kind"] in DETECTING_KINDS and start <= at(i["recorded_at"]) <= end),
                       key=lambda i: at(i["recorded_at"]))
 
+    def explains(self, fault, incident):
+        """The incident episode opened on a station the fault acts on, while it acted (from its start until
+        maintenance repaired it, if it did)."""
+        opened = at(incident["recorded_at"])
+        return (incident["source"] in affected_sources(fault["station"]) and opened >= at(fault["began_at"])
+                and (fault["repaired_at"] is None or opened <= at(fault["repaired_at"])))
+
     @cached_property
     def matches(self):
-        """Injected fault id -> the first incident episode on its station opened after it began, or None.
-        Each incident episode is credited to one injected fault at most."""
+        """Injected fault id -> the first incident episode it explains, or None. Each incident episode is
+        credited to one injected fault at most, so each fault of a multi-fault scenario keeps its own."""
         claimed, result = set(), {}
         for fault in self.faults:
-            began = at(fault["began_at"])
             result[fault["id"]] = next((i for i in self.incidents if i["id"] not in claimed
-                                        and i["source"] == source_of(fault["station"])
-                                        and at(i["recorded_at"]) >= began), None)
+                                        and self.explains(fault, i)), None)
             if result[fault["id"]]:
                 claimed.add(result[fault["id"]]["id"])
         return result
+
+    @cached_property
+    def explained(self):
+        """Incident episodes some injected fault explains: the matched ones, plus the other stations' episodes
+        of a fault that stops several at once (an air-line fault)."""
+        shared = [f for f in self.faults if f["station"] == "air-line" and self.matches[f["id"]]]
+        return ({i["id"] for i in self.matches.values() if i}
+                | {i["id"] for fault in shared for i in self.incidents if self.explains(fault, i)})
 
     def machine_hours(self, fault, iso):
         """Machine hours at a wall-clock time, from the fault's start and the run's time compression."""
@@ -95,14 +123,13 @@ def incident_episodes(run):
                      "incident_machine_hours": round(opened, 2) if incident else None,
                      "hours_to_incident": round(opened - fault["began_machine_hours"], 2) if incident else None})
     detected = sum(row["result"] == "Detected" for row in rows)
-    credited = {i["id"] for i in run.matches.values() if i}
     return {"id": "incident-episodes", "title": "Injected faults vs incident episodes",
             "note": "Machine hours at an incident episode are converted from its receive time with the run's "
                     "time compression.",
             "measures": [measure("Injected faults", len(rows)), measure("Detected as an incident episode", detected),
                          measure("Missed", len(rows) - detected),
                          measure("Incident episodes with no injected fault",
-                                 sum(i["id"] not in credited for i in run.incidents))],
+                                 sum(i["id"] not in run.explained for i in run.incidents))],
             "columns": [column("fault", "Injected fault"), column("known_cause", "Known cause"),
                         column("component", "Component"), column("began_machine_hours", "Began", "h"),
                         column("began_at", "Began at", "time"), column("result", "Incident episode"),
@@ -111,15 +138,73 @@ def incident_episodes(run):
             "rows": rows}
 
 
-SECTIONS = [incident_episodes]
+def deviation_sources(fault):
+    """Where an injected fault can show as a deviation: the stations it acts on, plus the shared air line for a
+    pneumatic station."""
+    air = {STATIONS["air-line"]["source"]} if fault["station"] in PNEUMATIC else set()
+    return affected_sources(fault["station"]) | air
 
 
-def scorecard(truth_path, workflow, evidence_path):
+def acting(fault, iso):
+    """The fault acted at this time: from its start until maintenance repaired it, if it did."""
+    return at(fault["began_at"]) <= at(iso) and (fault["repaired_at"] is None or at(iso) <= at(fault["repaired_at"]))
+
+
+def baseline_section(model_id, section_id, title):
+    """A section scoring one deviation model: for each injected fault, its first deviation on an affected source
+    after the fault began, and the lead time to the fault's incident episode. A deviation no injected fault
+    explains (on no affected source, or not while the fault acted) is a false deviation."""
+
+    def section(run):
+        deviations, credited, rows = run.deviations(model_id), set(), []
+        for fault in run.faults:
+            sources = deviation_sources(fault)
+            mine = [d for d in deviations if d["source"] in sources and acting(fault, d["started_at"])]
+            credited.update(d["id"] for d in mine)
+            first, incident = (mine or [None])[0], run.matches[fault["id"]]
+            seen = run.machine_hours(fault, first["started_at"]) if first else None
+            opened = run.machine_hours(fault, incident["recorded_at"]) if incident else None
+            rows.append({"fault": fault["id"], "known_cause": fault["known_cause"],
+                         "began_machine_hours": fault["began_machine_hours"],
+                         "deviation_source": first["source"] if first else None,
+                         "deviation_signal": first["subject"] if first else None,
+                         "deviation_at": first["started_at"] if first else None,
+                         "deviation_machine_hours": round(seen, 2) if first else None,
+                         "hours_to_deviation": round(seen - fault["began_machine_hours"], 2) if first else None,
+                         "incident_machine_hours": round(opened, 2) if incident else None,
+                         "lead_hours": round(opened - seen, 2) if first and incident else None})
+        early = sum(row["lead_hours"] is not None and row["lead_hours"] > 0 for row in rows)
+        return {"id": section_id, "title": title,
+                "note": "Lead time is machine hours from the first deviation to the incident episode. A false "
+                        "deviation is one no injected fault explains: not on the fault's station or its air line, "
+                        "or not while the fault acted.",
+                "measures": [measure("Deviations", len(deviations)),
+                             measure("Injected faults with a deviation before their incident episode", early),
+                             measure("False deviations", sum(d["id"] not in credited for d in deviations))],
+                "columns": [column("fault", "Injected fault"), column("known_cause", "Known cause"),
+                            column("began_machine_hours", "Began", "h"),
+                            column("deviation_source", "First deviation on"),
+                            column("deviation_signal", "Signal"), column("deviation_at", "Deviation at", "time"),
+                            column("deviation_machine_hours", "Deviation", "h"),
+                            column("hours_to_deviation", "Time to deviation", "h"),
+                            column("incident_machine_hours", "Incident episode", "h"),
+                            column("lead_hours", "Lead time", "h")],
+                "rows": rows}
+
+    return section
+
+
+SECTIONS = [incident_episodes,
+            baseline_section("healthy-bands", "healthy-baseline", "Healthy baseline: deviations before incident "
+                                                                  "episodes")]
+
+
+def scorecard(truth_path, workflow, evidence_path, inference_path=None):
     """The scorecard of the latest ended run. Raises LookupError (no run) or RunStillLive (run not ended)."""
     if not Path(truth_path).exists():
         raise LookupError("No recorded run")
     truth = read_run(truth_path)
-    run = Run(truth, workflow, evidence_path)
+    run = Run(truth, workflow, evidence_path, inference_path)
     scenario = truth["scenario"]
     return {"run": {"id": truth["id"], "fault_scenario": scenario["name"], "title": scenario.get("title"),
                     "seed": truth["seed"], "machine_hours": scenario["machine_hours"],

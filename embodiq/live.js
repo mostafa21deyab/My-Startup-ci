@@ -69,6 +69,11 @@
     sub.push(machine.reporting_label);
     sub.push('last heard ' + clock(machine.last_heard));
     body.appendChild(el('span', 't-sub', sub.join(' · ')));
+    (machine.deviations || []).forEach(function (deviation) {
+      var line = el('span', 't-dev', deviation.label);
+      line.title = 'Inference: ' + deviation.inference;
+      body.appendChild(line);
+    });
     if (machine.show_strip) body.appendChild(strip(machine, window));
     node.appendChild(swatch);
     node.appendChild(body);

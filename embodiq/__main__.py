@@ -80,9 +80,10 @@ def main():
                              help="With --with-robot: seconds each step is held for viewing (default 20, about two minutes)")
     walkthrough.add_argument("--packaging", action="store_true", help="Simulated packaging cell playing a seeded "
                              "fault scenario on the live board (needs mosquitto installed)")
-    walkthrough.add_argument("--fault-scenario", default="air-leak",
-                             help="With --packaging: a built-in fault scenario name or a scenario JSON file "
-                                  "(default air-leak; built in: air-leak, healthy)")
+    from .fault_scenarios import DEFAULT_SCENARIO, builtin_scenarios
+    walkthrough.add_argument("--fault-scenario", default=DEFAULT_SCENARIO,
+                             help="With --packaging: a built-in fault scenario name or a scenario JSON file, chosen "
+                                  f"at start (default {DEFAULT_SCENARIO}; built in: {', '.join(builtin_scenarios())})")
     walkthrough.add_argument("--seed", type=int, help="With --packaging: seed for the run (default: the scenario's)")
     walkthrough.add_argument("--run-seconds", type=positive, default=60.0,
                              help="With --packaging: real seconds the scenario's machine time plays in (default 60)")

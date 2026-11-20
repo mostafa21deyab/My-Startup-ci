@@ -45,7 +45,7 @@ def test_the_scorecard_is_hidden_until_the_run_ends_then_scores_each_injected_fa
             page = response.read().decode()
 
     assert card["run"]["fault_scenario"] == "air-leak" and card["run"]["seed"] == 46
-    [section] = card["sections"]
+    [section] = [s for s in card["sections"] if s["id"] == "incident-episodes"]
     assert section["id"] == "incident-episodes"
     detected, missed = section["rows"]
     assert (detected["fault"], detected["result"], detected["incident_episode"], detected["incident_title"]) == (
@@ -63,3 +63,41 @@ def test_the_scorecard_is_hidden_until_the_run_ends_then_scores_each_injected_fa
 def test_a_dashboard_without_a_truth_store_has_no_scorecard(tmp_path):
     with application(tmp_path / "evidence.sqlite", tmp_path / "workflow.sqlite") as url:
         assert {status(url, r) for r in ("/scorecard", "/api/scorecard")} == {404}
+
+
+def test_an_air_line_fault_is_one_fault_detected_by_either_station_and_each_fault_keeps_its_own_episode(tmp_path):
+    evidence, workflow, truth_path = tmp_path / "evidence.sqlite", tmp_path / "workflow.sqlite", tmp_path / "truth.sqlite"
+    scenario = load_scenario("full-story")
+    a1, b1, _, _, d1, _ = scenario["faults"]
+    with application(evidence, workflow, truth_path=truth_path) as url:
+        with TruthStore(truth_path) as truth:
+            run = truth.start_run(scenario, seed=47, run_seconds=60)
+            store = Store(evidence)
+            for source in ("pusher-sim", "sealer-sim"):
+                report(store, 0, source=source, at=utc_now())
+            truth.fault_began(run, a1, machine_hours=2.0)
+            report(store, 104, source="pusher-sim", at=utc_now())  # A1's stop
+            report(store, 0, source="pusher-sim", at=utc_now())
+            truth.fault_repaired(run, "A1", machine_hours=10.0)
+            truth.fault_began(run, b1, machine_hours=12.0)  # repaired without ever being shown
+            truth.fault_repaired(run, "B1", machine_hours=14.0)
+            truth.fault_began(run, d1, machine_hours=31.5)
+            report(store, 104, source="sealer-sim", at=utc_now())  # the air line stops both stations at once
+            report(store, 104, source="pusher-sim", at=utc_now())
+            store.close()
+            post(url, "/api/incidents/sync", {})
+            truth.end_run(run)
+        episodes = [i for i in reversed(get(url)["incidents"]) if i["kind"] == "fault"]
+        card = get(url, "/api/scorecard")
+
+    [section] = [s for s in card["sections"] if s["id"] == "incident-episodes"]
+    assert [e["source"] for e in episodes] == ["pusher-sim", "sealer-sim", "pusher-sim"]
+    rows = {row["fault"]: row for row in section["rows"]}
+    assert (rows["A1"]["result"], rows["A1"]["incident_episode"]) == ("Detected", episodes[0]["id"])
+    # B1 was repaired before the later pusher episode opened: that episode is not B1's.
+    assert (rows["B1"]["result"], rows["B1"]["incident_episode"]) == ("Missed", None)
+    # D1 is one fault: detected by the first episode on either station it stopped; the other is D1's too.
+    assert (rows["D1"]["result"], rows["D1"]["incident_episode"]) == ("Detected", episodes[1]["id"])
+    assert {m["label"]: m["value"] for m in section["measures"]} == {
+        "Injected faults": 3, "Detected as an incident episode": 2, "Missed": 1,
+        "Incident episodes with no injected fault": 0}
