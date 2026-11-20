@@ -16,6 +16,7 @@ LOOPBACK = ('127.0.0.1', 'localhost', '::1')
 # Ollama's default port; start llama-server with --port 11434 to use the same default.
 DEFAULT_URL = 'http://127.0.0.1:11434/v1'
 REQUEST_LIMIT, RESPONSE_LIMIT = 1048576, 262144
+LOAD_TIMEOUT = 180  # first load of a model file; about 8 s warm-cache on an Apple M4, much longer from a cold disk
 
 
 @dataclass(frozen=True)
@@ -29,8 +30,10 @@ class ModelProfile:
     size: int
     sha256: str
     license: str = 'Apache-2.0'
-    # Thinking off: neither model thinks by default, and we never send Gemma's <|think|> token.
-    options: dict = field(default_factory=lambda: {'chat_template_kwargs': {'enable_thinking': False}})
+    # Thinking off. llama.cpp reads chat_template_kwargs; Ollama ignores it (and `think`) on /v1 and turns
+    # Gemma's thinking off only for reasoning_effort "none". Each runtime ignores the other's field.
+    options: dict = field(default_factory=lambda: {'reasoning_effort': 'none',
+                                                   'chat_template_kwargs': {'enable_thinking': False}})
 
 
 MODELS = {profile.id: profile for profile in (
@@ -110,6 +113,14 @@ class LocalModel:
             raise
         except (KeyError, TypeError, ValueError, AttributeError):
             raise LocalModelError('Malformed local model response')
+
+    def load(self, timeout=LOAD_TIMEOUT):
+        """Make the runtime load the model with one 1-token request; returns seconds taken.
+
+        A cold load (5 GB from disk) can outlast an investigation request budget, so callers load first."""
+        started = time.monotonic()
+        self.chat([{'role': 'user', 'content': 'Reply with OK.'}], timeout=timeout, max_tokens=1)
+        return time.monotonic() - started
 
     def status(self, timeout=3):
         """Is the runtime up, and does it serve this model? Never raises for a missing runtime."""

@@ -62,8 +62,9 @@ def setup_model(profile, models_dir=MODELS_DIR, base_url=None, check_only=False,
         present = download(profile, target, (hub or os.environ.get('EMBODIQ_MODEL_HUB') or HUB).rstrip('/'), out)
     state = runtime.status()
     port = urlsplit(runtime.url).port or 80
-    start = (f'   Start it with llama.cpp: llama-server -m {target} --alias {profile.served_name} --port {port} --jinja\n'
-             f'   or with Ollama: write a Modelfile with "FROM {target}", run '
+    # An investigation prompt reaches ~3.8k tokens before the report; Ollama's default 4096 context is too tight.
+    start = (f'   Start it with llama.cpp: llama-server -m {target} --alias {profile.served_name} --port {port} --jinja -c 8192\n'
+             f'   or with Ollama: write a Modelfile with "FROM {target}" and "PARAMETER num_ctx 8192", run '
              f'ollama create {profile.served_name} -f Modelfile, then ollama serve')
     if state['runtime'] != 'ready':
         out(f"❌ {state['error'].split(';')[0]}. Install llama.cpp or Ollama on this machine.\n{start}")
