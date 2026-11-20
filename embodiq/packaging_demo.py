@@ -6,8 +6,8 @@ Embodiq's MQTT recorder as its Primary Host, and the dashboard. Each step is ann
 seen its evidence through the dashboard's public HTTP API.
 
 The injected faults go only to the truth store (`truth.sqlite`, see `embodiq.truth`), never to evidence or the
-workflow store; the dashboard is not given its path. The run ends when playback ends (or on Ctrl-C), and only
-then can the scorecard read the truth.
+workflow store. Only the dashboard's scorecard reads it, through `truth.read_run`, so nothing is reachable until
+the run ends (when playback ends, or on Ctrl-C).
 """
 
 import asyncio
@@ -101,7 +101,8 @@ async def packaging_demo(duration, exit_event, scenario_name="air-leak", seed=No
             await _until(lambda: accepting(broker_port), exit_event, "Mosquitto did not start; see mosquitto.log",
                          checks=[lambda: broker_process.poll() is None or "Mosquitto exited; see mosquitto.log"])
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
-                                 investigation_config={}, live_areas=areas())
+                                 investigation_config={}, live_areas=areas(),
+                                 truth_path=directory / "truth.sqlite")
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}"
@@ -184,7 +185,7 @@ async def packaging_demo(duration, exit_event, scenario_name="air-leak", seed=No
                 await until(lambda: playback.done(), "the end of playback", timing["run_seconds"] + 20)
                 truth.end_run(run)
                 print(f"Run ended: {timing['machine_hours']:g} h of machine time played. The injected faults are "
-                      f"now readable for the scorecard in {directory / 'truth.sqlite'}", flush=True)
+                      f"now shown against what Embodiq showed.\nScorecard: {url}/scorecard", flush=True)
                 print("Ctrl-C stops this demo; its evidence remains available.", flush=True)
                 held = time.monotonic()
                 while duration is None or time.monotonic() - held < duration:
