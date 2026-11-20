@@ -11,9 +11,11 @@ from .investigate import NotFound, investigate
 from .investigate_reports import PAGE
 from .investigation import live_assessment, recorded_investigation
 from .live_board import DEMO_AREAS, WINDOW_MINUTES, live_board
+from .scorecard import render as render_scorecard, scorecard
 from .robot_store import late_reports, outgoing_publications, read_robot_report, robot_coverage, robot_reports
 from .store import read_observation, read_rows, utc_now
 from .timeline import combined_timeline
+from .truth import RunStillLive
 from .workspace import recorded_workspace
 from .workflow import Workflow, WorkflowError
 
@@ -43,7 +45,9 @@ def evidence_id(identifier):
 
 
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
-                investigation_config=None, live_areas=None):
+                investigation_config=None, live_areas=None, truth_path=None):
+    """`truth_path`: the packaging demo's injected-fault truth store. Only the scorecard reads it, and only after
+    the run ended; until then /scorecard and /api/scorecard answer like an unknown route."""
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
     investigations = Investigations(workflow, investigation_config)
@@ -115,6 +119,20 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
             elif parsed.path == "/investigate":
                 self.respond(200, "text/html; charset=utf-8",
                              Path(__file__).with_name("investigate.html").read_bytes())
+            elif parsed.path in ("/scorecard", "/api/scorecard"):
+                try:
+                    if truth_path is None:
+                        raise LookupError("No truth store")
+                    card = scorecard(truth_path, workflow, path)
+                except (LookupError, RunStillLive):
+                    self.respond(404, "text/plain", b"Not found")
+                except (sqlite3.Error, OSError):
+                    self.json_response(503, {"error": "Scorecard data unavailable"})
+                else:
+                    if parsed.path == "/scorecard":
+                        self.respond(200, "text/html; charset=utf-8", render_scorecard(card))
+                    else:
+                        self.json_response(200, card)
             elif parsed.path in ("/workspace.js", "/workspace.css", "/board.js", "/live.js", "/investigate.js"):
                 kind = "text/javascript" if parsed.path.endswith(".js") else "text/css"
                 self.respond(200, kind + "; charset=utf-8",

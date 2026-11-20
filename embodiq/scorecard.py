@@ -1,0 +1,221 @@
+"""Scorecard: after a run ends, each injected fault is measured against what Embodiq showed.
+
+The truth is read only through `truth.read_run`. Before any run (`LookupError`) and while the run is live
+(`RunStillLive`) there is no scorecard; the dashboard then answers like an unknown route. Values are measured
+only, never compared with a pass target.
+
+The scorecard is a list of sections, one per layer. Each section is a function `section(run) -> dict` listed in
+`SECTIONS`. To add a layer (healthy baseline, likely causes, early warning, case memory, writer), write one
+function and append it to `SECTIONS`. The page renders any section from this shape:
+
+    {"id": "incident-episodes", "title": "...", "note": "..." or None,
+     "measures": [{"label": "Missed", "value": 0, "unit": None}],          # whole-run values
+     "columns": [{"key": "fault", "label": "Injected fault", "unit": None}],  # unit "h", "%", "time" ...
+     "rows": [{"fault": "A1", ...}]}                                         # raw values; None shows as "–"
+
+`Run` gives a section the ended run's truth, the incident episodes, and which incident episode (if any) was
+opened for each injected fault, so later layers score the same incident episode.
+"""
+
+from datetime import datetime
+from functools import cached_property
+from html import escape
+from pathlib import Path
+
+from .packaging import PALLETIZER, PNEUMATIC, STATIONS
+from .truth import read_run
+
+# Incident kinds that count as Embodiq showing a machine condition. Coverage episodes are about collection.
+DETECTING_KINDS = ("fault", "rule")
+
+
+def at(iso):
+    return datetime.fromisoformat(iso)
+
+
+def source_of(station):
+    """The evidence source id of a packaging-cell station."""
+    return PALLETIZER["source"] if station == "palletizer" else STATIONS[station]["source"]
+
+
+def affected_sources(station):
+    """Where a fault on this station can show: an air-line fault acts on every pneumatic station through the
+    shared air line, so it is one fault that either station's incident episode detects."""
+    stations = (station, *PNEUMATIC) if station == "air-line" else (station,)
+    return {source_of(name) for name in stations}
+
+
+class Run:
+    """One ended run, as the sections see it."""
+
+    def __init__(self, truth, workflow, evidence_path):
+        self.truth, self.workflow, self.evidence_path = truth, workflow, evidence_path
+        self.faults = truth["injected_faults"]
+
+    @cached_property
+    def incidents(self):
+        """Incident episodes that show a machine condition and opened during the run, oldest first."""
+        start, end = at(self.truth["started_at"]), at(self.truth["ended_at"])
+        return sorted((i for i in self.workflow.view()["incidents"]
+                       if i["kind"] in DETECTING_KINDS and start <= at(i["recorded_at"]) <= end),
+                      key=lambda i: at(i["recorded_at"]))
+
+    def explains(self, fault, incident):
+        """The incident episode opened on a station the fault acts on, while it acted (from its start until
+        maintenance repaired it, if it did)."""
+        opened = at(incident["recorded_at"])
+        return (incident["source"] in affected_sources(fault["station"]) and opened >= at(fault["began_at"])
+                and (fault["repaired_at"] is None or opened <= at(fault["repaired_at"])))
+
+    @cached_property
+    def matches(self):
+        """Injected fault id -> the first incident episode it explains, or None. Each incident episode is
+        credited to one injected fault at most, so each fault of a multi-fault scenario keeps its own."""
+        claimed, result = set(), {}
+        for fault in self.faults:
+            result[fault["id"]] = next((i for i in self.incidents if i["id"] not in claimed
+                                        and self.explains(fault, i)), None)
+            if result[fault["id"]]:
+                claimed.add(result[fault["id"]]["id"])
+        return result
+
+    @cached_property
+    def explained(self):
+        """Incident episodes some injected fault explains: the matched ones, plus the other stations' episodes
+        of a fault that stops several at once (an air-line fault)."""
+        shared = [f for f in self.faults if f["station"] == "air-line" and self.matches[f["id"]]]
+        return ({i["id"] for i in self.matches.values() if i}
+                | {i["id"] for fault in shared for i in self.incidents if self.explains(fault, i)})
+
+    def machine_hours(self, fault, iso):
+        """Machine hours at a wall-clock time, from the fault's start and the run's time compression."""
+        seconds = (at(iso) - at(fault["began_at"])).total_seconds()
+        return fault["began_machine_hours"] + seconds * self.truth["compression"] / 3600
+
+
+def column(key, label, unit=None):
+    return {"key": key, "label": label, "unit": unit}
+
+
+def measure(label, value, unit=None):
+    return {"label": label, "value": value, "unit": unit}
+
+
+def incident_episodes(run):
+    """Was an incident episode opened for each injected fault, and how many machine hours after it began."""
+    rows = []
+    for fault in run.faults:
+        incident = run.matches[fault["id"]]
+        opened = run.machine_hours(fault, incident["recorded_at"]) if incident else None
+        rows.append({"fault": fault["id"], "known_cause": fault["known_cause"], "component": fault["component"],
+                     "began_machine_hours": fault["began_machine_hours"], "began_at": fault["began_at"],
+                     "result": "Detected" if incident else "Missed",
+                     "incident_episode": incident["id"] if incident else None,
+                     "incident_title": incident["title"] if incident else None,
+                     "incident_machine_hours": round(opened, 2) if incident else None,
+                     "hours_to_incident": round(opened - fault["began_machine_hours"], 2) if incident else None})
+    detected = sum(row["result"] == "Detected" for row in rows)
+    return {"id": "incident-episodes", "title": "Injected faults vs incident episodes",
+            "note": "Machine hours at an incident episode are converted from its receive time with the run's "
+                    "time compression.",
+            "measures": [measure("Injected faults", len(rows)), measure("Detected as an incident episode", detected),
+                         measure("Missed", len(rows) - detected),
+                         measure("Incident episodes with no injected fault",
+                                 sum(i["id"] not in run.explained for i in run.incidents))],
+            "columns": [column("fault", "Injected fault"), column("known_cause", "Known cause"),
+                        column("component", "Component"), column("began_machine_hours", "Began", "h"),
+                        column("began_at", "Began at", "time"), column("result", "Incident episode"),
+                        column("incident_title", "Opened as"), column("incident_machine_hours", "Opened", "h"),
+                        column("hours_to_incident", "Time to incident episode", "h")],
+            "rows": rows}
+
+
+SECTIONS = [incident_episodes]
+
+
+def scorecard(truth_path, workflow, evidence_path):
+    """The scorecard of the latest ended run. Raises LookupError (no run) or RunStillLive (run not ended)."""
+    if not Path(truth_path).exists():
+        raise LookupError("No recorded run")
+    truth = read_run(truth_path)
+    run = Run(truth, workflow, evidence_path)
+    scenario = truth["scenario"]
+    return {"run": {"id": truth["id"], "fault_scenario": scenario["name"], "title": scenario.get("title"),
+                    "seed": truth["seed"], "machine_hours": scenario["machine_hours"],
+                    "run_seconds": truth["run_seconds"], "started_at": truth["started_at"],
+                    "ended_at": truth["ended_at"]},
+            "sections": [section(run) for section in SECTIONS]}
+
+
+def shown(value, unit):
+    if value is None:
+        return "–"
+    if unit == "time":
+        return at(value).strftime("%H:%M:%S")
+    if isinstance(value, float):
+        value = f"{round(value, 2):g}"
+    return f"{value} {unit}" if unit and unit != "%" else f"{value}{unit or ''}"
+
+
+def render(card):
+    """The scorecard page: plain HTML, no script, no external assets."""
+    run = card["run"]
+    parts = [f"<h1>Scorecard</h1><p class=\"run\">Fault scenario <b>{escape(run['fault_scenario'])}</b>"
+             f"{' · ' + escape(run['title']) if run['title'] else ''}<br>Seed {run['seed']} · "
+             f"{run['machine_hours']:g} h of machine time in {run['run_seconds']:g} s · ended "
+             f"{escape(shown(run['ended_at'], 'time'))} · times in UTC</p>"
+             "<p class=\"note\">Measured values only. Simulated packaging cell: experimental input, "
+             "not evidence about a real machine.</p>"]
+    for section in card["sections"]:
+        parts.append(f"<section aria-labelledby=\"{escape(section['id'])}\">"
+                     f"<h2 id=\"{escape(section['id'])}\">{escape(section['title'])}</h2><dl>")
+        parts.extend(f"<div><dt>{escape(m['label'])}</dt><dd>{escape(shown(m['value'], m['unit']))}</dd></div>"
+                     for m in section["measures"])
+        parts.append("</dl><div class=\"scroll\"><table><thead><tr>")
+        parts.extend(f"<th scope=\"col\">{escape(c['label'])}</th>" for c in section["columns"])
+        parts.append("</tr></thead><tbody>")
+        for row in section["rows"]:
+            parts.append("<tr>" + "".join(f"<td>{escape(shown(row.get(c['key']), c['unit']))}</td>"
+                                          for c in section["columns"]) + "</tr>")
+        if not section["rows"]:
+            parts.append(f"<tr><td colspan=\"{len(section['columns'])}\">None in this run</td></tr>")
+        parts.append("</tbody></table></div>")
+        if section.get("note"):
+            parts.append(f"<p class=\"note\">{escape(section['note'])}</p>")
+        parts.append("</section>")
+    return PAGE.replace("{body}", "".join(parts)).encode()
+
+
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embodiq Scorecard</title>
+<style>
+:root{--bg:#dfe1e4;--line:#c4c7cc;--ink:#1b1f24;--ink-3:#5d636b;--focus:#1f5fbf;
+  --sans:"Inter","Segoe UI",system-ui,-apple-system,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 var(--sans);font-variant-numeric:tabular-nums}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.top{display:flex;align-items:center;gap:20px;min-height:56px;padding:6px 16px;background:#2a2e34;color:#eef0f2}
+.top b{font-size:16px}
+.top a{color:#c9ccd1;text-decoration:none;padding:0 12px;min-height:44px;display:inline-flex;align-items:center}
+main{padding:16px 16px 40px;max-width:1200px;margin:0 auto}
+h1{font-size:22px;margin:0 0 8px} h2{font-size:17px;margin:0 0 10px}
+.run{margin:0 0 4px}.note{color:var(--ink-3);font-size:14px;margin:8px 0 0}
+section{background:#fff;border:1px solid var(--line);border-radius:6px;padding:14px;margin-top:14px}
+dl{display:flex;flex-wrap:wrap;gap:10px 28px;margin:0 0 12px}dt{font-size:13px;color:var(--ink-3)}
+dd{margin:0;font-size:20px;font-weight:600}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:13px;color:var(--ink-3);font-weight:600}
+</style>
+</head>
+<body>
+<header class="top"><b>Embodiq</b><nav><a href="/">Workspace</a><a href="/live">Live</a></nav></header>
+<main>{body}</main>
+</body>
+</html>
+"""

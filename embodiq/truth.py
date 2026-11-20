@@ -1,9 +1,9 @@
 """Injected-fault truth store: what the simulated packaging cell was scripted to do, kept apart from evidence.
 
-Its own SQLite file (`truth.sqlite` in the demo directory), never the evidence store or the workflow store. The
-dashboard is never given its path, so no page or API can show it while incidents are handled. The scorecard (#46)
-reads it with `read_run` only after the run ended; a run that has not ended (or never recorded its end) raises
-`RunStillLive`.
+Its own SQLite file (`truth.sqlite` in the demo directory), never the evidence store or the workflow store. Only the
+dashboard's scorecard (`embodiq.scorecard`) reads it, and only with `read_run`, which works only after the run ended;
+a run that has not ended (or never recorded its end) raises `RunStillLive`, so no page or API can show it while
+incidents are handled.
 
 - `runs`: one row per demo run: the full scenario, seed, run seconds and time compression, when it started (wall
   clock and the stations' machine clock) and when it ended.

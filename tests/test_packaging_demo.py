@@ -6,6 +6,7 @@ import base64
 import json
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -77,19 +78,33 @@ def stored_text(path):
                         for value in row if isinstance(value, str))
 
 
+def hidden(url, route):
+    """The status and body of a route that must not exist yet."""
+    try:
+        with urlopen(url + route, timeout=10) as response:
+            return response.status, response.read().decode()
+    except HTTPError as error:
+        return error.code, error.read().decode()
+
+
 def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_fault(tmp_path):
     output = tmp_path / "demo.log"
     with output.open("w") as out:
         process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--fault-scenario",
-                                    "air-leak", "--run-seconds", "32",
-                                    "--duration", "2"], stdout=out, stderr=subprocess.PIPE, text=True)
+                                    "air-leak", "--run-seconds", "32", "--duration", "60"],
+                                   stdout=out, stderr=subprocess.PIPE, text=True)
         try:
             wait_for(output, process, "Step 3", 120)
             log = output.read_text()
             url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", log)[1]
             board, evidence, incidents = get(url, "/api/live"), get(url, "/api/evidence"), get(url, "/api/incidents")
             shown = everything_shown(url)
+            scorecard_while_live = {route: hidden(url, route) for route in ("/scorecard", "/api/scorecard")}
             live_while_checked = "Run ended" not in output.read_text()
+            wait_for(output, process, "Scorecard: ", 60)
+            scorecard_url = re.search(r"Scorecard: (\S+)", output.read_text())[1]
+            card, page = get(url, "/api/scorecard"), fetch(url, "/scorecard")
+            process.send_signal(signal.SIGINT)
             wait_for(output, process, "Demo stopped", 60)
             _, errors = process.communicate(timeout=30)
         finally:
@@ -136,6 +151,8 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     for route, text in shown.items():
         for marker in MARKERS:
             assert marker not in text.lower(), (route, marker)
+    # No scorecard is reachable while the run is live: the routes answer like any unknown route.
+    assert scorecard_while_live == {"/scorecard": (404, "Not found"), "/api/scorecard": (404, "Not found")}
     directory = Path(re.search(r"Owned demo data/config: (\S+)", log)[1])
     for name in ("evidence.sqlite", "workflow.sqlite"):
         text = stored_text(directory / name).lower()
@@ -149,6 +166,25 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
         "A1", "pusher · fitting leak", "fitting P1-F2")
     assert injected["began_machine_hours"] >= injected["onset_hours"] == 10
 
+    # After the run the dashboard shows the scorecard: the injected fault, when it began, and the incident episode
+    # Embodiq opened for it (measured values only, no pass targets).
+    assert scorecard_url == url + "/scorecard"
+    assert card["run"]["fault_scenario"] == "air-leak" and card["run"]["machine_hours"] == 48
+    [section] = [s for s in card["sections"] if s["id"] == "incident-episodes"]
+    [row] = section["rows"]
+    assert (row["fault"], row["known_cause"], row["component"], row["result"]) == (
+        "A1", "pusher · fitting leak", "fitting P1-F2", "Detected")
+    assert row["began_machine_hours"] >= 10 and row["began_at"] == injected["began_at"]
+    assert row["incident_episode"] == faults[0]["id"]
+    assert row["incident_machine_hours"] > row["began_machine_hours"]
+    assert row["hours_to_incident"] > 0
+    assert abs(row["hours_to_incident"] - (row["incident_machine_hours"] - row["began_machine_hours"])) <= 0.01
+    assert {m["label"]: m["value"] for m in section["measures"]} == {
+        "Injected faults": 1, "Detected as an incident episode": 1, "Missed": 0,
+        "Incident episodes with no injected fault": 0}
+    assert "A1" in page and "fitting P1-F2" in page and "Detected" in page
+    for word in ("target", "pass", "fail", "goal"):
+        assert word not in page.lower() and word not in json.dumps(card).lower(), word
 
 # The full story's components and causes: none may appear while the run is live either.
 STORY_MARKERS = MARKERS + ("full-story", "p1-s2", "s1-g1", "s1-v1", "al-k1", "friction", "guide", "sticking",
@@ -178,7 +214,7 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
                         "/api/scenario") for method in ("GET", "POST")}
             live_while_checked = "Run ended" not in output.read_text()
             wait_for(output, process, "Run ended", 120)
-            incidents = get(url, "/api/incidents")["incidents"]
+            incidents, card = get(url, "/api/incidents")["incidents"], get(url, "/api/scorecard")
             wait_for(output, process, "Demo stopped", 60)
             _, errors = process.communicate(timeout=30)
         finally:
@@ -216,6 +252,13 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
     assert [f["id"] for f in injected] == ["A1", "B1", "E1", "C1", "D1", "E2"]
     assert [f["cause"] for f in injected] == ["A", "B", "E", "C", "D", "E"]
     assert all(f["repaired_machine_hours"] > f["began_machine_hours"] >= f["onset_hours"] for f in injected)
+
+    # The scorecard credits each injected fault with its own incident episode.
+    [section] = [s for s in card["sections"] if s["id"] == "incident-episodes"]
+    assert [(row["fault"], row["result"]) for row in section["rows"]] == [
+        (fault, "Detected") for fault in ("A1", "B1", "E1", "C1", "D1", "E2")]
+    assert sorted(row["incident_episode"] for row in section["rows"]) == sorted(i["id"] for i in faults)
+    assert {m["label"]: m["value"] for m in section["measures"]}["Incident episodes with no injected fault"] == 0
 
 
 def test_packaging_demo_refuses_an_unknown_fault_scenario_before_starting_anything():
