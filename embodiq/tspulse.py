@@ -1,0 +1,405 @@
+"""TSPulse health score: how unlike healthy runs a station's recent signals look, beside the healthy-baseline bands.
+
+TSPulse r1 (IBM granite-tsfm, Apache-2.0, ~1 M parameters) is a time-series foundation model. It runs on this
+machine from local files only (ADR 0005); `python -m embodiq setup-tspulse` downloads its weights once.
+
+How a station is scored, once per sample (all reports of one source timestamp):
+1. Each scored signal (the banded signals, `baseline.banded_signals`) is put in units of its healthy spread at the
+   current line speed: (value − healthy median) / healthy MAD, from the #49 bands. This removes the line speed.
+2. The last `CONTEXT` scored samples of each signal form a window (shorter ones are left-padded and masked).
+3. The model seam `errors(windows)` returns per window three squared errors on the newest values: time
+   reconstruction of the masked last patch, FFT reconstruction of it, and the one-step forecast.
+4. Each error is divided by the highest error that mode reached on any healthy run (calibration, seeds 1–12).
+   The health score is the largest ratio, so 1 is the highest any healthy run reached.
+A sample is scored only while the station reports Running with no fault code, after `WARMUP` scored samples.
+Every score is a "health_score" inference; `PERSIST` scores above 1 in a row open a "deviation" under model id
+"tspulse", which closes once `PERSIST` scores in a row are back at or below 1. Both are inferences (ADR 0001).
+
+The seam (`errors`, `embed`) takes plain lists. `TSPulseScorer` is the real model; tests use a fake.
+`fingerprint` / `incident_fingerprint` give the TSPulse embedding of an incident episode's signals (#58).
+"""
+
+from contextlib import closing
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+
+from .baseline import SPEED, Monitor as _Monitor, banded_signals, healthy_bands
+from .fault_scenarios import load_scenario
+from .inferences import InferenceStore, latest_inference
+from .packaging import STATIONS, play
+from .store import connect_readonly, has_table
+
+MODEL_ID, KIND = "tspulse", "health_score"
+CONTEXT, PATCH, WARMUP, PERSIST = 512, 8, 16, 3
+MODES = ("time", "fft", "forecast")
+CALIBRATION_SEEDS = tuple(range(1, 13))
+METHOD = "tspulse-health-1"  # change when the scoring method changes, so cached limits are refit
+REPO = "ibm-granite/granite-timeseries-tspulse-r1"
+REVISION = "2e64fcdc2a06d3565dfadaf0065c0ab5055f80f2"
+FILES = {"config.json": (3521, "e33230f47c91dfe4e848ee743924a62a26f710fe7f194566d92835f27c1c6d8b"),
+         "model.safetensors": (4374640, "57fa03b67d1473a7253ac37801b24c391d1fa931395db986743e2f59e556b9ac")}
+LIMITS_FILE = "embodiq-healthy-limits.json"
+SETUP = "uv run --group tspulse python -m embodiq setup-tspulse"
+
+
+class Unavailable(Exception):
+    """TSPulse cannot run here; the message says what is missing and how to set it up."""
+
+
+def model_dir(directory=None):
+    return Path(directory or os.environ.get("EMBODIQ_TSPULSE_DIR") or "data/models/tspulse-r1")
+
+
+def channels():
+    """source -> its scored signals, in report order."""
+    out = {}
+    for source, signal in banded_signals():
+        out.setdefault(source, []).append(signal)
+    return out
+
+
+class TSPulseScorer:
+    """The real model at the seam, from local files only."""
+
+    def __init__(self, directory=None):
+        directory = model_dir(directory)
+        for name, (size, _) in FILES.items():
+            path = directory / name
+            if not path.is_file() or path.stat().st_size != size:
+                raise Unavailable(f"TSPulse weights missing in {directory} ({name}); download them once: {SETUP}")
+        os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        try:
+            import torch
+            from tsfm_public.models.tspulse import TSPulseForReconstruction
+        except ImportError as error:
+            raise Unavailable(f"TSPulse needs torch and granite-tsfm ({error.name} missing): "
+                              "uv sync --group dev --group tspulse") from None
+        self.torch = torch
+        self.model = TSPulseForReconstruction.from_pretrained(str(directory), local_files_only=True).eval()
+        self.id, self.version = REPO, FILES["model.safetensors"][1][:12]
+        self.title = "IBM granite TSPulse r1"
+        self.registers = self.model.config.patch_register_tokens
+        self.width = self.model.config.d_model
+
+    def _tensors(self, windows, hide_last):
+        values, masks = [], []
+        for window in windows:
+            pad = CONTEXT - len(window)
+            values.append([window[0]] * pad + list(window))
+            mask = [False] * pad + [True] * len(window)
+            if hide_last:
+                mask[-PATCH:] = [False] * PATCH
+            masks.append(mask)
+        torch = self.torch
+        return torch.tensor(values, dtype=torch.float32).unsqueeze(-1), torch.tensor(masks).unsqueeze(-1)
+
+    def _forward(self, values, masks):
+        with self.torch.no_grad():
+            return self.model(past_values=values, past_observed_mask=masks)
+
+    def errors(self, windows, batch=256):
+        out = []
+        for i in range(0, len(windows), batch):
+            chunk = windows[i:i + batch]
+            values, masks = self._tensors(chunk, hide_last=True)
+            seen = self._forward(values, masks)
+            newest = values[:, -PATCH:, 0]
+            time = ((seen["reconstruction_outputs"][:, -PATCH:, 0] - newest) ** 2).mean(1)
+            fft = ((seen["reconstructed_ts_from_fft"][:, -PATCH:, 0] - newest) ** 2).mean(1)
+            before, masks = self._tensors([w[:-1] for w in chunk], hide_last=False)
+            forecast = (self._forward(before, masks)["forecast_output"][:, 0, 0] - values[:, -1, 0]) ** 2
+            out.extend(zip(time.tolist(), fft.tolist(), forecast.tolist()))
+        return [list(e) for e in out]
+
+    def embed(self, windows):
+        """The register tokens of the backbone: `patch_register_tokens` × `d_model` values per window."""
+        values, masks = self._tensors(windows, hide_last=False)
+        hidden = self._forward(values, masks)["backbone_hidden_state"]
+        return hidden.reshape(len(windows), -1, self.width)[:, -self.registers:, :].reshape(len(windows), -1).tolist()
+
+
+def _z(source, report, speed, index, signals):
+    """The sample's signals in healthy spreads at this line speed, or None when one has no value or band."""
+    out = []
+    for signal in signals:
+        band, value = index.get((source, signal, speed)), report.get(signal)
+        if band is None or type(value) not in (int, float):
+            return None
+        out.append(round((value - band["median"]) / band["mad"], 4))
+    return out
+
+
+def _windows(history):
+    """One window per signal from the scored history, or None while it is shorter than WARMUP."""
+    if len(history) < WARMUP:
+        return None
+    return [[row[c] for row in history[-CONTEXT:]] for c in range(len(history[0]))]
+
+
+def _band_index(bands):
+    return {(b["source"], b["signal"], b["line_speed"]): b for b in bands["bands"]}
+
+
+def calibrate(scorer, bands, seeds=CALIBRATION_SEEDS):
+    """source -> mode -> the highest error of that mode on any scored sample of the healthy runs."""
+    index, scored, scenario = _band_index(bands), channels(), load_scenario("healthy")
+    limits = {source: [0.0] * len(MODES) for source in scored}
+    for seed in seeds:
+        histories, windows = {source: [] for source in scored}, {source: [] for source in scored}
+        for sample in play(scenario, seed):
+            for station, report in sample["stations"].items():
+                source = STATIONS[station]["source"]
+                if source not in scored or report.get("Running") is not True or report.get("FaultCode"):
+                    continue
+                z = _z(source, report, report.get(SPEED), index, scored[source])
+                if z is not None:
+                    histories[source].append(z)
+                    windows[source].extend(_windows(histories[source]) or [])
+        for source, items in windows.items():
+            for error in scorer.errors(items):
+                limits[source] = [max(a, b) for a, b in zip(limits[source], error)]
+    return {source: dict(zip(MODES, (round(v, 6) for v in values))) for source, values in limits.items()}
+
+
+class Health:
+    """A scorer, the bands it normalizes with, and its healthy limits: everything one health score needs."""
+
+    def __init__(self, scorer, bands=None, limits=None):
+        self.scorer, self.bands = scorer, bands or healthy_bands()
+        self.limits = limits or calibrate(scorer, self.bands)
+        self.channels = channels()
+        params = {"scorer": {"id": scorer.id, "version": scorer.version}, "method": METHOD,
+                  "bands_version": self.bands["model"]["version"], "context": CONTEXT, "patch": PATCH,
+                  "warmup": WARMUP, "persist": PERSIST, "modes": MODES, "calibration_seeds": CALIBRATION_SEEDS,
+                  "signals": self.channels, "limits": self.limits}
+        version = hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()[:12]
+        self.model = {"id": MODEL_ID, "version": version, "title": f"TSPulse health score · {scorer.title}",
+                      "persist": PERSIST, "params": params}
+
+    def score(self, source, windows):
+        """(score, signal index, mode) of the newest sample: the largest error over its healthy limit."""
+        limits = self.limits[source]
+        return max((error / limits[mode] if limits[mode] > 0 else 0.0, c, mode)
+                   for c, errors in enumerate(self.scorer.errors(windows)) for mode, error in zip(MODES, errors))
+
+
+def calibration_key(scorer, bands):
+    return hashlib.sha256(json.dumps([METHOD, scorer.id, scorer.version, bands["model"]["version"], CONTEXT, PATCH,
+                                      WARMUP, CALIBRATION_SEEDS]).encode()).hexdigest()[:16]
+
+
+def load(directory=None, calibrate_if_missing=True):
+    """The real TSPulse health model from local files. Healthy limits are cached beside the weights (the setup step
+    writes them; a missing cache is refit here, about 20 s). Raises Unavailable."""
+    directory = model_dir(directory)
+    scorer, bands = TSPulseScorer(directory), healthy_bands()
+    key, cache = calibration_key(scorer, bands), directory / LIMITS_FILE
+    try:
+        cached = json.loads(cache.read_text())
+        limits = cached["limits"] if cached.get("key") == key else None
+    except (OSError, ValueError, KeyError):
+        limits = None
+    if limits is None:
+        if not calibrate_if_missing:
+            raise Unavailable(f"TSPulse healthy limits not fitted in {directory}; run: {SETUP}")
+        limits = calibrate(scorer, bands)
+        try:
+            cache.write_text(json.dumps({"key": key, "limits": limits}, indent=1))
+        except OSError:
+            pass
+    return Health(scorer, bands, limits)
+
+
+class Sampler:
+    """Groups one source's reports into samples (one source timestamp each) and keeps its scored history.
+    Its state is a plain dict so a consumer can store it."""
+
+    def __init__(self, health, source, state):
+        self.health, self.source, self.state = health, source, state
+        self.index = _band_index(health.bands)
+        state.setdefault("running", None), state.setdefault("fault", None), state.setdefault("speed", None)
+        state.setdefault("last", {}), state.setdefault("history", []), state.setdefault("pending", None)
+
+    def feed(self, row):
+        """Take one observation row; returns the sample it completed, if any (see `complete`)."""
+        state, done = self.state, None
+        key = row["source_timestamp"] or row["received_at"]
+        if state["pending"] and state["pending"]["key"] != key:
+            done = self.complete()
+        if state["pending"] is None:
+            state["pending"] = {"key": key, "first": [row["id"], row["received_at"]], "endpoint": row["endpoint"]}
+        state["pending"]["last"] = [row["id"], row["received_at"]]
+        usable = row["status_code"] is not None and row["status_code"] >> 30 == 0
+        value = json.loads(row["value_json"]) if usable else None
+        signal = row["signal"]
+        if signal in ("Running", "FaultCode", SPEED):
+            state[{"Running": "running", "FaultCode": "fault", SPEED: "speed"}[signal]] = value
+        else:
+            state["last"][signal] = value
+        return done
+
+    def complete(self):
+        """Close the pending sample. Returns it with its windows when it was scored-ready, else None."""
+        state, pending = self.state, self.state["pending"]
+        state["pending"] = None
+        if pending is None or state["running"] is not True or state["fault"] not in (0, None):
+            return None
+        z = _z(self.source, state["last"], state["speed"], self.index, self.health.channels[self.source])
+        if z is None:
+            return None
+        state["history"].append(z)
+        del state["history"][:-CONTEXT]
+        windows = _windows(state["history"])
+        return windows and {**pending, "windows": windows, "values": dict(state["last"]), "speed": state["speed"]}
+
+
+class HealthEvaluator:
+    """Scores observations after its cursor and writes health scores and deviations. One `step` is one
+    transaction: inferences and the cursor move together."""
+
+    def __init__(self, evidence_path, inference_path, health):
+        self.evidence_path, self.health = evidence_path, health
+        self.model = (MODEL_ID, health.model["version"])
+        self.store = InferenceStore(inference_path)
+        self.store.register_model(*self.model, KIND, health.model["title"], health.model["params"])
+
+    def close(self):
+        self.store.close()
+
+    def step(self, limit=2000):
+        """Score up to `limit` new observations. Returns how many were read."""
+        if not Path(self.evidence_path).exists():
+            return 0
+        cursor, state = self.store.consumer(MODEL_ID)
+        if state.get("version") != self.model[1]:
+            cursor, state = 0, {"version": self.model[1], "machines": {}, "tracks": {}}
+        with closing(connect_readonly(self.evidence_path)) as db:
+            if not has_table(db, "observations"):
+                return 0
+            rows = db.execute("SELECT id, source, endpoint, signal, value_json, status_code, source_timestamp, "
+                              "received_at FROM observations WHERE id > ? ORDER BY id LIMIT ?",
+                              (cursor, limit)).fetchall()
+        if not rows:
+            return 0
+        with self.store.transaction():
+            for row in rows:
+                if row["source"] in self.health.channels:
+                    sampler = Sampler(self.health, row["source"], state["machines"].setdefault(row["source"], {}))
+                    sample = sampler.feed(row)
+                    if sample:
+                        self._score(row["source"], sample, state["tracks"])
+            self.store.advance(MODEL_ID, rows[-1]["id"], state)
+        return len(rows)
+
+    def _score(self, source, sample, tracks):
+        score, c, mode = self.health.score(source, sample["windows"])
+        signal = self.health.channels[source][c]
+        (first_id, first_at), (last_id, last_at) = sample["first"], sample["last"]
+        unit = banded_signals()[(source, signal)]
+        payload = {"score": round(score, 3), "limit": 1, "mode": mode, "signal": signal, "unit": unit,
+                   "value": sample["values"][signal], "line_speed": sample["speed"], "last_observation_id": last_id}
+        scored = self.store.open(KIND, self.model, source, sample["endpoint"], signal, first_at, first_id, payload)
+        self.store.update(scored, last_id, payload, ended_at=last_at)
+        track = tracks.setdefault(source, {"out": 0, "back": 0, "first": None, "returned": None, "open": None,
+                                           "payload": None})
+        if score <= 1:
+            track["out"], track["first"] = 0, None
+            if track["open"] is not None:
+                track["back"] += 1
+                if track["back"] == 1:
+                    track["returned"] = first_at
+                if track["back"] >= PERSIST:
+                    self.store.update(track["open"], track["payload"]["last_observation_id"], track["payload"],
+                                      ended_at=track["returned"])
+                    track.update(open=None, back=0, returned=None, payload=None)
+            return
+        track["back"], track["returned"] = 0, None
+        track["out"] += 1
+        if track["first"] is None:
+            track["first"] = [first_id, first_at, signal]
+        previous = track["payload"]
+        payload = {**payload, "peak": max(payload["score"], previous["peak"] if previous else 0)}
+        if track["open"] is not None:
+            track["payload"] = payload
+            self.store.update(track["open"], last_id, payload)
+        elif track["out"] >= PERSIST:
+            opened_id, opened_at, opened_signal = track["first"]
+            track["payload"] = payload
+            track["open"] = self.store.open("deviation", self.model, source, sample["endpoint"], opened_signal,
+                                            opened_at, opened_id, payload)
+            self.store.update(track["open"], last_id, payload)
+
+
+class Monitor(_Monitor):
+    """Runs a HealthEvaluator on a server thread."""
+
+    def __init__(self, evidence_path, inference_path, health, interval=0.25):
+        super().__init__(evidence_path, inference_path, health, interval, evaluator=HealthEvaluator,
+                         name="embodiq-tspulse")
+
+
+def _number(value, decimals=2):
+    return f"{round(value, decimals):g}"
+
+
+def health_view(inference):
+    """A stored health score as the tile and the incident show it, labelled as an inference."""
+    from .live_board import clock
+    p = inference["payload"]
+    label = (f"TSPulse health score {_number(p['score'], 1)} (healthy runs ≤ 1) at {clock(inference['started_at'])}"
+             f", most unusual {p['signal']} {_number(p['value'])} {p['unit']}")
+    return {"id": inference["id"], "score": p["score"], "limit": p["limit"], "mode": p["mode"],
+            "signal": p["signal"], "unit": p["unit"], "value": p["value"], "line_speed": p["line_speed"],
+            "at": inference["started_at"], "label": label,
+            "inference": inference["model"].get("title") or inference["model"]["id"],
+            "model": inference["model"], "evidence": inference["evidence"]}
+
+
+def health_score_at(inference_path, source, moment=None):
+    """A machine's latest health score (begun by `moment`, when given), as shown; None when it has none."""
+    if source is None:
+        return None
+    latest = latest_inference(inference_path, KIND, source, moment)
+    return latest and health_view(latest)
+
+
+def fingerprint(evidence_path, source, until_observation_id, health):
+    """The TSPulse embedding of a source's scored signals up to an observation: one vector, the embedding of each
+    signal's window in turn. None when fewer than WARMUP samples were scored by then."""
+    if source not in health.channels:
+        return None
+    with closing(connect_readonly(evidence_path)) as db:
+        rows = db.execute("SELECT id, source, endpoint, signal, value_json, status_code, source_timestamp, "
+                          "received_at FROM observations WHERE source=? AND id <= ? ORDER BY id",
+                          (source, until_observation_id)).fetchall()
+    sampler, first, last = Sampler(health, source, {}), None, None
+    for row in rows:
+        sampler.feed(row)
+        first, last = first or row["id"], row["id"]
+    sampler.complete()
+    windows = _windows(sampler.state["history"])
+    if windows is None:
+        return None
+    vector = [v for embedding in health.scorer.embed(windows) for v in embedding]
+    return {"model": {"id": MODEL_ID, "version": health.model["version"]}, "source": source,
+            "signals": health.channels[source], "vector": [round(v, 6) for v in vector],
+            "samples": len(sampler.state["history"]),
+            "evidence": {"first_observation_id": first, "last_observation_id": last}}
+
+
+def incident_fingerprint(evidence_path, incident, health):
+    """An incident episode's fingerprint, anchored to its first supporting report (`workflow.detail` shape)."""
+    anchor = next((ref["row_id"] for ref in incident.get("references", []) if ref["kind"] == "observation"), None)
+    return anchor and fingerprint(evidence_path, incident["source"], anchor, health)
+
+
+def similarity(a, b):
+    """Cosine similarity of two fingerprints of the same model version and signals."""
+    if (a["model"], a["signals"]) != (b["model"], b["signals"]):
+        raise ValueError("Fingerprints of different models or signals are not comparable")
+    dot = sum(x * y for x, y in zip(a["vector"], b["vector"]))
+    size = math.sqrt(sum(x * x for x in a["vector"])) * math.sqrt(sum(y * y for y in b["vector"]))
+    return dot / size if size else 0.0

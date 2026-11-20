@@ -31,6 +31,7 @@ from .packaging import (NAMESPACE, PALLETIZER, PERIOD, STATIONS, TRANSFER_TIMEOU
 from .robot import SimulatedRobot
 from .robot_demo import ROBOT_LOGIN, Recorder, _until
 from .truth import TruthStore
+from . import tspulse
 
 LOCATION = "Packaging cell 1 (fictional)"
 LABELS = {"infeed": "Conveyor · OPC UA", "pusher": "Pneumatic station · OPC UA",
@@ -134,8 +135,10 @@ async def narrate(url, events, until, wait, likely_causes=False):
 
             def warned_or_stopped():
                 board = machines(url)
-                ahead.update(next(({"machine": board[s], "deviation": board[s]["deviations"][0]} for s in sources
-                                   if board[s]["deviations"] and board[s]["reported_state"] == "Running"), {}))
+                banded = {s: [d for d in board[s]["deviations"] if d["model"]["id"] == "healthy-bands"]
+                          for s in sources}
+                ahead.update(next(({"machine": board[s], "deviation": banded[s][0]} for s in sources
+                                   if banded[s] and board[s]["reported_state"] == "Running"), {}))
                 return ahead or all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources)
             await until(warned_or_stopped, f"{label} Faulted with fault 104", seconds)
             if ahead:
@@ -186,6 +189,17 @@ def stops(samples):
     return events
 
 
+def health_model():
+    """The local TSPulse health model, or None (the demo then runs with the healthy bands only)."""
+    try:
+        health = tspulse.load()
+    except tspulse.Unavailable as error:
+        print(f"TSPulse health score off: {error}", flush=True)
+        return None
+    print(f"TSPulse health score on: {health.model['title']}, loaded from local files.", flush=True)
+    return health
+
+
 async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60,
                          likely_causes=None):
     """`likely_causes`: {"model": trained model directory, "coverage": 0.9}. Without a trained model the demo runs
@@ -224,7 +238,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
                                  investigation_config={}, live_areas=areas(),
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(),
-                                 inference_path=directory / "inferences.sqlite", likely_causes=named)
+                                 inference_path=directory / "inferences.sqlite", likely_causes=named,
+                                 health=health_model())
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}"

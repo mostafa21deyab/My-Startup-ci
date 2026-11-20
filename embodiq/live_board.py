@@ -29,6 +29,7 @@ import json
 from pathlib import Path
 
 from .baseline import open_deviations
+from .tspulse import health_score_at
 from .investigation import live_assessment
 from .robot_store import HOST_CONNECTED, robot_coverage
 from .store import NOT_MQTT, MQTT_ONLY, connect_readonly, has_table, instant
@@ -60,8 +61,8 @@ DEMO_AREAS = ({"name": "Inbound", "lines": ({"name": "Line A", "machines": ("con
 
 
 def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS, inferences=None):
-    """`inferences`: the inference store; each machine lists its deviations that still hold (inferences, not
-    reported state)."""
+    """`inferences`: the inference store; each machine lists its deviations that still hold and, when TSPulse
+    scored it, its latest `health_score` (inferences, not reported state)."""
     if type(minutes) is not int or not 1 <= minutes <= MAX_WINDOW_MINUTES:
         raise ValueError(f"Live window minutes must be between 1 and {MAX_WINDOW_MINUTES}")
     if not collecting(path):
@@ -75,6 +76,8 @@ def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS, inferences=None):
     for machine in machines:
         machine["show_strip"] = machine["reported_state"] != RUNNING
         machine["deviations"] = open_deviations(inferences, machine["id"])
+        if score := health_score_at(inferences, machine["id"]):
+            machine["health_score"] = score
     ready = "ok" if any(machine["last_heard"] for machine in machines) else "no_data"
     return _board(ready, now, minutes, machines, areas, outages)
 

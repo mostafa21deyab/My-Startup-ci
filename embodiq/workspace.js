@@ -192,8 +192,11 @@ function confirmedPanel(item) {
 }
 function deviationSection(item) {
   const list = item.deviations || [];
-  if (!list.length) return '';
-  return `<section class="deviations"><div class="section-label"><h3>Deviations from the healthy baseline</h3>${badge('Inference','amber')}</div><ul>${list.map(d => `<li><p>${escape(d.label)}</p><small>${escape(d.inference)} · reports #${d.evidence.first_observation_id}–#${d.evidence.last_observation_id}</small></li>`).join('')}</ul><p class="muted">Inferred from the evidence when this incident opened; not a reported state.</p></section>`;
+  const score = item.health_score;
+  if (!list.length && !score) return '';
+  const items = list.length ? `<ul>${list.map(d => `<li><p>${escape(d.label)}</p><small>${escape(d.inference)} · reports #${d.evidence.first_observation_id}–#${d.evidence.last_observation_id}</small></li>`).join('')}</ul>` : '<p>No band deviation held when it opened.</p>';
+  const health = score ? `<p class="health-score">${escape(score.label)}</p><small>${escape(score.inference)} · reports #${score.evidence.first_observation_id}–#${score.evidence.last_observation_id}</small>` : '';
+  return `<section class="deviations"><div class="section-label"><h3>Deviations from the healthy baseline</h3>${badge('Inference','amber')}</div>${items}${health}<p class="muted">Inferred from the evidence when this incident opened; not a reported state.</p></section>`;
 }
 function likelyCausesSection(item) {
   const named = item.likely_causes;
