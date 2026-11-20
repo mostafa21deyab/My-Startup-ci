@@ -10,6 +10,7 @@ import sqlite3
 from threading import RLock
 from uuid import uuid4
 
+from . import confirmed_causes
 from .store import utc_now
 from .rules import downstream_interlock, command_feedback_mismatch, usable_value
 
@@ -149,7 +150,7 @@ class Workflow:
                         recipient TEXT NOT NULL, payload TEXT NOT NULL, version INTEGER NOT NULL,
                         UNIQUE(incident_id,recipient)
                     );
-                """)
+                """ + confirmed_causes.SCHEMA)
                 db.execute("BEGIN IMMEDIATE")
             try:
                 yield db
@@ -194,7 +195,35 @@ class Workflow:
             result["activity"] = [dict(item) for item in db.execute(
                 "SELECT actor,action,at,note FROM activity WHERE incident_id=? ORDER BY id DESC LIMIT 100", (identifier,))]
             result["response_plan"] = self.response_plan(db, result)
+            result["known_causes"] = confirmed_causes.known_causes(result["source"])
+            records = confirmed_causes.history(db, identifier)
+            result["confirmed_cause"] = confirmed_causes.current(records)
+            result["confirmed_cause_history"] = records
             return result
+
+    def confirmed_cause_history(self, identifier):
+        """Every confirmed-cause record of an incident, oldest first (corrections link to what they correct)."""
+        if not self.path.exists():
+            return []
+        with self.connection() as db:
+            return confirmed_causes.history(db, identifier)
+
+    def confirmed_cause(self, identifier):
+        """The current confirmed cause of an incident, or None (none recorded: not a case)."""
+        return confirmed_causes.current(self.confirmed_cause_history(identifier))
+
+    def confirmed_incidents(self):
+        """Every incident episode with a current confirmed cause, oldest first: [{incident, confirmed_cause}]."""
+        if not self.path.exists():
+            return []
+        with self.connection() as db:
+            if not db.execute("SELECT name FROM sqlite_master WHERE name='confirmed_causes'").fetchone():
+                return []
+            rows = db.execute("SELECT * FROM incidents WHERE id IN (SELECT incident_id FROM confirmed_causes) "
+                              "ORDER BY rowid").fetchall()
+            return [{"incident": self.incident_payload(row),
+                     "confirmed_cause": confirmed_causes.current(confirmed_causes.history(db, row["id"]))}
+                    for row in rows]
 
     def reference(self, db, dataset, kind, row):
         snapshot = serial(row)
@@ -479,13 +508,17 @@ class Workflow:
                    (identifier, "Evidence sync", "observed recovery", payload["recovered_at"], note))
 
     def transition(self, identifier, body):
-        self.validate_action(body, {"version", "actor", "status", "note"})
+        """Move an incident's team status. Resolving may also record a confirmed cause (optional: an incident can be
+        resolved with no cause found)."""
+        self.validate_action(body, {"version", "actor", "status", "note", "confirmed_cause"})
         status = body.get("status")
         note = body.get("note", "")
         if status not in ("open", "acknowledged", "resolved"):
             raise WorkflowError("status must be open, acknowledged or resolved")
         if not isinstance(note, str) or len(note) > 2000 or (status == "resolved" and not note.strip()):
             raise WorkflowError("Resolution requires an outcome note; notes must be at most 2000 characters")
+        if "confirmed_cause" in body and status != "resolved":
+            raise WorkflowError("A confirmed cause is recorded when resolving")
         with self.connection(True) as db:
             row = db.execute("SELECT * FROM incidents WHERE id=?", (identifier,)).fetchone()
             if row is None:
@@ -493,6 +526,11 @@ class Workflow:
             if row["version"] != body["version"]:
                 raise WorkflowError("Incident changed. Refresh and review before applying your action", 409)
             payload = json.loads(row["payload"])
+            confirmed = None
+            if "confirmed_cause" in body:
+                confirmed = self.confirmed_input(body["confirmed_cause"], payload["source"])
+                if confirmed_causes.current(confirmed_causes.history(db, identifier)):
+                    raise WorkflowError("A confirmed cause is already recorded. Correct it instead", 409)
             payload["status"] = status
             payload["resolution_note"] = note.strip() if status == "resolved" else None
             updated = db.execute("UPDATE incidents SET payload=?,version=version+1 WHERE id=? AND version=?",
@@ -501,7 +539,40 @@ class Workflow:
                 raise WorkflowError("Incident changed. Refresh and review", 409)
             db.execute("INSERT INTO activity(incident_id,actor,action,at,note) VALUES(?,?,?,?,?)",
                        (identifier, body["actor"].strip(), status, utc_now(), note.strip()))
+            if confirmed:
+                confirmed_causes.record(db, identifier, confirmed, body["actor"].strip())
         return self.detail(identifier)
+
+    def correct_confirmed_cause(self, identifier, body):
+        """Correct the current confirmed cause with a new record linked to it; the original is kept."""
+        self.validate_action(body, {"version", "actor", "corrects", "reason", "confirmed_cause"})
+        corrects, reason = body.get("corrects"), body.get("reason")
+        if type(corrects) is not int:
+            raise WorkflowError("corrects must name the current confirmed cause record")
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+            raise WorkflowError("A correction needs a reason of 1..500 characters")
+        with self.connection(True) as db:
+            row = db.execute("SELECT * FROM incidents WHERE id=?", (identifier,)).fetchone()
+            if row is None:
+                raise WorkflowError("Incident not found", 404)
+            if row["version"] != body["version"]:
+                raise WorkflowError("Incident changed. Refresh and review before correcting", 409)
+            confirmed = self.confirmed_input(body.get("confirmed_cause"), json.loads(row["payload"])["source"])
+            latest = confirmed_causes.current(confirmed_causes.history(db, identifier))
+            if latest is None:
+                raise WorkflowError("No confirmed cause to correct. Record one when resolving", 409)
+            if latest["id"] != corrects:
+                raise WorkflowError("Confirmed cause changed. Refresh and correct the current record", 409)
+            confirmed_causes.record(db, identifier, confirmed, body["actor"].strip(), corrects, reason.strip())
+            db.execute("UPDATE incidents SET version=version+1 WHERE id=?", (identifier,))
+        return self.detail(identifier)
+
+    @staticmethod
+    def confirmed_input(value, source):
+        try:
+            return confirmed_causes.parse(value, source)
+        except confirmed_causes.ConfirmedCauseError as error:
+            raise WorkflowError(str(error), error.status) from None
 
     @staticmethod
     def validate_action(body, fields):
