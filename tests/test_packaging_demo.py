@@ -34,9 +34,12 @@ def get(url, route):
 
 
 def visible(value):
-    """What a page could show: drop raw encoded bytes (base64/hex fields), which no reader sees as text."""
+    """What a page could show: drop raw encoded bytes (base64/hex fields), which no reader sees as text, and the
+    known-cause list for the confirmed-cause form. That list names every cause a station can have, the same on every
+    incident on that station whatever was injected (`known_causes_by_station` checks it), so it gives nothing away."""
     if isinstance(value, dict):
-        return {k: visible(v) for k, v in value.items() if not k.endswith(("_base64", "_hex"))}
+        return {k: visible(v) for k, v in value.items()
+                if not k.endswith(("_base64", "_hex")) and k != "known_causes"}
     if isinstance(value, list):
         return [visible(v) for v in value]
     return value
@@ -70,10 +73,34 @@ def everything_shown(url):
     return shown
 
 
-def stored_text(path):
-    """Every text value in an SQLite file (blobs are raw protocol bytes, decoded nowhere as words)."""
+KNOWN_CAUSES = {
+    "pusher-sim": ["Pusher P1 · fitting leak", "Pusher P1 · extended end sensor dead or shifted",
+                   "Pusher P1 · guide friction", "Air line · compressor pressure drop", "Pusher P1 · valve sticking"],
+    "sealer-sim": ["Case sealer S1 · fitting leak", "Case sealer S1 · extended end sensor dead or shifted",
+                   "Case sealer S1 · guide friction", "Air line · compressor pressure drop",
+                   "Case sealer S1 · valve sticking"]}
+
+
+def known_causes_by_station(url):
+    """The known causes each incident offers: always its station's fixed list."""
+    return {(incident["source"], tuple(cause["name"] for cause in get(url, f"/api/incidents/{incident['id']}")[
+        "known_causes"])) for incident in get(url, "/api/incidents")["incidents"]}
+
+
+def post(url, route, body):
+    token = get(url, "/api/incidents")["write_token"]
+    request = Request(url + route, json.dumps(body).encode(), {"Content-Type": "application/json",
+                      "X-Embodiq-Token": token, "Origin": url}, method="POST")
+    with urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+
+def stored_text(path, human_records=()):
+    """Every text value in an SQLite file (blobs are raw protocol bytes, decoded nowhere as words), except tables of
+    human records: a confirmed cause a person recorded may name a known cause; it is not the injected fault."""
     with sqlite3.connect(path) as db:
-        tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                  if row[0] not in human_records]
         return " ".join(str(value) for table in tables for row in db.execute(f'SELECT * FROM "{table}"')
                         for value in row if isinstance(value, str))
 
@@ -99,8 +126,19 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
             url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", log)[1]
             board, evidence, incidents = get(url, "/api/live"), get(url, "/api/evidence"), get(url, "/api/incidents")
             shown = everything_shown(url)
+            offered = known_causes_by_station(url)
             scorecard_while_live = {route: hidden(url, route) for route in ("/scorecard", "/api/scorecard")}
             live_while_checked = "Run ended" not in output.read_text()
+            # The response team resolves the stop with a confirmed cause, then corrects it with a linked record.
+            [stop] = [i for i in incidents["incidents"] if i["kind"] == "fault"]
+            resolved = post(url, f"/api/incidents/{stop['id']}/transition", {
+                "version": get(url, f"/api/incidents/{stop['id']}")["version"], "actor": "Demo maintenance",
+                "status": "resolved", "note": "Part replaced; cell restarted", "confirmed_cause": {
+                    "causes": [{"known_cause": "pusher:B"}], "fix": "Replaced sensor", "time_taken_minutes": 20}})
+            corrected = post(url, f"/api/incidents/{stop['id']}/confirmed-cause", {
+                "version": resolved["version"], "actor": "Demo planner", "corrects": resolved["confirmed_cause"]["id"],
+                "reason": "Sensor tested fine; pusher pressure was low", "confirmed_cause": {
+                    "causes": [{"known_cause": "pusher:A"}], "fix": "Replaced fitting", "time_taken_minutes": 35}})
             wait_for(output, process, "Scorecard: ", 60)
             scorecard_url = re.search(r"Scorecard: (\S+)", output.read_text())[1]
             card, page = get(url, "/api/scorecard"), fetch(url, "/scorecard")
@@ -165,8 +203,22 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     assert scorecard_while_live == {"/scorecard": (404, "Not found"), "/api/scorecard": (404, "Not found")}
     directory = Path(re.search(r"Owned demo data/config: (\S+)", log)[1])
     for name in ("evidence.sqlite", "workflow.sqlite", "inferences.sqlite"):
-        text = stored_text(directory / name).lower()
+        text = stored_text(directory / name, human_records=("confirmed_causes",)).lower()
         assert not [m for m in MARKERS if m in text], name
+    # The confirmed-cause form offers each station's fixed known-cause list, whatever was injected.
+    assert offered == {("pusher-sim", tuple(KNOWN_CAUSES["pusher-sim"]))}
+
+    # The confirmed cause is a human record: name and time saved; the correction is current, the original kept.
+    original, current = corrected["confirmed_cause_history"]
+    assert corrected["status"] == "resolved" and corrected["confirmed_cause"] == current
+    assert [c["name"] for c in original["causes"]] == ["Pusher P1 · extended end sensor dead or shifted"]
+    assert (original["recorded_by"], original["corrected_by"], original["current"]) == (
+        "Demo maintenance", current["id"], False)
+    assert [c["name"] for c in current["causes"]] == ["Pusher P1 · fitting leak"]
+    assert (current["recorded_by"], current["corrects"], current["fix"], current["time_taken_minutes"]) == (
+        "Demo planner", original["id"], "Replaced fitting", 35)
+    with sqlite3.connect(directory / "evidence.sqlite") as db:  # kept apart from observations (ADR 0001)
+        assert "confirmed_causes" not in {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
 
     # After the run ended the scorecard can read the truth: the leak began at its scripted onset.
     truth = read_run(directory / "truth.sqlite")
@@ -228,6 +280,7 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
             wait_for(output, process, "(3 of 6)", 120)
             url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", output.read_text())[1]
             shown = everything_shown(url)
+            offered = known_causes_by_station(url)
             # No control can inject a fault while the run plays: the run is fixed before it starts.
             controls = {(route, method): status(url, route, method) for route in ("/api/inject", "/api/faults",
                         "/api/scenario") for method in ("GET", "POST")}
@@ -263,6 +316,7 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
     for name in ("evidence.sqlite", "workflow.sqlite"):
         text = stored_text(directory / name).lower()
         assert not [m for m in STORY_MARKERS if m in text], name
+    assert offered == {(source, tuple(names)) for source, names in KNOWN_CAUSES.items()}
 
     # The truth: all five causes, the unfamiliar one (E) twice, each repaired by maintenance after its stop.
     truth = read_run(directory / "truth.sqlite")
