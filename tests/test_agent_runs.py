@@ -156,6 +156,7 @@ def test_local_model_tool_exchange_validates_and_persists_frozen_evidence_and_pr
             assert run['provider'] == 'local_model' and run['environment'] == 'local_runtime'
             assert run['model'] == SERVED
             assert 'hidden-fixture-marker' not in json.dumps(run)
+            # One tool round reads the whole scope, then the schema-constrained report request.
             assert run['rounds'] == 2 and run['tool_calls'] == 3
             assert len(run['activity']) == 3 and 'arguments' not in json.dumps(run['activity'])
             assert run['result']['proposed_steps'][0]['instruction'].startswith('In this fictional demo')
@@ -167,8 +168,15 @@ def test_local_model_tool_exchange_validates_and_persists_frozen_evidence_and_pr
             assert get(url, '/api/agents')['runs'][0]['id'] == started['id']
             first = requests[0]
             assert first['model'] == SERVED and first['messages'][0]['role'] == 'system'
-            assert first['response_format']['type'] == 'json_schema'
-            assert first['response_format']['json_schema']['schema']['properties']['cause_status']['enum'] == ['unresolved']
+            assert requests[-1]['response_format']['type'] == 'json_schema'
+            schema = requests[-1]['response_format']['json_schema']['schema']['properties']
+            assert schema['cause_status']['enum'] == ['unresolved']
+            # The answer schema itself only offers this incident's evidence IDs and approved procedure steps.
+            cited = schema['findings']['items']['properties']['evidence_ids']
+            assert cited['minItems'] == 1 and cited['items']['enum'] == [ref['id'] for ref in incident['references']]
+            step = schema['proposed_steps']['items']['properties']
+            assert step['step_id']['enum'] == ['review-report', 'record-unknowns'] and step['procedure_id']['enum'] == [context['procedures'][0]['id']]
+            assert schema['unresolved_causes']['minItems'] == 1
             assert first['temperature'] == 0 and first['stream'] is False
             assert {tool['function']['name'] for tool in first['tools']} == {'read_incident', 'read_evidence', 'read_procedure'}
             assert all(tool['type'] == 'function' for tool in first['tools'])
@@ -177,6 +185,65 @@ def test_local_model_tool_exchange_validates_and_persists_frozen_evidence_and_pr
             reopened = get(url, '/api/investigations/' + started['id'])
             assert reopened['status'] == 'completed' and reopened['result'] == run['result']
     assert source.read_bytes() == original
+
+
+def test_tool_rounds_and_the_schema_answer_are_separate_requests_with_thinking_off(tmp_path):
+    """Like Gemma on Ollama: offered tools and a response schema together, it skips the tools and invents a report."""
+    source, workflow = captured(tmp_path)
+    def respond(body, number):
+        context = manifest(body)
+        outputs = [json.loads(item['content']) for item in body['messages'] if item['role'] == 'tool']
+        if body.get('tools') and body.get('response_format'):
+            invented = final_report(context)
+            invented['summary'] = 'A database outage stopped the line.'
+            return 200, message(invented)
+        if body.get('tools') and not outputs:
+            reply = calls(('incident', 'read_incident', {'incident_id': context['id']}))
+            reply['choices'][0]['message']['reasoning'] = 'hidden-fixture-marker'
+            return 200, reply
+        if body.get('tools'):
+            return 200, calls(('report', 'read_evidence', {'reference_id': context['references'][0]['id']}))
+        grounded = final_report(context)
+        grounded['summary'] = f"The source reported fault code {outputs[-1]['report']['decoded_datavalue']['value']}."
+        return 200, message(grounded)
+    with provider(respond) as (config, requests):
+        with application(source, workflow, investigation_config=config) as url:
+            incident = post(url, '/api/incidents/sync', {})['incidents'][0]
+            run = post(url, f"/api/incidents/{incident['id']}/investigations", {'version': incident['version']})
+            done = wait_run(url, run['id'])
+    assert done['status'] == 'completed', done['error']
+    assert done['result']['summary'] == 'The source reported fault code 7.'
+    assert 'hidden-fixture-marker' not in json.dumps(done)
+    for body in requests:
+        assert not (body.get('tools') and body.get('response_format'))
+        # Ollama ignores chat_template_kwargs and thinks unless reasoning_effort is none; llama.cpp reads the kwargs.
+        assert body['reasoning_effort'] == 'none' and body['chat_template_kwargs'] == {'enable_thinking': False}
+    # Once every reference (and any procedure) in scope was read, the report is asked for at once.
+    *tool_rounds, final = requests
+    assert len(tool_rounds) == 2 and all(body['tools'] and 'response_format' not in body for body in tool_rounds)
+    assert 'tools' not in final and final['response_format']['json_schema']['name'] == 'incident_report'
+    assert [item['tool_call_id'] for item in final['messages'] if item['role'] == 'tool'] == ['incident', 'report']
+    assert 'hidden-fixture-marker' not in json.dumps(final)
+    assert all(body['max_tokens'] < final['max_tokens'] for body in tool_rounds)
+
+
+def test_a_model_that_stops_reading_early_still_gets_a_separate_report_request(tmp_path):
+    source, workflow = captured(tmp_path)
+    def respond(body, number):
+        if body.get('tools'):
+            # A done note cut at the short tool-round output budget is not an error, and is not kept.
+            return 200, completion({'content': 'I have read enough. Observations: cut-off-note'}, 'length')
+        return 200, message(final_report(manifest(body)))
+    with provider(respond) as (config, requests):
+        with application(source, workflow, investigation_config=config) as url:
+            incident = post(url, '/api/incidents/sync', {})['incidents'][0]
+            run = post(url, f"/api/incidents/{incident['id']}/investigations", {'version': incident['version']})
+            done = wait_run(url, run['id'])
+    assert done['status'] == 'completed', done['error']
+    assert done['rounds'] == 2 and done['tool_calls'] == 0
+    tool_round, final = requests
+    assert tool_round['tools'] and 'tools' not in final and final['response_format']
+    assert 'cut-off-note' not in json.dumps(final)
 
 
 @pytest.mark.parametrize('case, expected', [
@@ -240,7 +307,7 @@ def test_unsafe_or_failed_local_model_output_never_becomes_a_completed_report(tm
             assert finished['status'] == 'failed' and finished['result'] is None
             assert expected in finished['error'], finished['error']
             assert 'raw runtime text' not in json.dumps(finished)
-            assert len(requests) <= 4
+            assert len(requests) <= get(url, '/api/agents')['limits']['max_rounds'] == 6
 
 
 def test_missing_local_runtime_fails_visibly_and_names_the_setup_command(tmp_path):

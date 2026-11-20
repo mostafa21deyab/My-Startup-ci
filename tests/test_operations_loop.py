@@ -62,6 +62,8 @@ def test_automatic_attempt_is_facts_first_once_and_budget_survives_failure_and_r
         result = final_report(manifest(body))
         result['findings'][0]['evidence_ids'] = [999999]
         return 200, message(result)
+    # A runtime error ends a run at its first request; a bad citation only shows in the separate report request.
+    per_run = 1 if failure == 'runtime_error' else 2
     with closing(Store(path)) as store, provider(respond) as (config, requests):
         report(store, 0)
         with application(path, workflow, investigation_config=config, workspace_config=CONFIG) as url:
@@ -84,7 +86,7 @@ def test_automatic_attempt_is_facts_first_once_and_budget_survives_failure_and_r
             assert wait_run(url, run['id'])['status'] == 'failed'
             status = get(url, '/api/agents')['watch']
             assert status['used'] == 1 and status['remaining'] == 0
-            assert len(requests) == 1
+            assert len(requests) == per_run
             post(url, '/api/incidents/sync', {})
             report(store, 0, at=utc_now())
             live_fault(store, 9)
@@ -102,11 +104,11 @@ def test_automatic_attempt_is_facts_first_once_and_budget_survives_failure_and_r
             assert status['runs'][0]['id'] == run['id']
             post(url, '/api/incidents/sync', {})
             time.sleep(.6)
-            assert len(requests) == 1
+            assert len(requests) == per_run
             detail = get(url, '/api/incidents/' + incident['id'])
             manual = post(url, '/api/incidents/' + incident['id'] + '/investigations', {'version': detail['version']})
             assert wait_run(url, manual['id'])['status'] == 'failed'
-            assert len(requests) == 2  # explicit manual start remains available after automatic allowance
+            assert len(requests) == 2 * per_run  # explicit manual start remains available after automatic allowance
 
 
 def test_overview_uses_configured_assets_unknown_state_and_uncapped_workflow_counts(tmp_path):
@@ -232,7 +234,7 @@ async def test_real_collected_fault_to_report_checklist_team_recovery_and_reopen
                     assert detail['status'] == 'acknowledged'
                     assert detail['response_plan']['checklist']['progress'] == {'complete': 1, 'total': 2}
                     post(url, route + '/transition', {'version': detail['version'], 'actor': 'Bo', 'status': 'resolved', 'note': 'Reviewed fictional source; cause remains unresolved'})
-                    assert len(requests) == 2  # one job, two local model exchanges; coverage exceeds allowance
+                    assert len(requests) == 2  # one job: tool round, then report request; coverage exceeds allowance
                     retained = get(url, detail['references'][0]['url'])
                     assert retained['report']['decoded_datavalue']['value'] == 42
                     stop.set()

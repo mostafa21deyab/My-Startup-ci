@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from test_agent_runs import final_report, manifest, message, provider
+from test_agent_runs import completion, final_report, manifest, message, provider
 
 # Loaded by every Python process started with this directory on PYTHONPATH. Loopback stays open;
 # any other address, or a lookup of any other name, is refused and logged.
@@ -58,7 +58,11 @@ def test_network_guard_refuses_outbound_connections(tmp_path):
 
 
 def test_demo_investigation_completes_through_the_local_model_with_outbound_network_blocked(tmp_path):
-    with provider(lambda body, _: (200, message(final_report(manifest(body))))) as (config, requests):
+    def respond(body, _):
+        if body['messages'][0]['role'] != 'system':
+            return 200, completion({'content': 'OK'}, 'length')
+        return 200, message(final_report(manifest(body)))
+    with provider(respond) as (config, requests):
         environment, log = offline(tmp_path, config)
         output, errors = tmp_path / 'demo.log', tmp_path / 'demo-errors.log'
         with output.open('w') as out, errors.open('w') as err:
@@ -80,7 +84,13 @@ def test_demo_investigation_completes_through_the_local_model_with_outbound_netw
     assert 'Investigator: local model gemma-4-e4b-it-q4_0' in stdout
     assert 'Investigation completed by local model gemma-4-e4b-it-q4_0' in stdout, stdout + stderr
     assert 'Traceback' not in stderr
-    assert len(requests) == 1 and requests[0]['model'] == 'gemma-4-e4b-it-q4_0'
+    assert all(body['model'] == 'gemma-4-e4b-it-q4_0' for body in requests)
+    # The demo loads the model with one tiny request before automatic mode can spend its one attempt (ADR 0003),
+    # so a cold load never times out the investigation.
+    warm_up, *investigation = requests
+    assert 'tools' not in warm_up and 'response_format' not in warm_up and warm_up['max_tokens'] == 1
+    assert stdout.index('Local model loaded') < stdout.index('Investigator: local model')
+    assert investigation and all(manifest(body) for body in investigation)
     assert log.read_text() == ''
 
 
