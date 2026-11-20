@@ -6,8 +6,8 @@ Embodiq's MQTT recorder as its Primary Host, and the dashboard. Each step is ann
 seen its evidence through the dashboard's public HTTP API.
 
 The injected faults go only to the truth store (`truth.sqlite`, see `embodiq.truth`), never to evidence or the
-workflow store. Deviations from the healthy baseline go to the inference store (`inferences.sqlite`, see
-`embodiq.inferences`). Only the dashboard's scorecard reads the truth, through `truth.read_run`, so nothing is reachable until
+workflow store. Deviations from the healthy baseline and the likely causes of each fault incident episode go to
+the inference store (`inferences.sqlite`, see `embodiq.inferences`); both are inferred from evidence alone. Only the dashboard's scorecard reads the truth, through `truth.read_run`, so nothing is reachable until
 the run ends (when playback ends, or on Ctrl-C).
 """
 
@@ -93,7 +93,20 @@ def shown(url, source, state, code=None):
                for segment in machines(url)[source]["strip"])
 
 
-async def narrate(url, events, until, wait):
+STATIONS_BY_SOURCE = {spec["source"]: spec["name"] for spec in STATIONS.values()}
+
+
+def likely_causes_line(url, incident):
+    """The likely causes the workspace shows for one incident episode, as one line, or None while not named yet."""
+    named = request(url, f"/api/incidents/{incident['id']}").get("likely_causes")
+    if not named:
+        return None
+    causes = "; ".join(cause["name"] for cause in named["causes"]) or "no known cause reaches this coverage"
+    return (f"  {STATIONS_BY_SOURCE.get(incident['source'], incident['source'])} · {named['label']}: {causes}. "
+            "An inference from the evidence, not a confirmed cause.")
+
+
+async def narrate(url, events, until, wait, likely_causes=False):
     """Announce each stop and fault reset only after the dashboard shows it. `wait(index)` is how long until
     playback reaches a sample. Before the first stop, a deviation from the healthy baseline on a station about to
     stop is announced if the live board shows it first."""
@@ -150,6 +163,13 @@ async def narrate(url, events, until, wait):
         else:
             print(f"Step {step}: {label} reported fault 104 (transfer timeout). Its own incident episode opened "
                   f"({opened} of {total}).", flush=True)
+        if likely_causes:
+            for source in sources:
+                incident = fault_episodes(url)[source][expected[source] - 1]
+                lines = []
+                await until(lambda: lines.append(likely_causes_line(url, incident)) or lines[-1],
+                            f"likely causes for {label}", 20)
+                print(lines[-1], flush=True)
 
 
 def stops(samples):
@@ -166,8 +186,19 @@ def stops(samples):
     return events
 
 
-async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60):
+async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60,
+                         likely_causes=None):
+    """`likely_causes`: {"model": trained model directory, "coverage": 0.9}. Without a trained model the demo runs
+    without likely causes and says how to train one."""
     scenario = load_scenario(scenario_name)  # fail before starting anything
+    named = None
+    if likely_causes:
+        from .likely_causes import LikelyCauses, ModelMissing
+        try:
+            LikelyCauses(likely_causes["model"], likely_causes.get("coverage", 0.9))
+            named = likely_causes
+        except ModelMissing as error:
+            print(f"Likely causes off: {error}", flush=True)
     find_mosquitto()
     seed = scenario["seed"] if seed is None else seed
     timing = plan(scenario, run_seconds)
@@ -193,7 +224,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
                                  investigation_config={}, live_areas=areas(),
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(),
-                                 inference_path=directory / "inferences.sqlite")
+                                 inference_path=directory / "inferences.sqlite", likely_causes=named)
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}"
@@ -259,7 +290,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                 print("Step 1: the infeed, pusher, sealer, palletizer and air line appear Running on the live board, "
                       "in area Packaging, line Cell 1.", flush=True)
                 began = time.monotonic()
-                await narrate(url, events, until, lambda index: max(0, began + index * PERIOD - time.monotonic()))
+                await narrate(url, events, until, lambda index: max(0, began + index * PERIOD - time.monotonic()),
+                              likely_causes=named is not None)
                 await until(lambda: playback.done(), "the end of playback", timing["run_seconds"] + 20)
                 truth.end_run(run)
                 print(f"Run ended: {timing['machine_hours']:g} h of machine time played. The injected faults are "

@@ -5,8 +5,10 @@ description = "Local industrial observation experiment"
 requires-python = ">=3.10"
 dependencies = [
     "asyncua==2.1.0",
+    "crepes==0.9.1",
     "paho-mqtt==2.1.0",
     "protobuf==7.36.2",
+    "scikit-learn==1.7.2",
 ]
 
 [dependency-groups]

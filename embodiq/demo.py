@@ -74,7 +74,7 @@ async def ready(check, task, exit_event, timeout=15):
 
 
 async def demo(live_investigation=False, duration=None, with_robot=False, step_seconds=20.0, packaging=None):
-    """`packaging`: options for the simulated packaging cell ({"scenario_name", "seed", "run_seconds"})."""
+    """`packaging`: options for the simulated packaging cell ({"scenario_name", "seed", "run_seconds", "likely_causes"})."""
     exit_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for name in (signal.SIGINT, signal.SIGTERM):
