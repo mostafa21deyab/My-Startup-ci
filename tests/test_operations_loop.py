@@ -205,7 +205,7 @@ async def test_real_collected_fault_to_report_checklist_team_recovery_and_reopen
                     release.set()
                     await eventually(lambda: get(url, '/api/investigations/' + run_id)['status'] == 'completed')
                     run = get(url, '/api/investigations/' + run_id)
-                    assert run['tool_calls'] == 3 and run['rounds'] == 3
+                    assert run['tool_calls'] == 3 and run['rounds'] == 2
                     assert run['environment'] == 'local_runtime'
                     assert run['result']['proposed_steps'][0]['state'] == 'awaiting_human_action'
                     assert {item['id'] for item in get(url)['notifications']} == notification_ids
@@ -234,7 +234,7 @@ async def test_real_collected_fault_to_report_checklist_team_recovery_and_reopen
                     assert detail['status'] == 'acknowledged'
                     assert detail['response_plan']['checklist']['progress'] == {'complete': 1, 'total': 2}
                     post(url, route + '/transition', {'version': detail['version'], 'actor': 'Bo', 'status': 'resolved', 'note': 'Reviewed fictional source; cause remains unresolved'})
-                    assert len(requests) == 3  # one job: tool round, done round, report request; coverage exceeds allowance
+                    assert len(requests) == 2  # one job: tool round, then report request; coverage exceeds allowance
                     retained = get(url, detail['references'][0]['url'])
                     assert retained['report']['decoded_datavalue']['value'] == 42
                     stop.set()
@@ -247,7 +247,7 @@ async def test_real_collected_fault_to_report_checklist_team_recovery_and_reopen
                     assert get(url, detail['references'][0]['url']) == retained
                     post(url, '/api/incidents/sync', {})
                     await asyncio.sleep(.6)
-                    assert len(requests) == 3
+                    assert len(requests) == 2
                 assert path.read_bytes() == before
             finally:
                 release.set()
