@@ -74,6 +74,13 @@
       line.title = 'Inference: ' + deviation.inference;
       body.appendChild(line);
     });
+    if (machine.health_score) {
+      var banded = (machine.deviations || []).some(function (d) { return d.model && d.model.id === 'healthy-bands'; });
+      if (!banded) body.appendChild(el('span', 't-dev', 'Within its healthy baseline bands'));
+      var score = el('span', 't-health', machine.health_score.label);
+      score.title = 'Inference: ' + machine.health_score.inference;
+      body.appendChild(score);
+    }
     if (machine.show_strip) body.appendChild(strip(machine, window));
     node.appendChild(swatch);
     node.appendChild(body);

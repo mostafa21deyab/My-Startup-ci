@@ -148,7 +148,8 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
 
     # Before fault 104, the pusher's stroke time left its healthy baseline for the line speed: a deviation, shown on
     # its tile and in the incident episode, and stored as an inference beside the observations.
-    [deviation] = [d for d in machines["pusher-sim"]["deviations"] if d["signal"] == "StrokeTime"]
+    [deviation] = [d for d in machines["pusher-sim"]["deviations"]
+                   if d["signal"] == "StrokeTime" and d["model"]["id"] == "healthy-bands"]
     assert deviation["label"].startswith("Deviation · StrokeTime ") and deviation["excess"] > 0
     assert deviation["inference"] == "Healthy baseline · median ± 3·MAD bands"
     assert deviation["since"] < faults[0]["recorded_at"]

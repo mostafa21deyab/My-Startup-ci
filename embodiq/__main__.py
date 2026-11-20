@@ -92,6 +92,10 @@ def main():
     setup.add_argument("--models-dir", default=MODELS_DIR, help=f"Where model files are kept (default {MODELS_DIR})")
     setup.add_argument("--url", help="Local runtime URL (default: EMBODIQ_MODEL_URL or the loopback default)")
     setup.add_argument("--check-only", action="store_true", help="Report what is missing; download nothing")
+    tspulse_setup = commands.add_parser("setup-tspulse", help="Download the TSPulse health-score weights once "
+                                        "(4 MB, pinned revision) and fit their healthy limits")
+    tspulse_setup.add_argument("--models-dir", help="Where the TSPulse files are kept "
+                               "(default: EMBODIQ_TSPULSE_DIR or data/models/tspulse-r1)")
     args = parser.parse_args()
     if hasattr(args, "endpoint"):
         endpoint = urlparse(args.endpoint)
@@ -118,6 +122,9 @@ def main():
         parser.error("--port must be between 1 and 65535")
     logging.basicConfig(level=logging.WARNING)
     try:
+        if args.command == "setup-tspulse":
+            from .setup_model import setup_tspulse
+            raise SystemExit(setup_tspulse(args.models_dir))
         if args.command == "setup-model":
             config = settings()
             raise SystemExit(setup_model(profile(args.model or config["model"]), args.models_dir,

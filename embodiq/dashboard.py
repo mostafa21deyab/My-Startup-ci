@@ -45,11 +45,13 @@ def evidence_id(identifier):
 
 
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
-                investigation_config=None, live_areas=None, truth_path=None, baseline=None, inference_path=None):
+                investigation_config=None, live_areas=None, truth_path=None, baseline=None, inference_path=None,
+                health=None):
     """`truth_path`: the packaging demo's injected-fault truth store. Only the scorecard reads it, and only after
     the run ended; until then /scorecard and /api/scorecard answer like an unknown route.
     `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
-    Deviations go to the inference store at `inference_path` (default beside the evidence file)."""
+    `health`: a TSPulse health model (`embodiq.tspulse.Health`) to score new observations with on its own thread.
+    Deviations and health scores go to the inference store at `inference_path` (default beside the evidence file)."""
     inference_path = inference_path or str(path) + ".inferences.sqlite"
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
@@ -57,7 +59,9 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     from .watch import Watch
     watch = Watch(workflow, investigations)
     from .baseline import Monitor, deviations_at
-    monitor = Monitor(path, inference_path, baseline) if baseline else None
+    from .tspulse import Monitor as HealthMonitor, health_score_at
+    monitors = ([Monitor(path, inference_path, baseline)] if baseline else []) + (
+        [HealthMonitor(path, inference_path, health)] if health else [])
     write_token = secrets.token_urlsafe(32)
 
     def live(params, areas):
@@ -110,6 +114,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                             payload['investigation'] = investigations.view(identifier)
                             payload['deviations'] = deviations_at(inference_path, payload.get('source'),
                                                                   payload.get('recorded_at'))
+                            payload['health_score'] = health_score_at(inference_path, payload.get('source'),
+                                                                      payload.get('recorded_at'))
                     self.json_response(200, payload)
                 except WorkflowError as error:
                     self.json_response(error.status, {"error": str(error)})
@@ -290,7 +296,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
 
     class ApplicationServer(ThreadingHTTPServer):
         def server_close(self):
-            if monitor:
+            for monitor in monitors:
                 monitor.close()
             watch.close()
             investigations.close()
@@ -302,7 +308,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
         investigations.close()
         raise
     watch.thread.start()
-    if monitor:
+    for monitor in monitors:
         monitor.thread.start()
     return server
 

@@ -11,8 +11,8 @@ closed at its first report back inside, once `persist` reports in a row are back
 in receive order against the machine's latest LineSpeed; a report while the machine is stopped or faulted is not
 judged. `Monitor` judges new observations on a server thread; it resumes from its stored cursor after a restart.
 
-#50 (TSPulse) writes the same "deviation" kind under its own model id, so the tile, incident and scorecard read
-both the same way (`deviation_view`).
+#50 (TSPulse, `embodiq.tspulse`) writes the same "deviation" kind under model id "tspulse", so the tile, incident
+and scorecard read both the same way (`deviation_view`).
 """
 
 from collections import defaultdict
@@ -181,15 +181,25 @@ def _payload(signal, band, speed, value, previous, observation_id):
 
 
 class Monitor:
-    """Runs an Evaluator on a server thread, polling for new observations."""
+    """Runs an Evaluator (or another evaluator class with `step` and `close`) on a server thread, polling for new
+    observations."""
 
-    def __init__(self, evidence_path, inference_path, baseline, interval=0.25):
+    def __init__(self, evidence_path, inference_path, baseline, interval=0.25, evaluator=None,
+                 name="embodiq-baseline"):
         self.args, self.interval = (evidence_path, inference_path, baseline), interval
+        self.evaluator = evaluator or Evaluator
         self.stopped, self.error = Event(), None
-        self.thread = Thread(target=self.run, daemon=True, name="embodiq-baseline")
+        self.thread = Thread(target=self.run, daemon=True, name=name)
 
     def run(self):
-        evaluator = Evaluator(*self.args)
+        evaluator = None
+        while evaluator is None:  # another monitor may be creating the same inference store
+            try:
+                evaluator = self.evaluator(*self.args)
+            except sqlite3.OperationalError as error:
+                self.error = str(error)
+                if self.stopped.wait(self.interval):
+                    return
         try:
             while not self.stopped.is_set():
                 try:
@@ -216,6 +226,8 @@ def deviation_view(inference):
     """A stored deviation as the tile and the incident show it: signal, size and since, labelled as an inference."""
     from .live_board import clock
     p = inference["payload"]
+    if "score" in p:  # TSPulse health score (#50): no band, a score over its healthy limit of 1
+        return _scored_view(inference, clock)
     unit = p["unit"]
     speed = f" at {p['line_speed']:g} packs/min" if p["line_speed"] is not None else ""
     healthy = f"{_number(p['band']['low'], unit)}–{_number(p['band']['high'], unit)} {unit}"
@@ -224,6 +236,18 @@ def deviation_view(inference):
     return {"id": inference["id"], "signal": p["signal"], "unit": unit, "line_speed": p["line_speed"],
             "band": p["band"], "value": p["value"], "peak": p["peak"], "excess": p["excess"],
             "direction": p["direction"], "since": inference["started_at"], "ended_at": inference["ended_at"],
+            "label": label, "inference": inference["model"].get("title") or inference["model"]["id"],
+            "model": inference["model"], "evidence": inference["evidence"]}
+
+
+def _scored_view(inference, clock):
+    p = inference["payload"]
+    speed = f" at {p['line_speed']:g} packs/min" if p["line_speed"] is not None else ""
+    label = (f"Deviation · TSPulse health score {round(p['score'], 1):g} (healthy runs ≤ 1), most unusual "
+             f"{p['signal']} {_number(p['value'], p['unit'])} {p['unit']}{speed} since {clock(inference['started_at'])}")
+    return {"id": inference["id"], "signal": p["signal"], "unit": p["unit"], "line_speed": p["line_speed"],
+            "band": None, "value": p["value"], "peak": p["peak"], "excess": None, "direction": "above",
+            "score": p["score"], "since": inference["started_at"], "ended_at": inference["ended_at"],
             "label": label, "inference": inference["model"].get("title") or inference["model"]["id"],
             "model": inference["model"], "evidence": inference["evidence"]}
 
