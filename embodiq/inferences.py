@@ -9,7 +9,8 @@ inference cites the observation ids it rests on, and copies no observation into 
 - `inferences`: one row per inference. `kind` says what it is:
     - "deviation" (#49 healthy-baseline bands; #50 TSPulse writes the same kind under model id "tspulse"),
     - "health_score" (#50 TSPulse: one per scored sample, `started_at`..`ended_at` its reports),
-    - later kinds: "likely_causes" (#51, with `incident_id`), "forecast" (#57), ...
+    - "early_warning" (#57: one per method, straight-line trend or Chronos, open while it warns),
+    - later kinds: "likely_causes" (#51, with `incident_id`), ...
   `source`/`endpoint` scope it to one machine, `subject` to one signal (or None for the whole machine). An inference
   spans receive time `started_at`..`ended_at` (None while it still holds) and rests on observations
   `first_observation_id`..`last_observation_id`. `payload_json` holds the kind's own fields.

@@ -51,8 +51,10 @@ def recorded_workspace(evidence):
             "sources": investigation["sources"], "events": events, "live": evidence["live"]}
 
 
-def operations_overview(workflow, live):
-    """Current configured assets plus full workflow aggregates, independent of display caps."""
+def operations_overview(workflow, live, early_warnings=None):
+    """Current configured assets plus full workflow aggregates, independent of display caps. `early_warnings`
+    (source -> view, while the early warning runs) puts each warning that holds on its asset card and states the
+    forecast metric."""
     counts = dict.fromkeys(('incidents', 'attention', 'recovered_follow_up', 'unread_notifications',
                             'checklists', 'remaining_steps'), 0)
     if workflow.path.exists():
@@ -78,5 +80,12 @@ def operations_overview(workflow, live):
             'machine': observed['machine'] if observed else {'state': 'unknown', 'label': 'Unknown', 'detail': 'No usable monitored reports for this configured asset.'}})
     for observed in sources.values():
         assets.append(observed | {'name': observed['source'], 'configured': False, 'location': None, 'demo': False})
+    forecast = 'unavailable'
+    if early_warnings is not None:
+        from .early_warning import forecast_metric
+        forecast = forecast_metric(early_warnings)
+        for asset in assets:
+            if asset['source'] in early_warnings:
+                asset['early_warning'] = early_warnings[asset['source']]
     return {'checked_at': live['checked_at'], 'assets': assets, 'counts': counts,
-            'metrics': {'throughput': 'unavailable', 'forecast': 'unavailable', 'orders': 'unavailable'}}
+            'metrics': {'throughput': 'unavailable', 'forecast': forecast, 'orders': 'unavailable'}}

@@ -21,6 +21,7 @@ from datetime import datetime
 from functools import cached_property
 from html import escape
 from pathlib import Path
+from statistics import median
 
 from .inferences import evaluated_up_to, read_inferences
 from .packaging import PALLETIZER, PNEUMATIC, STATIONS
@@ -285,9 +286,71 @@ def baseline_comparison(run):
             "rows": rows}
 
 
+def early_warning_section(run):
+    """The straight-line trend and Chronos scored on the same run: per injected fault, each method's first early
+    warning on a station it acts on and the lead time to its incident episode, and each method's false warnings.
+    Only a gradual fault can be warned of; a warning no gradual fault explains is false. No section when the early
+    warning did not run."""
+    from .early_warning import TREND_ID, watcher_state
+    from .fault_scenarios import development
+    ran = watcher_state(run.inference_path)
+    if ran is None:
+        return None
+    start, end = at(run.truth["started_at"]), at(run.truth["ended_at"])
+    warnings = [w for w in read_inferences(run.inference_path, kind="early_warning", limit=100000)
+                if start <= at(w["started_at"]) <= end]
+    chronos = ran["forecaster"]
+    methods = {"trend": [w for w in warnings if w["model"]["id"] == TREND_ID],
+               "chronos": [w for w in warnings if chronos and w["model"]["id"] == chronos["id"]]}
+    names = {"trend": "straight-line trend", "chronos": "Chronos"}
+    credited, rows = {method: set() for method in methods}, []
+    gradual_faults = [f for f in run.faults if development(f["params"]) == "gradual"]
+    for fault in run.faults:
+        kind, incident = development(fault["params"]), run.matches[fault["id"]]
+        opened = run.machine_hours(fault, incident["recorded_at"]) if incident else None
+        row = {"fault": fault["id"], "known_cause": fault["known_cause"], "development": kind,
+               "expected": "Advance warning possible (gradual)" if kind == "gradual"
+               else f"No advance warning possible ({kind})",
+               "incident_machine_hours": round(opened, 2) if incident else None}
+        for method, found in methods.items():
+            mine = [w for w in found if kind == "gradual" and w["source"] in affected_sources(fault["station"])
+                    and acting(fault, w["started_at"])]
+            credited[method].update(w["id"] for w in mine)
+            first = (mine or [None])[0]
+            seen = run.machine_hours(fault, first["started_at"]) if first else None
+            row[f"{method}_warning_machine_hours"] = round(seen, 2) if first else None
+            row[f"{method}_lead_hours"] = round(opened - seen, 2) if first and incident else None
+        rows.append(row)
+    measures = [measure("Chance threshold (configured)", round(ran["threshold"] * 100), "%"),
+                measure("Chronos", chronos["title"] if chronos else "not run: not set up, straight-line trend only")]
+    for method in methods:
+        leads = [r[f"{method}_lead_hours"] for r in rows if (r[f"{method}_lead_hours"] or 0) > 0]
+        off = method == "chronos" and not chronos
+        measures += [
+            measure(f"Gradual faults warned before their incident episode · {names[method]}",
+                    None if off else f"{len(leads)} of {len(gradual_faults)}"),
+            measure(f"False warnings · {names[method]}",
+                    None if off else sum(w["id"] not in credited[method] for w in methods[method])),
+            measure(f"Median lead time · {names[method]}", round(median(leads), 2) if leads else None, "h")]
+    return {"id": "early-warning", "title": "Early warning: straight-line trend and Chronos side by side",
+            "note": "Same run, same incident episodes, same rules. Lead time is machine hours from a method's first "
+                    "early warning on a station the fault acts on to the incident episode. Only a gradual fault "
+                    "(A, C, a slow D) can be warned of; B and E give no advance warning. A warning no gradual "
+                    "fault explains is a false warning. The chance threshold is the configured setting, not a "
+                    "measured calibration.",
+            "measures": measures,
+            "columns": [column("fault", "Injected fault"), column("known_cause", "Known cause"),
+                        column("expected", "Early warning"),
+                        column("incident_machine_hours", "Incident episode", "h"),
+                        *(c for method in methods for c in (
+                            column(f"{method}_warning_machine_hours", f"Warning · {names[method]}", "h"),
+                            column(f"{method}_lead_hours", f"Lead time · {names[method]}", "h")))],
+            "rows": rows}
+
+
 # A section may return None when its layer did not run; the scorecard then leaves it out.
 SECTIONS = [incident_episodes, bands_section, tspulse_section, baseline_comparison,
-            likely_causes_section]
+            likely_causes_section, early_warning_section]
 
 
 def scorecard(truth_path, workflow, evidence_path, inference_path=None):

@@ -335,9 +335,9 @@ def test_real_tspulse_fingerprint_is_its_register_token_embedding(tmp_path):
 # Setup: the one step that uses the internet. It downloads the pinned weights, checks them, fits healthy limits.
 
 @contextmanager
-def fake_hub(files):
+def fake_hub(files, repo=tspulse.REPO, revision=tspulse.REVISION):
     """A small fake model hub serving `files` (name -> bytes) at the pinned Hugging Face download path."""
-    downloads, prefix = [], f"/{tspulse.REPO}/resolve/{tspulse.REVISION}/"
+    downloads, prefix = [], f"/{repo}/resolve/{revision}/"
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):

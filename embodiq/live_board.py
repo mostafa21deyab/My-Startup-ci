@@ -29,6 +29,7 @@ import json
 from pathlib import Path
 
 from .baseline import open_deviations
+from .early_warning import open_warnings
 from .tspulse import health_score_at
 from .investigation import live_assessment
 from .robot_store import HOST_CONNECTED, robot_coverage
@@ -60,9 +61,10 @@ UNASSIGNED = "Unassigned"
 DEMO_AREAS = ({"name": "Inbound", "lines": ({"name": "Line A", "machines": ("conveyor-sim", "robot-sim")},)},)
 
 
-def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS, inferences=None):
+def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS, inferences=None, early_warning=False):
     """`inferences`: the inference store; each machine lists its deviations that still hold and, when TSPulse
-    scored it, its latest `health_score` (inferences, not reported state)."""
+    scored it, its latest `health_score` (inferences, not reported state). With `early_warning`, a pneumatic
+    station with a warning that holds carries it as `early_warning` (an inference)."""
     if type(minutes) is not int or not 1 <= minutes <= MAX_WINDOW_MINUTES:
         raise ValueError(f"Live window minutes must be between 1 and {MAX_WINDOW_MINUTES}")
     if not collecting(path):
@@ -73,11 +75,14 @@ def live_board(path, minutes=WINDOW_MINUTES, areas=DEMO_AREAS, inferences=None):
     for machine, spans in evidence:
         machine["strip"] = strip(machine, machine.pop("history"), spans, outages, start, now)
     machines = [status(machine, spans, outages) for machine, spans in evidence]
+    warnings = open_warnings(inferences) if early_warning else {}
     for machine in machines:
         machine["show_strip"] = machine["reported_state"] != RUNNING
         machine["deviations"] = open_deviations(inferences, machine["id"])
         if score := health_score_at(inferences, machine["id"]):
             machine["health_score"] = score
+        if machine["id"] in warnings:
+            machine["early_warning"] = warnings[machine["id"]]
     ready = "ok" if any(machine["last_heard"] for machine in machines) else "no_data"
     return _board(ready, now, minutes, machines, areas, outages)
 
