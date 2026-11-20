@@ -14,14 +14,42 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import pytest
+
+from embodiq.fault_scenarios import load_scenario
+from embodiq.likely_causes import train
 from embodiq.truth import read_run
 
-# Words that would give the injected fault away. None may appear in a page or API response while the run is live.
-MARKERS = ("leak", "fitting", "p1-f2", "air-leak", "injected", "scenario")
-STATIONS = {"infeed-sim": "Infeed conveyor C1", "pusher-sim": "Pusher P1", "sealer-sim": "Case sealer S1",
+STATIONS ={"infeed-sim": "Infeed conveyor C1", "pusher-sim": "Pusher P1", "sealer-sim": "Case sealer S1",
             "air-line-sim": "Air line · compressor header", "palletizer-sim": "Palletizer robot R1"}
 PNEUMATIC = {"Running", "FaultCode", "ValveCommand", "ExtendedSensor", "RetractedSensor", "StrokeTime",
              "LineSpeed", "CycleCount"}
+
+
+@pytest.fixture(scope="module")
+def model_dir(tmp_path_factory):
+    """A small likely-causes model, so the demo names likely causes (the presenter trains the full one)."""
+    out = tmp_path_factory.mktemp("likely-causes")
+    train(1000, seed=3, out=out)
+    return str(out)
+
+
+# What only the truth store knows: the scenario played, that faults were injected, which ones (their ids, such as
+# A1 or E2), their components and the truth's own fields (onsets, repairs). None may appear while the run is live.
+# Cause names may: likely causes are an inference Embodiq makes from the evidence, checked separately below.
+TRUTH_KEYS = ("injected", "scenario", "onset_hours", "began_machine_hours", "repaired_machine_hours", "repaired_at",
+              "known_cause", "ramp_hours")
+MACHINE_IDS = re.compile(r"(conveyor C1|Pusher P1|sealer S1|robot R1)")  # machine names, not fault ids
+
+
+def truth_shown(text, scenario):
+    """The pieces of the injected-fault truth found in `text`."""
+    words = {scenario["name"], scenario["title"].lower(), *TRUTH_KEYS,
+             *(fault["component"].lower() for fault in scenario["faults"]),
+             *(fault["component"].split()[-1].lower() for fault in scenario["faults"])}
+    found = [word for word in words if word in text.lower()]
+    ids = {fault["id"] for fault in scenario["faults"]}
+    return found + sorted(set(re.findall(r"\b[A-E][0-9]\b", MACHINE_IDS.sub("", text))) & ids)
 
 
 def fetch(url, route):
@@ -87,14 +115,16 @@ def hidden(url, route):
         return error.code, error.read().decode()
 
 
-def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_fault(tmp_path):
+def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_fault(tmp_path, model_dir):
     output = tmp_path / "demo.log"
     with output.open("w") as out:
         process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--fault-scenario",
-                                    "air-leak", "--run-seconds", "32", "--duration", "60"],
+                                    "air-leak", "--run-seconds", "32", "--duration", "60",
+                                    "--likely-causes-model", model_dir],
                                    stdout=out, stderr=subprocess.PIPE, text=True)
         try:
             wait_for(output, process, "Step 4", 120)
+            wait_for(output, process, "Likely causes (", 30)
             log = output.read_text()
             url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", log)[1]
             board, evidence, incidents = get(url, "/api/live"), get(url, "/api/evidence"), get(url, "/api/incidents")
@@ -156,17 +186,29 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     assert "StrokeTime" in {d["signal"] for d in detail["deviations"]}
     assert "Step 2: Pusher P1 is still Running, but its StrokeTime left its healthy baseline" in log
 
-    # The injected fault is never shown while the run is live, and never stored with evidence or workflow data.
+    # The incident episode names its likely causes: an inference from the evidence (model, coverage, the reports it
+    # read), shown in the workspace and narrated, never a statement of which fault was injected.
+    named = detail["likely_causes"]
+    assert named["label"] == "Likely causes (90% coverage)" and named["model"]["id"] == "likely-causes"
+    assert named["inference"].startswith("Likely causes · ")
+    assert named["evidence"]["first_observation_id"] <= named["evidence"]["last_observation_id"]
+    assert "Pusher P1 · fitting leak" in [cause["name"] for cause in named["causes"]]
+    assert "  Pusher P1 · Likely causes (90% coverage): " in log
+    assert "An inference from the evidence, not a confirmed cause." in log
+    assert "likelyCausesSection" in shown["/workspace.js"]
+
+    # The injected-fault truth is never shown while the run is live, and never stored with evidence, workflow or
+    # inference data.
     assert live_while_checked, "the checks must run while the run is still live"
+    played = load_scenario("air-leak")
     for route, text in shown.items():
-        for marker in MARKERS:
-            assert marker not in text.lower(), (route, marker)
+        assert not truth_shown(text, played), (route, truth_shown(text, played))
+    assert not truth_shown(log[:log.index("Run ended")].replace("Fault scenario: air-leak", ""), played)
     # No scorecard is reachable while the run is live: the routes answer like any unknown route.
     assert scorecard_while_live == {"/scorecard": (404, "Not found"), "/api/scorecard": (404, "Not found")}
     directory = Path(re.search(r"Owned demo data/config: (\S+)", log)[1])
     for name in ("evidence.sqlite", "workflow.sqlite", "inferences.sqlite"):
-        text = stored_text(directory / name).lower()
-        assert not [m for m in MARKERS if m in text], name
+        assert not truth_shown(stored_text(directory / name), played), name
 
     # After the run ended the scorecard can read the truth: the leak began at its scripted onset.
     truth = read_run(directory / "truth.sqlite")
@@ -202,12 +244,16 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     assert measures["Injected faults with a deviation before their incident episode"] == 1
     assert measures["False deviations"] == 0
     assert "Lead time" in page and "False deviations" in page
+    # The likely causes are scored too: the known cause listed or not, against the truth, after the run.
+    [causes] = [s for s in card["sections"] if s["id"] == "likely-causes"]
+    [row] = causes["rows"]
+    assert (row["fault"], row["trained"], row["incident_episode"]) == ("A1", "Yes", faults[0]["id"])
+    assert row["result"] == "Listed" and "Pusher P1 · fitting leak" in row["likely_causes"]
+    measures = {m["label"]: m["value"] for m in causes["measures"]}
+    assert measures["Coverage setting"] == 90 and measures["Misses"] == 0
+    assert "Single cause" in page and "Two or fewer" in page
     for word in ("target", "pass", "fail", "goal"):
         assert word not in page.lower() and word not in json.dumps(card).lower(), word
-
-# The full story's components and causes: none may appear while the run is live either.
-STORY_MARKERS = MARKERS + ("full-story", "p1-s2", "s1-g1", "s1-v1", "al-k1", "friction", "guide", "sticking",
-                           "shifted")
 
 
 def status(url, route, method="GET"):
@@ -219,11 +265,12 @@ def status(url, route, method="GET"):
         return error.code
 
 
-def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incident_episode(tmp_path):
+def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incident_episode(tmp_path, model_dir):
     output = tmp_path / "demo.log"
     with output.open("w") as out:
         process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--run-seconds", "30",
-                                    "--duration", "8"], stdout=out, stderr=subprocess.PIPE, text=True)
+                                    "--duration", "8", "--likely-causes-model", model_dir],
+                                   stdout=out, stderr=subprocess.PIPE, text=True)
         try:
             wait_for(output, process, "(3 of 6)", 120)
             url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", output.read_text())[1]
@@ -234,6 +281,7 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
             live_while_checked = "Run ended" not in output.read_text()
             wait_for(output, process, "Run ended", 120)
             incidents, card = get(url, "/api/incidents")["incidents"], get(url, "/api/scorecard")
+            named = {i["id"]: get(url, f"/api/incidents/{i['id']}")["likely_causes"] for i in incidents}
             wait_for(output, process, "Demo stopped", 60)
             _, errors = process.communicate(timeout=30)
         finally:
@@ -256,13 +304,21 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
 
     assert controls == {(route, method): 404 if method == "GET" else 501 for route, method in controls}
     assert live_while_checked, "the checks must run while the run is still live"
+    played = load_scenario("full-story")
     for route, text in shown.items():
-        for marker in STORY_MARKERS:
-            assert marker not in text.lower(), (route, marker)
+        assert not truth_shown(text, played), (route, truth_shown(text, played))
+    live_log = log[:log.index("Run ended")].replace("Fault scenario: full-story", "")
+    assert not truth_shown(live_log, played)
     directory = Path(re.search(r"Owned demo data/config: (\S+)", log)[1])
-    for name in ("evidence.sqlite", "workflow.sqlite"):
-        text = stored_text(directory / name).lower()
-        assert not [m for m in STORY_MARKERS if m in text], name
+    for name in ("evidence.sqlite", "workflow.sqlite", "inferences.sqlite"):
+        assert not truth_shown(stored_text(directory / name), played), name
+
+    # Likely causes come from each episode's evidence, not from the scenario: in the same run, the pusher's first
+    # two stops (different evidence) get different likely causes. Each is narrated as an inference.
+    assert all(named[i["id"]] for i in faults)
+    pusher = [[c["cause"] for c in named[i["id"]]["causes"]] for i in faults if i["source"] == "pusher-sim"]
+    assert pusher[0] != pusher[1], pusher
+    assert log.count("An inference from the evidence, not a confirmed cause.") == 6
 
     # The truth: all five causes, the unfamiliar one (E) twice, each repaired by maintenance after its stop.
     truth = read_run(directory / "truth.sqlite")

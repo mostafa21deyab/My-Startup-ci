@@ -87,6 +87,19 @@ def main():
     walkthrough.add_argument("--seed", type=int, help="With --packaging: seed for the run (default: the scenario's)")
     walkthrough.add_argument("--run-seconds", type=positive, default=60.0,
                              help="With --packaging: real seconds the scenario's machine time plays in (default 60)")
+    walkthrough.add_argument("--likely-causes-model", default="data/models/likely-causes",
+                             help="With --packaging: trained likely-causes model directory (default "
+                                  "data/models/likely-causes; make it with train-likely-causes)")
+    walkthrough.add_argument("--coverage", type=float, default=0.9,
+                             help="With --packaging: likely-causes coverage, the chance the true known cause is "
+                                  "listed (default 0.9)")
+    trainer = commands.add_parser("train-likely-causes", help="Generate incidents on the simulated cell, train and "
+                                  "calibrate the likely-causes model (CPU, about a minute)")
+    trainer.add_argument("--incidents", type=int, default=10000, help="Generated incident episodes (default 10000: "
+                         "60%% fit, 20%% calibrate, 20%% test)")
+    trainer.add_argument("--seed", type=int, default=0)
+    trainer.add_argument("--out", default="data/models/likely-causes", help="Model directory "
+                         "(default data/models/likely-causes)")
     setup = commands.add_parser("setup-model", help="Download the local model file once and check the local runtime serves it")
     setup.add_argument("--model", choices=MODELS, help=f"Model profile (default: EMBODIQ_MODEL or {DEFAULT_MODEL})")
     setup.add_argument("--models-dir", default=MODELS_DIR, help=f"Where model files are kept (default {MODELS_DIR})")
@@ -118,6 +131,12 @@ def main():
         parser.error("--port must be between 1 and 65535")
     logging.basicConfig(level=logging.WARNING)
     try:
+        if args.command == "train-likely-causes":
+            if not 100 <= args.incidents <= 100000:
+                parser.error("--incidents must be between 100 and 100000")
+            from .likely_causes import train
+            train(args.incidents, args.seed, args.out, log=lambda message: print(message, flush=True))
+            return
         if args.command == "setup-model":
             config = settings()
             raise SystemExit(setup_model(profile(args.model or config["model"]), args.models_dir,
@@ -137,7 +156,13 @@ def main():
                     load_scenario(args.fault_scenario)
                 except ScenarioError as error:
                     parser.error(str(error))
-                packaging = {"scenario_name": args.fault_scenario, "seed": args.seed, "run_seconds": args.run_seconds}
+                from .likely_causes import check_coverage
+                try:
+                    check_coverage(args.coverage)
+                except ValueError as error:
+                    parser.error(str(error))
+                packaging = {"scenario_name": args.fault_scenario, "seed": args.seed, "run_seconds": args.run_seconds,
+                             "likely_causes": {"model": args.likely_causes_model, "coverage": args.coverage}}
             asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds, packaging))
         elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario))

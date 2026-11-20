@@ -45,11 +45,14 @@ def evidence_id(identifier):
 
 
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
-                investigation_config=None, live_areas=None, truth_path=None, baseline=None, inference_path=None):
+                investigation_config=None, live_areas=None, truth_path=None, baseline=None, inference_path=None,
+                likely_causes=None):
     """`truth_path`: the packaging demo's injected-fault truth store. Only the scorecard reads it, and only after
     the run ended; until then /scorecard and /api/scorecard answer like an unknown route.
     `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
-    Deviations go to the inference store at `inference_path` (default beside the evidence file)."""
+    Deviations go to the inference store at `inference_path` (default beside the evidence file).
+    `likely_causes`: {"model": trained model directory, "coverage": 0.9} names the likely causes of each fault
+    incident episode on a server thread (`embodiq.likely_causes`), stored in the same inference store."""
     inference_path = inference_path or str(path) + ".inferences.sqlite"
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
@@ -58,6 +61,11 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     watch = Watch(workflow, investigations)
     from .baseline import Monitor, deviations_at
     monitor = Monitor(path, inference_path, baseline) if baseline else None
+    from .likely_causes import DEFAULT_COVERAGE, LikelyCauses, Worker, for_incident
+    namer = None
+    if likely_causes:
+        model = LikelyCauses(likely_causes["model"], likely_causes.get("coverage", DEFAULT_COVERAGE))
+        namer = Worker(workflow, path, inference_path, model)
     write_token = secrets.token_urlsafe(32)
 
     def live(params, areas):
@@ -110,6 +118,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                             payload['investigation'] = investigations.view(identifier)
                             payload['deviations'] = deviations_at(inference_path, payload.get('source'),
                                                                   payload.get('recorded_at'))
+                            payload['likely_causes'] = for_incident(inference_path, identifier)
                     self.json_response(200, payload)
                 except WorkflowError as error:
                     self.json_response(error.status, {"error": str(error)})
@@ -292,6 +301,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
         def server_close(self):
             if monitor:
                 monitor.close()
+            if namer:
+                namer.close()
             watch.close()
             investigations.close()
             super().server_close()
@@ -304,6 +315,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     watch.thread.start()
     if monitor:
         monitor.thread.start()
+    if namer:
+        namer.thread.start()
     return server
 
 

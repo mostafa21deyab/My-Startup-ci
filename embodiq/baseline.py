@@ -184,28 +184,27 @@ class Monitor:
     """Runs an Evaluator on a server thread, polling for new observations."""
 
     def __init__(self, evidence_path, inference_path, baseline, interval=0.25):
-        self.args, self.interval = (evidence_path, inference_path, baseline), interval
+        # Open the inference store here, not on the thread: other server threads (likely causes) open it too, and
+        # two first opens at once can find it locked.
+        self.evaluator, self.interval = Evaluator(evidence_path, inference_path, baseline), interval
         self.stopped, self.error = Event(), None
         self.thread = Thread(target=self.run, daemon=True, name="embodiq-baseline")
 
     def run(self):
-        evaluator = Evaluator(*self.args)
-        try:
-            while not self.stopped.is_set():
-                try:
-                    read = evaluator.step()
-                    self.error = None
-                except (sqlite3.Error, OSError) as error:
-                    read, self.error = 0, str(error)
-                if not read:
-                    self.stopped.wait(self.interval)
-        finally:
-            evaluator.close()
+        while not self.stopped.is_set():
+            try:
+                read = self.evaluator.step()
+                self.error = None
+            except (sqlite3.Error, OSError) as error:
+                read, self.error = 0, str(error)
+            if not read:
+                self.stopped.wait(self.interval)
 
     def close(self):
         self.stopped.set()
         if self.thread.is_alive():
             self.thread.join(timeout=10)
+        self.evaluator.close()
 
 
 def _number(value, unit):

@@ -194,9 +194,56 @@ def baseline_section(model_id, section_id, title):
     return section
 
 
+def likely_causes_section(run):
+    """For each injected fault, the likely causes named for its incident episode and whether they held its known
+    cause. Coverage, single-cause and two-or-fewer shares and misses count the trained known causes only; the
+    unfamiliar one (E) is never trained, so it is listed but not counted. Held-out measures come from the model."""
+    from .fault_scenarios import KNOWN_CAUSES
+    from .inferences import read_model
+    from .likely_causes import MODEL_ID, for_incident
+    rows, named = [], []
+    for fault in run.faults:
+        incident = run.matches[fault["id"]]
+        view = for_incident(run.inference_path, incident["id"]) if incident else None
+        trained = KNOWN_CAUSES[fault["cause"]].trained
+        letters = [c["cause"] for c in view["causes"]] if view else None
+        covered = fault["cause"] in letters if view and trained else None
+        if view and trained:
+            named.append((view, covered))
+        rows.append({"fault": fault["id"], "known_cause": fault["known_cause"],
+                     "trained": "Yes" if trained else "No (unfamiliar)",
+                     "incident_episode": incident["id"] if incident else None,
+                     "likely_causes": ("; ".join(c["name"] for c in view["causes"]) or "None reach the coverage")
+                     if view else None,
+                     "set_size": len(letters) if view else None,
+                     "result": None if covered is None else "Listed" if covered else "Missed"})
+    count = len(named)
+    share = (lambda n: round(100 * n / count, 1)) if count else (lambda n: None)
+    coverage = named[0][0]["coverage"] if named else None
+    model = read_model(run.inference_path, MODEL_ID, named[0][0]["model"]["version"]) if named else None
+    held = (model or {}).get("params", {}).get("measures") or {}
+    return {"id": "likely-causes", "title": "Likely causes: known cause listed for each incident episode",
+            "note": "Counts trained known causes only (A-D). Held-out values are the model's own test incidents "
+                    "(generated, never trained or calibrated on), at its training coverage.",
+            "measures": [measure("Coverage setting", round(coverage * 100) if coverage else None, "%"),
+                         measure("Incident episodes named (trained causes)", count),
+                         measure("Known cause listed", share(sum(c for _, c in named)), "%"),
+                         measure("Single cause", share(sum(v["set_size"] == 1 for v, _ in named)), "%"),
+                         measure("Two or fewer", share(sum(1 <= v["set_size"] <= 2 for v, _ in named)), "%"),
+                         measure("Misses", sum(not c for _, c in named)),
+                         measure("Held-out known cause listed", held.get("covered"), "%"),
+                         measure("Held-out single cause", held.get("single"), "%"),
+                         measure("Held-out two or fewer", held.get("two_or_fewer"), "%")],
+            "columns": [column("fault", "Injected fault"), column("known_cause", "Known cause"),
+                        column("trained", "Trained"), column("likely_causes", "Likely causes"),
+                        column("set_size", "Causes listed"), column("result", "Known cause")],
+            "rows": rows}
+
+
 SECTIONS = [incident_episodes,
             baseline_section("healthy-bands", "healthy-baseline", "Healthy baseline: deviations before incident "
-                                                                  "episodes")]
+                                                                  "episodes"),
+            likely_causes_section]
 
 
 def scorecard(truth_path, workflow, evidence_path, inference_path=None):
