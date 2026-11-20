@@ -283,13 +283,20 @@ def status(machine, spans, outages):
 
 
 def place(machines, config):
-    """(area, [(line, machines)]) in config order, then an Unassigned area by id. Sets each machine's area and line."""
+    """(area, [(line, machines)]) in config order, then an Unassigned area by id. Sets each machine's area and line.
+    A config entry is a machine id, or {"id", "name", "source_label"} to give the machine a display name and label."""
     by_id = {machine["id"]: machine for machine in machines}
     placed, areas = set(), []
     for area in config:
         lines = []
         for line in area["lines"]:
-            members = [by_id[name] for name in line["machines"] if name in by_id and name not in placed]
+            members = []
+            for entry in line["machines"]:
+                named = entry if isinstance(entry, dict) else {"id": entry}
+                machine = by_id.get(named["id"])
+                if machine is not None and named["id"] not in placed:
+                    machine.update({key: named[key] for key in ("name", "source_label") if named.get(key)})
+                    members.append(machine)
             placed.update(machine["id"] for machine in members)
             if members:
                 lines.append((line["name"], members))
