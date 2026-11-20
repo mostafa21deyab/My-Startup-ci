@@ -94,6 +94,9 @@ def main():
                              help="With --packaging: likely-causes confidence level setting (default 0.9). It is a "
                                   "target, not a measurement; the share measured on held-out generated incidents "
                                   "is shown beside it")
+    walkthrough.add_argument("--warning-threshold", type=float, default=0.5,
+                             help="With --packaging: chance of a timeout within 8 machine hours an early warning "
+                                  "needs, 0.1 to 0.9 (default 0.5)")
     trainer = commands.add_parser("train-likely-causes", help="Generate incidents on the simulated cell, train and "
                                   "calibrate the likely-causes model (CPU, about a minute)")
     trainer.add_argument("--incidents", type=int, default=10000, help="Generated incident episodes (default 10000: "
@@ -110,6 +113,10 @@ def main():
                                         "(4 MB, pinned revision) and fit their healthy limits")
     tspulse_setup.add_argument("--models-dir", help="Where the TSPulse files are kept "
                                "(default: EMBODIQ_TSPULSE_DIR or data/models/tspulse-r1)")
+    chronos_setup = commands.add_parser("setup-chronos", help="Download the Chronos-Bolt tiny forecast weights once "
+                                        "(35 MB, pinned revision; needs the chronos dependency group)")
+    chronos_setup.add_argument("--models-dir", help="Where the Chronos files are kept "
+                               "(default: EMBODIQ_CHRONOS_DIR or data/models/chronos-bolt-tiny)")
     args = parser.parse_args()
     if hasattr(args, "endpoint"):
         endpoint = urlparse(args.endpoint)
@@ -145,6 +152,9 @@ def main():
         if args.command == "setup-tspulse":
             from .setup_model import setup_tspulse
             raise SystemExit(setup_tspulse(args.models_dir))
+        if args.command == "setup-chronos":
+            from .setup_model import setup_chronos
+            raise SystemExit(setup_chronos(args.models_dir))
         if args.command == "setup-model":
             config = settings()
             raise SystemExit(setup_model(profile(args.model or config["model"]), args.models_dir,
@@ -169,9 +179,15 @@ def main():
                     check_confidence_level(args.confidence_level)
                 except ValueError as error:
                     parser.error(str(error))
+                from .early_warning import check_threshold
+                try:
+                    check_threshold(args.warning_threshold)
+                except ValueError as error:
+                    parser.error(str(error))
                 packaging = {"scenario_name": args.fault_scenario, "seed": args.seed, "run_seconds": args.run_seconds,
                              "likely_causes": {"model": args.likely_causes_model,
-                                               "confidence_level": args.confidence_level}}
+                                               "confidence_level": args.confidence_level},
+                             "warning_threshold": args.warning_threshold}
             asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds, packaging))
         elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario))

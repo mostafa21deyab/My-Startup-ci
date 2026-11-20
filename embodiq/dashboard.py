@@ -46,7 +46,7 @@ def evidence_id(identifier):
 
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
                 investigation_config=None, live_areas=None, truth_path=None, baseline=None, inference_path=None,
-                likely_causes=None, health=None):
+                likely_causes=None, health=None, early_warning=None):
     """`truth_path`: the packaging demo's injected-fault truth store. Only the scorecard reads it, and only after
     the run ended; until then /scorecard and /api/scorecard answer like an unknown route.
     `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
@@ -54,7 +54,10 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     Deviations and health scores go to the inference store at `inference_path` (default beside the evidence file).
     `likely_causes`: {"model": trained model directory, "confidence_level": 0.9} names the likely causes of each
     fault incident episode on a server thread (`embodiq.likely_causes`), stored in the same inference store. An
-    unfamiliar pattern shows the approved generic first-checks SOP from the procedure catalog, when one applies."""
+    unfamiliar pattern shows the approved generic first-checks SOP from the procedure catalog, when one applies.
+    `early_warning`: {"forecaster": Chronos or None (straight-line trend only), "threshold": 0.5, "sop": callable}
+    forecasts fault 104 on the pneumatic stations on a server thread (`embodiq.early_warning`); it names the likely
+    cause with the likely-causes model when that is set."""
     inference_path = inference_path or str(path) + ".inferences.sqlite"
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
@@ -65,20 +68,24 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     from .tspulse import Monitor as HealthMonitor, health_score_at
     monitors = ([Monitor(path, inference_path, baseline)] if baseline else []) + (
         [HealthMonitor(path, inference_path, health)] if health else [])
-    from .likely_causes import DEFAULT_CONFIDENCE_LEVEL, LikelyCauses, Worker, for_incident
+    from .likely_causes import DEFAULT_CONFIDENCE_LEVEL, SOURCES, LikelyCauses, Worker, for_incident
     from .unfamiliar import first_checks
     namer = None
     if likely_causes:
         model = LikelyCauses(likely_causes["model"],
                              likely_causes.get("confidence_level", DEFAULT_CONFIDENCE_LEVEL))
         namer = Worker(workflow, path, inference_path, model)
+    from . import early_warning as warning
+    if early_warning is not None:
+        options = {key: early_warning[key] for key in ("forecaster", "threshold", "sop") if key in early_warning}
+        monitors.append(warning.monitor(path, inference_path, options | {"likely_causes": namer and model}))
     write_token = secrets.token_urlsafe(32)
 
     def live(params, areas):
         minutes = params.get("minutes", str(WINDOW_MINUTES))
         if not minutes.isdecimal() or len(minutes) > 3:
             raise ValueError("Live window minutes must be a whole number")
-        return live_board(path, int(minutes), areas, inference_path)
+        return live_board(path, int(minutes), areas, inference_path, early_warning is not None)
 
     def change(params, areas):
         return investigate(path, params.get("machine", ""), params.get("at", ""), areas)
@@ -100,7 +107,9 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                 try:
                     if parsed.path == "/api/overview":
                         from .workspace import operations_overview
-                        payload = operations_overview(workflow, live_assessment(path, Path(path).exists()))
+                        payload = operations_overview(workflow, live_assessment(path, Path(path).exists()),
+                                                      warning.open_warnings(inference_path)
+                                                      if early_warning is not None else None)
                     elif parsed.path == "/api/agents":
                         payload = investigations.view() | {'watch': watch.view()}
                     elif parsed.path.startswith('/api/investigations/'):
@@ -130,6 +139,9 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                                     payload['response_plan']['applicable_procedures'])
                             payload['health_score'] = health_score_at(inference_path, payload.get('source'),
                                                                       payload.get('recorded_at'))
+                            if early_warning is not None and payload.get('source') in SOURCES:
+                                payload['early_warning'] = warning.for_incident(inference_path, payload,
+                                                                                payload['likely_causes'])
                     self.json_response(200, payload)
                 except WorkflowError as error:
                     self.json_response(error.status, {"error": str(error)})

@@ -223,10 +223,24 @@ def health_model():
     return health
 
 
+def forecaster():
+    """The local Chronos forecaster, or None (the early warning then runs on the straight-line trend only)."""
+    from .early_warning import ChronosForecaster, Unavailable, model_dir
+    try:
+        chronos = ChronosForecaster(model_dir())
+    except Unavailable as error:
+        print(f"Chronos early warning off, straight-line trend only: {error}", flush=True)
+        return None
+    print(f"Chronos early warning on: {chronos.title}, loaded from local files, beside the straight-line trend.",
+          flush=True)
+    return chronos
+
+
 async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60,
-                         likely_causes=None):
+                         likely_causes=None, warning_threshold=0.5):
     """`likely_causes`: {"model": trained model directory, "confidence_level": 0.9}. Without a trained model the
-    demo runs without likely causes and says how to train one."""
+    demo runs without likely causes and says how to train one. `warning_threshold`: the chance an early warning
+    needs."""
     scenario = load_scenario(scenario_name)  # fail before starting anything
     named = None
     if likely_causes:
@@ -265,7 +279,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(),
                                  inference_path=directory / "inferences.sqlite", likely_causes=named,
                                  procedure_catalog=directory / "procedures.json",
-                                 health=health_model())
+                                 health=health_model(),
+                                 early_warning={"forecaster": forecaster(), "threshold": warning_threshold})
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}"

@@ -103,3 +103,30 @@ def setup_tspulse(directory=None, hub=None, out=print):
         return 1
     out(f'✅ TSPulse ready; it scores on this machine from {directory}, with no network.')
     return 0
+
+
+def setup_chronos(directory=None, hub=None, out=print):
+    """Download the Chronos-Bolt tiny weights once at their pinned revision, check them and load them. Returns 0
+    when Chronos is ready to forecast on this machine, else 1. Every problem is reported."""
+    from . import early_warning
+    directory = early_warning.model_dir(directory)
+    hub = (hub or os.environ.get('EMBODIQ_MODEL_HUB') or HUB).rstrip('/')
+    out(f'Chronos early warning: {early_warning.REPO} at {early_warning.REVISION[:12]} (Apache-2.0)')
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, (size, sha256) in early_warning.FILES.items():
+        target = directory / name
+        if target.is_file() and target.stat().st_size == size and \
+                hashlib.sha256(target.read_bytes()).hexdigest() == sha256:
+            out(f'✅ Already present: {target}')
+            continue
+        file = SimpleNamespace(file=name, size=size, sha256=sha256, repo=early_warning.REPO,
+                               revision=early_warning.REVISION)
+        if not download(file, target, hub, out):
+            return 1
+    try:
+        early_warning.ChronosForecaster(directory)
+    except early_warning.Unavailable as reason:
+        out(f'❌ {reason}')
+        return 1
+    out(f'✅ Chronos ready; it forecasts on this machine from {directory}, with no network.')
+    return 0

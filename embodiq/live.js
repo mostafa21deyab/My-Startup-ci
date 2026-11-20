@@ -81,6 +81,16 @@
       score.title = 'Inference: ' + machine.health_score.inference;
       body.appendChild(score);
     }
+    if (machine.early_warning) {
+      var warning = machine.early_warning;
+      [['t-warn', warning.label], ['t-warn-detail', warning.detail], ['t-warn-detail', warning.cause]]
+        .forEach(function (part) {
+          if (!part[1]) return;
+          var line = el('span', part[0], part[1]);
+          line.title = 'Inference: ' + warning.inference;
+          body.appendChild(line);
+        });
+    }
     if (machine.show_strip) body.appendChild(strip(machine, window));
     node.appendChild(swatch);
     node.appendChild(body);

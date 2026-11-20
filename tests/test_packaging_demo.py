@@ -237,6 +237,8 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     measured = named["measured"]  # what the setting gave on held-out generated incidents, labelled apart
     assert f" Measured {measured['covered']:g}% on {measured['incidents']} held-out generated incidents." in log
     assert "An inference from the evidence, not a confirmed cause." in log
+    # The early warning says which path runs: Chronos beside the straight-line trend, or the trend alone.
+    assert re.search(r"^Chronos early warning (on: Chronos-Bolt tiny|off, straight-line trend only: )", log, re.M)
     assert "likelyCausesSection" in shown["/workspace.js"]
 
     # The injected-fault truth is never shown while the run is live, and never stored with evidence, workflow or
