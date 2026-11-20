@@ -117,3 +117,54 @@ Evidence already present when a dataset is attached to the workspace. It remains
 
 **Automatic investigation allowance**:
 The total number of new live incident episodes the team has permitted the investigator to attempt automatically. A failed or interrupted attempt still uses that allowance; it does not imply a completed report or a financial spending limit.
+
+**Simulated packaging cell**:
+A fictional cell of an infeed conveyor, a pneumatic pusher, a pneumatic case sealer and the simulated robot as palletizer, all on one shared air line. Its injected faults are experimental input, not evidence about a real machine.
+
+**Healthy baseline**:
+The range of a signal's behavior during known-healthy operation, for a stated operating condition such as line speed. Leaving it is a deviation, not a fault and not a cause.
+_Avoid_: Normal (unqualified)
+
+**Known cause**:
+A physical cause named as a component and a failure, such as "pusher P1 · fitting leak", that Embodiq can list among likely causes and that people pick when recording a confirmed cause.
+_Avoid_: Failure code
+
+**Likely causes**:
+The short list of physical causes the evidence supports for one incident episode, with a stated confidence that the true cause is in the list. It is an inference, never an observation or a confirmed cause.
+_Avoid_: Diagnosis, root cause
+
+**Unfamiliar pattern**:
+Evidence for an incident episode that resembles neither a known cause nor any case. It means Embodiq has no basis to name a cause, not that the cause is new.
+_Avoid_: Unknown fault, new fault
+
+**Early warning**:
+A forecast that a known kind of incident is likely within a stated horizon, such as "timeouts likely within 4 h". Like any forecast, it is an inference.
+_Avoid_: Alarm, prediction
+
+**Incident explanation**:
+A plain-language account of one incident episode, in the team's chosen language, written only from its evidence, likely causes and incident checklist. Every statement cites evidence; it adds no facts of its own.
+_Avoid_: Diagnosis, AI answer
+
+**Confirmed cause**:
+The physical cause or causes, and the fix, that a named member of the response team recorded after the machine was checked or fixed. It is a human record and may differ from the likely causes; incident resolution does not require one. A mistaken one is corrected by a new linked record, never overwritten.
+_Avoid_: Diagnosis, label, ground truth
+
+**Case**:
+A past incident episode with a confirmed cause, kept so later episodes can be compared with it. An episode resolved without a confirmed cause is not a case.
+
+**Case match**:
+An inference that a new incident episode's evidence closely resembles a case. It points to that case's confirmed cause; it does not confirm the new episode's cause.
+_Avoid_: Confirmed diagnosis
+
+**Similar episode**:
+A past incident episode whose evidence resembles the current one but that has no confirmed cause. It is shown as context ("no cause found last time"), never as a case match.
+
+**Recurrence**:
+A new incident episode that resembles a case and starts soon after that case's fix. It suggests the fix did not hold; it does not establish that the confirmed cause was wrong.
+
+**Injected fault**:
+The fault the simulated packaging cell was scripted to produce. It is the experiment's ground truth, hidden while the incident is handled and used only to score Embodiq afterwards.
+_Avoid_: Confirmed cause
+
+**Fault scenario**:
+A scripted, repeatable sequence of injected faults that the simulated packaging cell plays, such as "air leak, then valve sticking twice". The presenter picks one before a run; no fault is injected by hand during it.
