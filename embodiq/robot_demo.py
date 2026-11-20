@@ -73,8 +73,8 @@ class DemoRobot(Thread):
 class Recorder:
     """`embodiq collect-mqtt` as the robot's Primary Host, in its own process so it can really restart."""
 
-    def __init__(self, database, broker, log):
-        self.command = [sys.executable, "-m", "embodiq", "collect-mqtt", "--broker", broker, "--source", "robot-sim",
+    def __init__(self, database, broker, log, source="robot-sim"):
+        self.command = [sys.executable, "-m", "embodiq", "collect-mqtt", "--broker", broker, "--source", source,
                         "--db", str(database), "--allow-publish", "state", "--allow-publish", "rebirth",
                         "--host-id", HOST_ID, "--username", HOST_LOGIN[0], "--password", HOST_LOGIN[1]]
         self.log, self.process = log, None

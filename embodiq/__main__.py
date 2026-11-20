@@ -76,6 +76,14 @@ def main():
                              "over a local Mosquitto broker (needs mosquitto installed)")
     walkthrough.add_argument("--step-seconds", type=positive, default=20.0,
                              help="With --with-robot: seconds each step is held for viewing (default 20, about two minutes)")
+    walkthrough.add_argument("--packaging", action="store_true", help="Simulated packaging cell playing a seeded "
+                             "fault scenario on the live board (needs mosquitto installed)")
+    walkthrough.add_argument("--fault-scenario", default="air-leak",
+                             help="With --packaging: a built-in fault scenario name or a scenario JSON file "
+                                  "(default air-leak; built in: air-leak, healthy)")
+    walkthrough.add_argument("--seed", type=int, help="With --packaging: seed for the run (default: the scenario's)")
+    walkthrough.add_argument("--run-seconds", type=positive, default=60.0,
+                             help="With --packaging: real seconds the scenario's machine time plays in (default 60)")
     args = parser.parse_args()
     if hasattr(args, "endpoint"):
         endpoint = urlparse(args.endpoint)
@@ -106,7 +114,19 @@ def main():
             from .demo import demo
             if args.with_robot and args.live_investigation:
                 parser.error("--with-robot does not use the investigator; run it without --live-investigation")
-            asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds))
+            packaging = None
+            if args.packaging:
+                if args.with_robot or args.live_investigation:
+                    parser.error("--packaging runs on its own; drop --with-robot and --live-investigation")
+                if not 1 <= args.run_seconds <= 3600:
+                    parser.error("--run-seconds must be between 1 and 3600")
+                from .fault_scenarios import ScenarioError, load_scenario
+                try:
+                    load_scenario(args.fault_scenario)
+                except ScenarioError as error:
+                    parser.error(str(error))
+                packaging = {"scenario_name": args.fault_scenario, "seed": args.seed, "run_seconds": args.run_seconds}
+            asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds, packaging))
         elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario))
         elif args.command == "broker":

@@ -1,0 +1,148 @@
+"""`embodiq demo --packaging`: the simulated packaging cell plays the air-leak fault scenario, observed through the
+demo's public HTTP API against real processes (OPC UA servers and collectors, Mosquitto, the MQTT recorder, the
+simulated robot and the dashboard)."""
+
+import base64
+import json
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from urllib.request import urlopen
+
+from embodiq.truth import read_run
+
+# Words that would give the injected fault away. None may appear in a page or API response while the run is live.
+MARKERS = ("leak", "fitting", "p1-f2", "air-leak", "injected", "scenario")
+STATIONS = {"infeed-sim": "Infeed conveyor C1", "pusher-sim": "Pusher P1", "sealer-sim": "Case sealer S1",
+            "air-line-sim": "Air line · compressor header", "palletizer-sim": "Palletizer robot R1"}
+PNEUMATIC = {"Running", "FaultCode", "ValveCommand", "ExtendedSensor", "RetractedSensor", "StrokeTime",
+             "LineSpeed", "CycleCount"}
+
+
+def fetch(url, route):
+    with urlopen(url + route, timeout=10) as response:
+        return response.read().decode()
+
+
+def get(url, route):
+    return json.loads(fetch(url, route))
+
+
+def visible(value):
+    """What a page could show: drop raw encoded bytes (base64/hex fields), which no reader sees as text."""
+    if isinstance(value, dict):
+        return {k: visible(v) for k, v in value.items() if not k.endswith(("_base64", "_hex"))}
+    if isinstance(value, list):
+        return [visible(v) for v in value]
+    return value
+
+
+def wait_for(output, process, text, seconds):
+    deadline = time.monotonic() + seconds
+    while text not in output.read_text():
+        assert process.poll() is None, output.read_text() + process.stderr.read()
+        assert time.monotonic() < deadline, f"no {text!r} in time:\n" + output.read_text()
+        time.sleep(0.1)
+
+
+def everything_shown(url):
+    """Every page and API response a viewer can reach in this demo, as text."""
+    shown = {route: fetch(url, route) for route in ("/", "/evidence", "/live", "/investigate", "/workspace.js", "/workspace.css",
+                                                     "/live.js", "/investigate.js", "/board.js")}
+    for route in ("/api/live", "/api/evidence", "/api/workspace", "/api/timeline?limit=2000", "/api/incidents",
+                  "/api/overview", "/api/agents", "/api/procedures"):
+        shown[route] = json.dumps(visible(get(url, route)))
+    board = get(url, "/api/live")
+    for incident in get(url, "/api/incidents")["incidents"]:
+        detail = get(url, f"/api/incidents/{incident['id']}")
+        shown[f"/api/incidents/{incident['id']}"] = json.dumps(visible(detail))
+    for machine in board["machines"]:
+        for change in machine["strip"][-3:]:
+            route = f"/api/investigate?machine={machine['id']}&at={change['changed_at'].replace('+', '%2B')}"
+            shown[route] = json.dumps(visible(get(url, route)))
+    for row in get(url, "/api/evidence")["recent"]:
+        shown[f"/api/observations/{row['id']}"] = json.dumps(visible(get(url, f"/api/observations/{row['id']}")))
+    return shown
+
+
+def stored_text(path):
+    """Every text value in an SQLite file (blobs are raw protocol bytes, decoded nowhere as words)."""
+    with sqlite3.connect(path) as db:
+        tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        return " ".join(str(value) for table in tables for row in db.execute(f'SELECT * FROM "{table}"')
+                        for value in row if isinstance(value, str))
+
+
+def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_fault(tmp_path):
+    output = tmp_path / "demo.log"
+    with output.open("w") as out:
+        process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--run-seconds", "32",
+                                    "--duration", "2"], stdout=out, stderr=subprocess.PIPE, text=True)
+        try:
+            wait_for(output, process, "Step 3", 120)
+            log = output.read_text()
+            url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", log)[1]
+            board, evidence, incidents = get(url, "/api/live"), get(url, "/api/evidence"), get(url, "/api/incidents")
+            shown = everything_shown(url)
+            live_while_checked = "Run ended" not in output.read_text()
+            wait_for(output, process, "Demo stopped", 60)
+            _, errors = process.communicate(timeout=30)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    log = output.read_text()
+    assert process.returncode == 0, errors
+    assert "Traceback" not in errors
+    assert [line.split(":")[0] for line in log.splitlines() if line.startswith("Step ")] == [
+        "Step 1", "Step 2", "Step 3"]
+
+    # The four stations and the air line are on the live board, placed and named by the static area config.
+    machines = {m["id"]: m for m in board["machines"]}
+    assert {m: machines[m]["name"] for m in STATIONS} == STATIONS
+    assert {(m["area"], m["line"]) for m in machines.values()} == {("Packaging", "Cell 1")}
+    assert machines["palletizer-sim"]["source_kind"] == "sparkplug"
+    # Fault 104 on the pusher is Faulted; the cell stopped around it (Stopped); the air line keeps running.
+    assert (machines["pusher-sim"]["reported_state"], machines["pusher-sim"]["fault_code"]) == ("Faulted", 104)
+    assert {machines[m]["reported_state"] for m in ("infeed-sim", "sealer-sim", "palletizer-sim")} == {"Stopped"}
+    assert machines["air-line-sim"]["reported_state"] == "Running"
+    assert all(m["reporting_status"] == "Reporting" for m in machines.values())
+
+    # Pneumatic stations report their signals (the sealer has no inlet pressure sensor); the header pressure too.
+    signals = {}
+    for row in evidence["latest"]:
+        signals.setdefault(row["source"], set()).add(row["signal"])
+    assert signals["pusher-sim"] == PNEUMATIC | {"InletPressure"}
+    assert signals["sealer-sim"] == PNEUMATIC
+    assert signals["air-line-sim"] == {"Running", "FaultCode", "HeaderPressure"}
+    assert {"Running", "FaultCode", "LineSpeed", "CycleCount"} == signals["infeed-sim"]
+    stroke = next(r for r in evidence["latest"] if r["source"] == "pusher-sim" and r["signal"] == "StrokeTime")
+    assert json.loads(stroke["value_json"]) > 1000
+
+    # Fault 104 opened a live incident episode in the existing workspace, for the pusher only.
+    faults = [i for i in incidents["incidents"] if i["kind"] == "fault"]
+    assert [(i["source"], i["title"], i["origin"]) for i in faults] == [
+        ("pusher-sim", "Fault code 104 reported", "live")]
+    assert faults[0]["asset_name"] == "Pusher P1"
+    assert incidents["notifications"]
+
+    # The injected fault is never shown while the run is live, and never stored with evidence or workflow data.
+    assert live_while_checked, "the checks must run while the run is still live"
+    for route, text in shown.items():
+        for marker in MARKERS:
+            assert marker not in text.lower(), (route, marker)
+    directory = Path(re.search(r"Owned demo data/config: (\S+)", log)[1])
+    for name in ("evidence.sqlite", "workflow.sqlite"):
+        text = stored_text(directory / name).lower()
+        assert not [m for m in MARKERS if m in text], name
+
+    # After the run ended the scorecard can read the truth: the leak began at its scripted onset.
+    truth = read_run(directory / "truth.sqlite")
+    assert truth["scenario"]["name"] == "air-leak" and truth["run_seconds"] == 32
+    [injected] = truth["injected_faults"]
+    assert (injected["id"], injected["known_cause"], injected["component"]) == (
+        "A1", "pusher · fitting leak", "fitting P1-F2")
+    assert injected["began_machine_hours"] >= injected["onset_hours"] == 10
