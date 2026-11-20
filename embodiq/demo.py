@@ -66,13 +66,17 @@ async def ready(check, task, exit_event, timeout=15):
     raise RuntimeError('Demo did not receive the required real collected reports before its readiness deadline')
 
 
-async def demo(live_investigation=False, duration=None, with_robot=False, step_seconds=20.0):
+async def demo(live_investigation=False, duration=None, with_robot=False, step_seconds=20.0, packaging=None):
+    """`packaging`: options for the simulated packaging cell ({"scenario_name", "seed", "run_seconds"})."""
     exit_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for name in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(name, exit_event.set)
     try:
-        if with_robot:
+        if packaging is not None:
+            from .packaging_demo import packaging_demo
+            await packaging_demo(duration, exit_event, **packaging)
+        elif with_robot:
             from .robot_demo import robot_demo
             await robot_demo(duration, step_seconds, exit_event)
         else:

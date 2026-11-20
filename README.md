@@ -36,6 +36,8 @@ Open its printed URL. The command owns a real fictional simulator, collector and
 
 For the conveyor plus a fictional MQTT/Sparkplug B robot, run `uv run python -m embodiq demo --with-robot` (needs `mosquitto` installed). In about two minutes it shows both machines on one timeline, a robot fault next to a conveyor stop with the no-causal-link caveat, a robot-only gap, rebirth recovery, and held data arriving late after Embodiq restarts. See the [robot demo walkthrough and M4 learning note](docs/CONNECTIVITY-025.md).
 
+For the simulated packaging cell, run `uv run python -m embodiq demo --packaging` (needs `mosquitto`). It plays a seeded fault scenario: about 48 h of machine time in about 60 s, until the pusher reports fault 104 and opens an incident episode. Options: `--fault-scenario` (built in: `air-leak`, `healthy`; or a JSON file), `--seed`, `--run-seconds`. Injected faults go only to `truth.sqlite` in the demo directory, readable after the run ends.
+
 The separate-process commands below are useful when inspecting collection independently.
 
 Terminal 1 — start the simulated conveyor:

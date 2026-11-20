@@ -14,8 +14,8 @@ HEARTBEAT_INTERVAL = 2
 
 
 class EvidenceHandler:
-    def __init__(self, store, source, endpoint, session_id):
-        self.store, self.source, self.endpoint = store, source, endpoint
+    def __init__(self, store, source, endpoint, session_id, namespace=NAMESPACE):
+        self.store, self.source, self.endpoint, self.namespace = store, source, endpoint, namespace
         self.failure = None
         self.status_failure = None
         self.session_id = session_id
@@ -24,7 +24,7 @@ class EvidenceHandler:
         received_at = utc_now()
         try:
             value = data.monitored_item.Value
-            self.store.observe(self.source, self.endpoint, NAMESPACE, node.nodeid.to_string(),
+            self.store.observe(self.source, self.endpoint, self.namespace, node.nodeid.to_string(),
                                str(node.nodeid.Identifier), value, received_at, self.session_id)
             if value.StatusCode is not None and value.StatusCode.value & 0xC80 == 0x480:
                 self.store.diagnostic(self.source, self.endpoint, "queue_overflow",
@@ -44,7 +44,8 @@ async def pause(stop, seconds):
         pass
 
 
-async def collect(path, endpoint=ENDPOINT, source="conveyor-sim", stop=None):
+async def collect(path, endpoint=ENDPOINT, source="conveyor-sim", stop=None, namespace=NAMESPACE, signals=SIGNALS):
+    """Subscribe to `signals` (names in `namespace`) on one OPC UA endpoint; the defaults are the conveyor's."""
     stop = stop or asyncio.Event()
     store = Store(path)
     session_id = None
@@ -52,15 +53,15 @@ async def collect(path, endpoint=ENDPOINT, source="conveyor-sim", stop=None):
         store.diagnostic(source, endpoint, "collector_started", "Coverage starts with delivered observations.")
         while not stop.is_set():
             session_id = uuid4().hex
-            handler = EvidenceHandler(store, source, endpoint, session_id)
+            handler = EvidenceHandler(store, source, endpoint, session_id, namespace)
             store.diagnostic(source, endpoint, "connection_started", "Awaiting a monitored subscription.", session_id)
             try:
                 async with Client(endpoint, timeout=2, watchdog_intervall=0.5) as client:
-                    namespace = await client.get_namespace_index(NAMESPACE)
+                    index = await client.get_namespace_index(namespace)
                     subscription = await client.create_subscription(100, handler)
-                    for name in SIGNALS:
+                    for name in signals:
                         await subscription.subscribe_data_change(
-                            client.get_node(ua.NodeId(name, namespace)),
+                            client.get_node(ua.NodeId(name, index)),
                             queuesize=100, sampling_interval=50)
                     store.diagnostic(source, endpoint, "subscribed",
                                      "100 ms requested publishing; 50 ms sampling; queue 100 per signal. "

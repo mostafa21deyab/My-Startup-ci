@@ -1,0 +1,7 @@
+{
+  "name": "healthy",
+  "title": "No fault: the cell runs healthy for the whole run",
+  "machine_hours": 48,
+  "seed": 45,
+  "faults": []
+}

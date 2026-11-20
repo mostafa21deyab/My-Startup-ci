@@ -133,3 +133,17 @@ def test_unconfigured_machines_go_to_unassigned_and_a_starting_board_counts_zero
     assert board["areas"] == []
     assert board["totals"] == {"reported_state": {"Faulted": 0, "Stopped": 0, "Running": 0, "Unknown": 0},
                                "reporting_status": {"Reporting": 0, "Quiet": 0, "Silent": 0, "Not listening": 0}}
+
+
+def test_the_area_config_can_name_a_machine_and_its_source_label(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.sqlite"
+    clock = Clock(monkeypatch, CONNECTED_AT)
+    record(path, clock, conveyor=[(EARLY, "Running", True), (EARLY, "FaultCode", 0)], robot=[(EARLY, "picking", 0)])
+    clock.at("2026-11-05T10:00:02+00:00")
+    areas = [{"name": "Packaging", "lines": [{"name": "Cell 1", "machines": [
+        {"id": "sim", "name": "Pusher P1", "source_label": "Pusher · OPC UA"}, "robot-sim"]}]}]
+    with dashboard(path, live_areas=areas) as url:
+        board = live(url)
+    assert [(m["id"], m["name"], m["source_label"]) for m in board["machines"]] == [
+        ("sim", "Pusher P1", "Pusher · OPC UA"), ("robot-sim", "robot-sim", "Robot · Sparkplug B over MQTT")]
+    assert board["areas"][0]["lines"] == [{"name": "Cell 1", "machines": ["sim", "robot-sim"]}]
