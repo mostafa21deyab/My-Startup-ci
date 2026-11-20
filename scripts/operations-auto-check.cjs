@@ -1,4 +1,4 @@
-// Explicit external-provider-fixture browser QA; never point this at a live provider.
+// Automatic-mode browser QA against a test-owned dashboard and a small fake local model.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright');
@@ -12,7 +12,7 @@ const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright'
   const errors = []; page.on('pageerror',error => errors.push(error.message));
   try {
     const agents = await (await page.request.get(base+'/api/agents')).json();
-    assert.equal(agents.environment,'local_provider_fixture');
+    assert.equal(agents.environment,'local_runtime');
     assert.equal(agents.watch.automatic,true); assert.equal(agents.watch.limit,1);
     await page.goto(base+'/?view=notifications');
     await page.locator('.notification').first().waitFor({timeout:30000});

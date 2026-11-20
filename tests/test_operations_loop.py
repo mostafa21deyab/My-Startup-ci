@@ -5,7 +5,7 @@ import pytest
 
 from embodiq.store import Store, utc_now
 from test_incidents import application, get, post, report
-from test_agent_runs import provider, message, final_report, wait_run
+from test_agent_runs import provider, message, final_report, wait_run, manifest, calls
 from test_checklists import CONFIG
 
 CONFIG = {"assets": [CONFIG["assets"][0] | {"stakeholders": ["Operators", "Maintenance"]}]}
@@ -46,7 +46,7 @@ def test_watch_is_explicit_defaults_off_and_detects_without_browser_or_provider(
             assert len(get(url)['notifications']) == 2
 
 
-@pytest.mark.parametrize("failure", ["auth", "invalid_citation"])
+@pytest.mark.parametrize("failure", ["runtime_error", "invalid_citation"])
 def test_automatic_attempt_is_facts_first_once_and_budget_survives_failure_and_restart(tmp_path, failure):
     import json
     from threading import Event
@@ -57,9 +57,9 @@ def test_automatic_attempt_is_facts_first_once_and_budget_survives_failure_and_r
     def respond(body, number):
         entered.set()
         release.wait(3)
-        if failure == 'auth':
-            return 401, {'error': {'message': 'fixture authentication failure'}}
-        result = final_report(json.loads(body['input'][0]['content']))
+        if failure == 'runtime_error':
+            return 500, {'error': {'message': 'fixture runtime failure'}}
+        result = final_report(manifest(body))
         result['findings'][0]['evidence_ids'] = [999999]
         return 200, message(result)
     with closing(Store(path)) as store, provider(respond) as (config, requests):
@@ -153,28 +153,24 @@ async def test_real_collected_fault_to_report_checklist_team_recovery_and_reopen
     path, workflow = tmp_path / 'real.sqlite', tmp_path / 'workflow.sqlite'
     catalog, procedures = catalog_file(tmp_path)
     entered, release = Event(), Event()
-    manifest = {}
+    frozen = {}
     def respond(body, number):
         if number == 1:
-            manifest.update(json.loads(body['input'][0]['content']))
+            frozen.update(manifest(body))
             entered.set()
             release.wait(5)
-            procedure = manifest['procedures'][0]
-            return 200, {'status': 'completed', 'output': [
-                {'type': 'function_call', 'call_id': 'incident', 'name': 'read_incident',
-                 'arguments': json.dumps({'incident_id': manifest['id']})},
-                {'type': 'function_call', 'call_id': 'evidence', 'name': 'read_evidence',
-                 'arguments': json.dumps({'reference_id': manifest['references'][0]['id']})},
-                {'type': 'function_call', 'call_id': 'procedure', 'name': 'read_procedure',
-                 'arguments': json.dumps({'procedure_id': procedure['id'], 'procedure_version': procedure['version'],
-                                          'source_signature': procedure['source_signature']})}]}
-        outputs = {entry['call_id']: json.loads(entry['output']) for entry in body['input'] if entry.get('type') == 'function_call_output'}
+            procedure = frozen['procedures'][0]
+            return 200, calls(('incident', 'read_incident', {'incident_id': frozen['id']}),
+                              ('evidence', 'read_evidence', {'reference_id': frozen['references'][0]['id']}),
+                              ('procedure', 'read_procedure', {'procedure_id': procedure['id'], 'procedure_version': procedure['version'],
+                                                               'source_signature': procedure['source_signature']}))
+        outputs = {entry['tool_call_id']: json.loads(entry['content']) for entry in body['messages'] if entry['role'] == 'tool'}
         assert outputs['evidence']['report']['decoded_datavalue']['value'] == 42
-        assert outputs['incident']['id'] == manifest['id']
+        assert outputs['incident']['id'] == frozen['id']
         assert outputs['procedure']['steps'][0]['id'] == 'review-report'
-        result = final_report(manifest)
+        result = final_report(frozen)
         result['findings'][0]['text'] = 'The fictional source reported fault code 42.'
-        proc = manifest['procedures'][0]
+        proc = frozen['procedures'][0]
         result['proposed_steps'] = [{'procedure_id': proc['id'], 'procedure_version': proc['version'],
             'source_signature': proc['source_signature'], 'step_id': 'review-report'}]
         return 200, message(result)
@@ -208,7 +204,7 @@ async def test_real_collected_fault_to_report_checklist_team_recovery_and_reopen
                     await eventually(lambda: get(url, '/api/investigations/' + run_id)['status'] == 'completed')
                     run = get(url, '/api/investigations/' + run_id)
                     assert run['tool_calls'] == 3 and run['rounds'] == 2
-                    assert run['environment'] == 'local_provider_fixture'
+                    assert run['environment'] == 'local_runtime'
                     assert run['result']['proposed_steps'][0]['state'] == 'awaiting_human_action'
                     assert {item['id'] for item in get(url)['notifications']} == notification_ids
                     detail = get(url, '/api/incidents/' + identifier)
@@ -236,7 +232,7 @@ async def test_real_collected_fault_to_report_checklist_team_recovery_and_reopen
                     assert detail['status'] == 'acknowledged'
                     assert detail['response_plan']['checklist']['progress'] == {'complete': 1, 'total': 2}
                     post(url, route + '/transition', {'version': detail['version'], 'actor': 'Bo', 'status': 'resolved', 'note': 'Reviewed fictional source; cause remains unresolved'})
-                    assert len(requests) == 2  # one job, two real Responses exchanges; coverage exceeds allowance
+                    assert len(requests) == 2  # one job, two local model exchanges; coverage exceeds allowance
                     retained = get(url, detail['references'][0]['url'])
                     assert retained['report']['decoded_datavalue']['value'] == 42
                     stop.set()
@@ -292,7 +288,7 @@ def test_automatic_active_run_is_interrupted_on_shutdown_and_not_retried(tmp_pat
         entered.set()
         release.wait(4)
         import json
-        return 200, message(final_report(json.loads(body['input'][0]['content'])))
+        return 200, message(final_report(manifest(body)))
     with closing(Store(path)) as store, provider(respond) as (config, requests):
         report(store, 0)
         with application(path, workflow, investigation_config=config | {'max_pending': 1}, workspace_config=CONFIG) as url:
@@ -316,7 +312,7 @@ def test_automatic_active_run_is_interrupted_on_shutdown_and_not_retried(tmp_pat
 
 
 @pytest.mark.parametrize("stop_mode", ["duration", "interrupt"])
-def test_keyless_demo_owns_fresh_paths_ports_and_ignores_inherited_provider_settings(tmp_path, stop_mode):
+def test_keyless_demo_owns_fresh_paths_ports_and_ignores_inherited_model_settings(tmp_path, stop_mode):
     import json
     import os
     from pathlib import Path
@@ -325,7 +321,7 @@ def test_keyless_demo_owns_fresh_paths_ports_and_ignores_inherited_provider_sett
     import subprocess
     import sys
     from urllib.parse import urlsplit
-    environment = os.environ | {'OPENAI_API_KEY': 'test-only-inherited-value', 'EMBODIQ_OPENAI_MODEL': 'test-only-model'}
+    environment = os.environ | {'EMBODIQ_MODEL_URL': 'http://127.0.0.1:9/test-only-inherited-value'}
     if stop_mode == 'duration':
         result = subprocess.run([sys.executable, '-m', 'embodiq', 'demo', '--duration', '.2'],
             env=environment, capture_output=True, text=True, timeout=25)
@@ -350,7 +346,7 @@ def test_keyless_demo_owns_fresh_paths_ports_and_ignores_inherited_provider_sett
         result = SimpleNamespace(returncode=process.returncode, stdout=output.read_text(), stderr=errors.read_text())
         assert 'CancelledError' not in result.stderr and 'Traceback' not in result.stderr
     assert result.returncode == 0, result.stderr
-    assert 'Investigator: Not configured' in result.stdout
+    assert 'Investigator: off' in result.stdout
     assert 'test-only-inherited-value' not in result.stdout + result.stderr
     directory = Path(re.search(r'Owned demo data/config: (.+)', result.stdout)[1])
     workspace = json.loads((directory / 'workspace.json').read_text())

@@ -1,4 +1,4 @@
-"""One owned, keyless-by-default fictional conveyor walkthrough."""
+"""One owned fictional conveyor walkthrough; the local model investigator is off by default."""
 import asyncio
 from contextlib import AsyncExitStack
 import json
@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 
 from .collector import collect
 from .dashboard import make_server
+from .local_model import LocalModel, settings
 from .simulator import conveyor, update
 
 
@@ -22,6 +23,18 @@ def request(url, route, body=None):
         headers = {'Content-Type': 'application/json', 'X-Embodiq-Token': token, 'Origin': url}
     with urlopen(Request(url + route, None if body is None else json.dumps(body).encode(), headers), timeout=10) as response:
         return json.load(response)
+
+
+def local_model_ready():
+    """Fail before the walkthrough starts when the configured local runtime or model is missing."""
+    config = settings()
+    model = LocalModel(config['base_url'], config['model'])
+    state = model.status()
+    hint = f'uv run python -m embodiq setup-model --model {model.profile.id}'
+    if state['runtime'] != 'ready':
+        raise ValueError(f"{state['error'].split(';')[0]}. Live investigation needs the local model; run: {hint}")
+    if state['model'] != 'ready':
+        raise ValueError(f'Local model runtime at {model.url} does not serve {model.served_name}. Run: {hint}')
 
 
 class DemoStopped(Exception):
@@ -104,8 +117,8 @@ async def _demo(live_investigation, duration, exit_event):
         stop = asyncio.Event()
         task = asyncio.create_task(collect(source, endpoint, stop=stop))
         try:
-            if live_investigation and request(url, '/api/agents')['availability'] != 'configured':
-                raise ValueError('Live investigation requires privately configured OPENAI_API_KEY and explicit EMBODIQ_OPENAI_MODEL. Use the default keyless demo without --live-investigation.')
+            if live_investigation:
+                await asyncio.to_thread(local_model_ready)
             await ready(lambda: request(url, '/api/overview')['assets'][0]['machine']['state'] == 'running', task, exit_event)
             # Real token-checked action attaches a baseline before the intended fault.
             await asyncio.to_thread(request, url, '/api/watch', {'enabled': True, 'automatic': live_investigation, 'limit': 1})
@@ -114,14 +127,25 @@ async def _demo(live_investigation, duration, exit_event):
             print(f'\nFictional conveyor walkthrough: {url}/?view=overview', flush=True)
             print('Open Notifications → the fault incident → Plans. Enter a local actor label, inspect the fictional approved source, create a shared checklist and complete its first review step.', flush=True)
             print('Exercise: after the reported fault clears, explain why the incident and remaining checklist steps still need a human response. Record your outcome note before resolving.', flush=True)
-            print('Investigator: real bounded automatic mode (1 total attempt).' if live_investigation else 'Investigator: Not configured. This keyless walkthrough makes no provider calls and contains no canned model report.', flush=True)
+            agents = request(url, '/api/agents')
+            print(f"Investigator: local model {agents['model']} on this machine, bounded automatic mode (1 total attempt)."
+                  if live_investigation else 'Investigator: off. This walkthrough makes no model calls and contains no canned model report.', flush=True)
             print(f'Owned demo data/config: {directory}\nCtrl-C stops only this demo; its evidence remains available.', flush=True)
             started = asyncio.get_running_loop().time()
-            recovered = False
+            recovered, reported = False, not live_investigation
             while not exit_event.is_set() and (duration is None or asyncio.get_running_loop().time() - started < duration):
                 if task.done():
                     await task
                     raise RuntimeError('Demo collector stopped unexpectedly')
+                if not reported:
+                    runs = (await asyncio.to_thread(request, url, '/api/agents'))['runs']
+                    finished = [run for run in runs if run['status'] not in ('queued', 'running')]
+                    if finished:
+                        reported = True
+                        run = finished[0]
+                        print(f"Investigation completed by local model {agents['model']}. Review its report in the incident."
+                              if run['status'] == 'completed' else
+                              f"Investigation {run['status']}: {run.get('error') or 'no report accepted'}", flush=True)
                 if not recovered and asyncio.get_running_loop().time() - started >= 12:
                     await update(nodes, 8)
                     recovered = True

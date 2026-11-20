@@ -7,6 +7,8 @@ from urllib.parse import urlparse
 
 from .collector import collect
 from .dashboard import serve
+from .local_model import DEFAULT_MODEL, MODELS, profile, settings
+from .setup_model import MODELS_DIR, setup_model
 from .mqtt_recorder import HOST_ID, REORDER_TIMEOUT
 from .publish_gate import KINDS
 from .robot import SCENARIOS as ROBOT_SCENARIOS
@@ -69,8 +71,8 @@ def main():
         command.add_argument("--broker", default="127.0.0.1:1883", help="Loopback broker HOST:PORT")
         command.add_argument("--username", default=user)
         command.add_argument("--password", default=user + "-demo", help="Demo credential from examples/mosquitto")
-    walkthrough = commands.add_parser("demo", help="One owned fictional simulator/collector/workspace walkthrough (keyless by default)")
-    walkthrough.add_argument("--live-investigation", action="store_true", help="Explicit opt-in to the privately configured real provider, with one automatic attempt")
+    walkthrough = commands.add_parser("demo", help="One owned fictional simulator/collector/workspace walkthrough (investigator off by default)")
+    walkthrough.add_argument("--live-investigation", action="store_true", help="Explicit opt-in to the local model investigator (EMBODIQ_MODEL_URL, EMBODIQ_MODEL), with one automatic attempt")
     walkthrough.add_argument("--duration", type=positive, help="Stop this owned demo after this many seconds (default: Ctrl-C)")
     walkthrough.add_argument("--with-robot", action="store_true", help="Five-step conveyor + simulated robot story "
                              "over a local Mosquitto broker (needs mosquitto installed)")
@@ -84,6 +86,11 @@ def main():
     walkthrough.add_argument("--seed", type=int, help="With --packaging: seed for the run (default: the scenario's)")
     walkthrough.add_argument("--run-seconds", type=positive, default=60.0,
                              help="With --packaging: real seconds the scenario's machine time plays in (default 60)")
+    setup = commands.add_parser("setup-model", help="Download the local model file once and check the local runtime serves it")
+    setup.add_argument("--model", choices=MODELS, help=f"Model profile (default: EMBODIQ_MODEL or {DEFAULT_MODEL})")
+    setup.add_argument("--models-dir", default=MODELS_DIR, help=f"Where model files are kept (default {MODELS_DIR})")
+    setup.add_argument("--url", help="Local runtime URL (default: EMBODIQ_MODEL_URL or the loopback default)")
+    setup.add_argument("--check-only", action="store_true", help="Report what is missing; download nothing")
     args = parser.parse_args()
     if hasattr(args, "endpoint"):
         endpoint = urlparse(args.endpoint)
@@ -110,6 +117,10 @@ def main():
         parser.error("--port must be between 1 and 65535")
     logging.basicConfig(level=logging.WARNING)
     try:
+        if args.command == "setup-model":
+            config = settings()
+            raise SystemExit(setup_model(profile(args.model or config["model"]), args.models_dir,
+                                         args.url or config["base_url"], args.check_only))
         if args.command == "demo":
             from .demo import demo
             if args.with_robot and args.live_investigation:
