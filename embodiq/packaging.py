@@ -10,9 +10,18 @@ The physics is deliberately small and fictional (experimental input, not evidenc
 - stroke time grows as cylinder pressure falls toward the 2.6 bar the cylinder needs to move its load;
 - the healthy stroke depends on line speed (set per 8 h shift), so a healthy baseline must too;
 - PLC fault 104 (transfer timeout) is raised on the first stroke over 1000 ms. It stops the station and the cell
-  around it (a downstream stop cascades); the air line keeps running. A fault stays latched to the end of the run.
-Injected faults change the physical conditions (for cause A, an air leak lowers the pusher's cylinder pressure).
-Their effect on what stations report comes only through those conditions, never through a label.
+  around it (a downstream stop cascades); the air line keeps running. It stays latched to the end of the run,
+  unless the scenario sets `reset_hours` (then maintenance fixes its cause and resets it, and the cell runs again).
+Injected faults change the physical conditions; their effect on what stations report comes only through those
+conditions, never through a label. Each known cause has its own pattern:
+- A fitting leak: cylinder pressure falls slowly; the inlet and header dip a little; strokes slow down;
+- B end sensor: dead, the PLC never sees "extended" and times out on the next stroke; shifted, it switches late
+  and the stroke reads long at once. Pressure is normal; no advance warning;
+- C guide friction: the load needs more pressure to move; strokes slow down and scatter (stick-slip) while
+  pressure stays normal;
+- D compressor drop: the shared header falls, fast or slow, so both pneumatic stations slow down together;
+- E valve sticking: now and then a stroke starts late, more often and longer as it worsens; pressure is normal;
+  when it times out the rod never left its retracted end.
 """
 
 from contextlib import asynccontextmanager
@@ -29,7 +38,16 @@ SHIFT_HOURS = 8
 LINE_SPEEDS = (20, 25, 30)  # packs per minute
 HEADER_BAR = 6.2
 NOMINAL_BAR, MOVE_BAR = 6.05, 2.6  # cylinder pressure a healthy stroke sees; pressure the load needs to move
-LEAK_BAR = 2.4  # cylinder pressure lost to a full-severity leak
+STROKE_NOISE_MS = 6  # healthy stroke-time scatter (one standard deviation)
+# Full-severity effects of each known cause.
+LEAK_BAR = 2.4  # A: cylinder pressure lost to a leak
+SHIFT_MS = 800  # B shifted: how late the extended end sensor switches
+FRICTION_BAR = 2.4  # C: extra pressure guide friction needs to move the load
+STICK_SLIP_MS = 40  # C: extra stroke-time scatter
+DROP_BAR = 2.6  # D: compressor header pressure lost
+STICK_RATE = 6.0  # E: valve sticks per machine hour
+STICK_MS = (100, 1500)  # E: how much later a stuck stroke starts
+PNEUMATIC = ("pusher", "sealer")
 
 B, D, U16, U64 = ua.VariantType.Boolean, ua.VariantType.Double, ua.VariantType.UInt16, ua.VariantType.UInt64
 PNEUMATIC_SIGNALS = {"Running": (B, ""), "FaultCode": (U16, ""), "ValveCommand": (B, ""),
@@ -71,55 +89,108 @@ def _progress(fault, hours):
     return min(1.0, (hours - fault["onset_hours"]) / fault["ramp_hours"])
 
 
-def conditions(scenario, hours):
-    """Physical conditions at a machine hour: what the injected faults have done to the cell so far."""
-    leak = {"pusher": 0.0, "sealer": 0.0}
+def conditions(scenario, hours, repaired=()):
+    """Physical conditions at a machine hour: what the injected faults that began and were not yet repaired have
+    done to the cell. Per pneumatic station: bar lost to a leak (A), extra bar guide friction needs to move the
+    load (C), how badly the valve sticks (E, 0 to severity) and the extended end sensor's state (B: None, or mode
+    and how far it has gone). For the air line: bar the compressor header lost (D)."""
+    cell = {"leak_bar": dict.fromkeys(PNEUMATIC, 0.0), "friction_bar": dict.fromkeys(PNEUMATIC, 0.0),
+            "sticking": dict.fromkeys(PNEUMATIC, 0.0), "sensor": dict.fromkeys(PNEUMATIC), "header_drop_bar": 0.0}
     for fault in scenario["faults"]:
+        if fault["id"] in repaired or hours < fault["onset_hours"]:
+            continue
+        station, grown = fault["station"], fault["severity"] * _progress(fault, hours)
         if fault["cause"] == "A":
-            leak[fault["station"]] += LEAK_BAR * fault["severity"] * _progress(fault, hours) ** 1.5
-    return {"leak_bar": leak}
+            cell["leak_bar"][station] += LEAK_BAR * fault["severity"] * _progress(fault, hours) ** 1.5
+        elif fault["cause"] == "B":
+            cell["sensor"][station] = (fault["mode"], grown)
+        elif fault["cause"] == "C":
+            cell["friction_bar"][station] += FRICTION_BAR * fault["severity"] * _progress(fault, hours) ** 1.5
+        elif fault["cause"] == "D":
+            cell["header_drop_bar"] += DROP_BAR * grown
+        elif fault["cause"] == "E":
+            cell["sticking"][station] = max(cell["sticking"][station], grown)
+    return cell
+
+
+def _stroke(name, speed, pressure, cell, scatter, effects, step_hours):
+    """One stroke on a running pneumatic station: (stroke time the PLC measures, how a timeout would leave it)."""
+    spec, friction = STATIONS[name], cell["friction_bar"][name]
+    healthy = spec["base_ms"] + spec["per_speed_ms"] * speed
+    need = MOVE_BAR + friction
+    # Guide friction also makes the rod stick and slip, so its strokes scatter more.
+    stroke = (healthy * (NOMINAL_BAR - MOVE_BAR) / max(pressure - need, 0.05)
+              + scatter * (1 + STICK_SLIP_MS / STROKE_NOISE_MS * friction / FRICTION_BAR))
+    ending = "part-way"  # commanded out, neither end sensor reached when the PLC gave up
+    sticking = cell["sticking"][name]
+    if sticking and effects.random() < 1 - math.exp(-STICK_RATE * sticking * step_hours):
+        low, high = STICK_MS
+        stroke += effects.uniform(low, low + (high - low) * min(sticking, 1.0))
+        ending = "stuck"  # the spool stuck: the rod never left its retracted end
+    sensor = cell["sensor"][name]
+    if sensor and sensor[0] == "shifted":
+        stroke += SHIFT_MS * sensor[1]  # the sensor switches late, so the PLC measures a longer stroke
+    elif sensor:
+        stroke = TIMEOUT_MS + effects.uniform(2, 20)  # dead: the PLC timer simply runs out
+    return round(stroke, 1), ending
 
 
 def play(scenario, seed=None, run_seconds=DEFAULT_RUN_SECONDS):
-    """Yield every sample of a run. The same scenario, seed and run seconds always give the same samples."""
+    """Yield every sample of a run. The same scenario, seed and run seconds always give the same samples.
+
+    A station whose stroke exceeds 1000 ms reports fault 104 and stops the cell. With the scenario's
+    `reset_hours`, maintenance then fixes every injected fault acting on the timed-out stations (the air line's
+    act on all of them) and resets the PLC: the fault code returns to 0 and the cell runs again. Each sample lists
+    the injected faults that began (`onsets`) and were repaired (`repairs`) at it."""
     steps = plan(scenario, run_seconds)
-    rng = random.Random(scenario["seed"] if seed is None else seed)
+    seed = scenario["seed"] if seed is None else seed
+    rng = random.Random(seed)
+    # Random fault effects draw from their own streams, so adding a fault never reshuffles the healthy noise.
+    effects = {name: random.Random(f"{seed}:{name}") for name in PNEUMATIC}
     speeds = [rng.choice(LINE_SPEEDS) for _ in range(math.ceil(scenario["machine_hours"] / SHIFT_HOURS) + 1)]
-    counts = {name: 0.0 for name in ("infeed", "pusher", "sealer")}
-    started, faulted, last = set(), None, {}
+    counts = {name: 0.0 for name in ("infeed", *PNEUMATIC)}
+    reset = scenario.get("reset_hours")
+    started, repaired, last = set(), set(), {}
+    faulted, stopped_at, to_repair = {}, None, set()  # timed-out station -> how it was left
     for index in range(steps["samples"] + 1):
         hours = round(index * steps["step_hours"], 9)
+        repairs = []
+        if faulted and reset is not None and hours >= stopped_at + reset - 1e-9:
+            repairs = sorted(to_repair)
+            repaired |= to_repair
+            faulted, stopped_at, to_repair = {}, None, set()
         onsets = [dict(fault) for fault in scenario["faults"]
                   if fault["id"] not in started and hours >= fault["onset_hours"]]
         started.update(fault["id"] for fault in onsets)
-        state = conditions(scenario, hours)
+        state = conditions(scenario, hours, repaired)
         speed = speeds[int(hours // SHIFT_HOURS)]
-        header = HEADER_BAR - 0.03 * sum(state["leak_bar"].values()) + rng.gauss(0, 0.02)
-        noise = {name: (rng.gauss(0, 6), rng.gauss(0, 0.01)) for name in ("pusher", "sealer")}
-        running = faulted is None
-        stations = {}
-        for name in ("pusher", "sealer"):
-            spec, leak = STATIONS[name], state["leak_bar"][name]
+        header = (HEADER_BAR - state["header_drop_bar"] - 0.03 * sum(state["leak_bar"].values())
+                  + rng.gauss(0, 0.02))
+        noise = {name: (rng.gauss(0, STROKE_NOISE_MS), rng.gauss(0, 0.01)) for name in PNEUMATIC}
+        running = not faulted
+        stations, timed_out = {}, {}
+        for name in PNEUMATIC:
+            leak = state["leak_bar"][name]
             inlet = header - 0.15 - 0.1 * leak + noise[name][1]
             if running:
-                pressure = inlet - leak
-                healthy = spec["base_ms"] + spec["per_speed_ms"] * speed
-                stroke = healthy * (NOMINAL_BAR - MOVE_BAR) / max(pressure - MOVE_BAR, 0.05) + noise[name][0]
-                last[name] = round(stroke, 1)
-                if last[name] > TIMEOUT_MS and faulted is None:
-                    faulted = name
+                last[name], ending = _stroke(name, speed, inlet - leak, state, noise[name][0], effects[name],
+                                             steps["step_hours"])
+                if last[name] > TIMEOUT_MS:
+                    timed_out[name] = ending
             stations[name] = {"Running": True, "FaultCode": 0, "StrokeTime": last[name],
                               "InletPressure": round(inlet, 3), "LineSpeed": float(speed)}
-        if faulted and running:
-            running = False  # the station that just timed out stops the cell on this sample
+        if timed_out:  # the stations that just timed out stop the cell on this sample
+            faulted, stopped_at, running = timed_out, hours, False
+            to_repair = {fault["id"] for fault in scenario["faults"] if fault["id"] in started - repaired
+                         and fault["station"] in (*timed_out, "air-line")}
         extended = index % 2 == 0
-        for name in ("pusher", "sealer"):
+        for name in PNEUMATIC:
             report = stations[name]
             if running:
                 report.update(ValveCommand=extended, ExtendedSensor=extended, RetractedSensor=not extended)
-            elif name == faulted:  # timed out part-way: commanded out, neither end sensor reached
+            elif name in faulted:  # commanded out; the end sensors show where the rod was left
                 report.update(Running=False, FaultCode=TRANSFER_TIMEOUT, ValveCommand=True,
-                              ExtendedSensor=False, RetractedSensor=False)
+                              ExtendedSensor=False, RetractedSensor=faulted[name] == "stuck")
             else:
                 report.update(Running=False, ValveCommand=False, ExtendedSensor=False, RetractedSensor=True)
             if "InletPressure" not in STATIONS[name]["signals"]:
@@ -127,13 +198,13 @@ def play(scenario, seed=None, run_seconds=DEFAULT_RUN_SECONDS):
         if running and index:
             for name in counts:
                 counts[name] += speed * steps["step_hours"] * 60
-        for name in ("pusher", "sealer"):
+        for name in PNEUMATIC:
             stations[name]["CycleCount"] = int(counts[name])
         stations["infeed"] = {"Running": running, "FaultCode": 0, "LineSpeed": float(speed),
                               "CycleCount": int(counts["infeed"])}
         stations["air-line"] = {"Running": True, "FaultCode": 0, "HeaderPressure": round(header, 3)}
         yield {"index": index, "machine_hours": hours, "stations": stations,
-               "palletizer": "picking" if running else "stopped", "onsets": onsets}
+               "palletizer": "picking" if running else "stopped", "onsets": onsets, "repairs": repairs}
 
 
 @asynccontextmanager

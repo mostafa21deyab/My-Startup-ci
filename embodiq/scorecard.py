@@ -22,7 +22,7 @@ from functools import cached_property
 from html import escape
 from pathlib import Path
 
-from .packaging import PALLETIZER, STATIONS
+from .packaging import PALLETIZER, PNEUMATIC, STATIONS
 from .truth import read_run
 
 # Incident kinds that count as Embodiq showing a machine condition. Coverage episodes are about collection.
@@ -36,6 +36,13 @@ def at(iso):
 def source_of(station):
     """The evidence source id of a packaging-cell station."""
     return PALLETIZER["source"] if station == "palletizer" else STATIONS[station]["source"]
+
+
+def affected_sources(station):
+    """Where a fault on this station can show: an air-line fault acts on every pneumatic station through the
+    shared air line, so it is one fault that either station's incident episode detects."""
+    stations = (station, *PNEUMATIC) if station == "air-line" else (station,)
+    return {source_of(name) for name in stations}
 
 
 class Run:
@@ -53,19 +60,32 @@ class Run:
                        if i["kind"] in DETECTING_KINDS and start <= at(i["recorded_at"]) <= end),
                       key=lambda i: at(i["recorded_at"]))
 
+    def explains(self, fault, incident):
+        """The incident episode opened on a station the fault acts on, while it acted (from its start until
+        maintenance repaired it, if it did)."""
+        opened = at(incident["recorded_at"])
+        return (incident["source"] in affected_sources(fault["station"]) and opened >= at(fault["began_at"])
+                and (fault["repaired_at"] is None or opened <= at(fault["repaired_at"])))
+
     @cached_property
     def matches(self):
-        """Injected fault id -> the first incident episode on its station opened after it began, or None.
-        Each incident episode is credited to one injected fault at most."""
+        """Injected fault id -> the first incident episode it explains, or None. Each incident episode is
+        credited to one injected fault at most, so each fault of a multi-fault scenario keeps its own."""
         claimed, result = set(), {}
         for fault in self.faults:
-            began = at(fault["began_at"])
             result[fault["id"]] = next((i for i in self.incidents if i["id"] not in claimed
-                                        and i["source"] == source_of(fault["station"])
-                                        and at(i["recorded_at"]) >= began), None)
+                                        and self.explains(fault, i)), None)
             if result[fault["id"]]:
                 claimed.add(result[fault["id"]]["id"])
         return result
+
+    @cached_property
+    def explained(self):
+        """Incident episodes some injected fault explains: the matched ones, plus the other stations' episodes
+        of a fault that stops several at once (an air-line fault)."""
+        shared = [f for f in self.faults if f["station"] == "air-line" and self.matches[f["id"]]]
+        return ({i["id"] for i in self.matches.values() if i}
+                | {i["id"] for fault in shared for i in self.incidents if self.explains(fault, i)})
 
     def machine_hours(self, fault, iso):
         """Machine hours at a wall-clock time, from the fault's start and the run's time compression."""
@@ -95,14 +115,13 @@ def incident_episodes(run):
                      "incident_machine_hours": round(opened, 2) if incident else None,
                      "hours_to_incident": round(opened - fault["began_machine_hours"], 2) if incident else None})
     detected = sum(row["result"] == "Detected" for row in rows)
-    credited = {i["id"] for i in run.matches.values() if i}
     return {"id": "incident-episodes", "title": "Injected faults vs incident episodes",
             "note": "Machine hours at an incident episode are converted from its receive time with the run's "
                     "time compression.",
             "measures": [measure("Injected faults", len(rows)), measure("Detected as an incident episode", detected),
                          measure("Missed", len(rows) - detected),
                          measure("Incident episodes with no injected fault",
-                                 sum(i["id"] not in credited for i in run.incidents))],
+                                 sum(i["id"] not in run.explained for i in run.incidents))],
             "columns": [column("fault", "Injected fault"), column("known_cause", "Known cause"),
                         column("component", "Component"), column("began_machine_hours", "Began", "h"),
                         column("began_at", "Began at", "time"), column("result", "Incident episode"),
