@@ -24,7 +24,7 @@ from .broker import accepting, find_mosquitto, free_port, mosquitto
 from .collector import collect
 from .dashboard import make_server
 from .demo import DemoStopped, request
-from .fault_scenarios import load_scenario
+from .fault_scenarios import DEFAULT_SCENARIO, load_scenario
 from .mqtt_recorder import HOST_ID
 from .packaging import (NAMESPACE, PALLETIZER, PERIOD, STATIONS, TRANSFER_TIMEOUT, plan, play, station_server,
                         write_sample)
@@ -78,14 +78,102 @@ def machines(url):
     return {m["id"]: m for m in request(url, "/api/live")["machines"]}
 
 
-async def packaging_demo(duration, exit_event, scenario_name="air-leak", seed=None, run_seconds=60):
+def fault_episodes(url):
+    """Fault incident episodes per source, oldest first."""
+    episodes = {}
+    for incident in reversed(request(url, "/api/incidents")["incidents"]):
+        if incident["kind"] == "fault":
+            episodes.setdefault(incident["source"], []).append(incident)
+    return episodes
+
+
+def shown(url, source, state, code=None):
+    """The machine's strip on the live board shows `state` somewhere in its window (it may have changed since)."""
+    return any(segment["state"] == state and (code is None or segment["fault_code"] == code)
+               for segment in machines(url)[source]["strip"])
+
+
+async def narrate(url, events, until, wait):
+    """Announce each stop and fault reset only after the dashboard shows it. `wait(index)` is how long until
+    playback reaches a sample. Before the first stop, a deviation from the healthy baseline on a station about to
+    stop is announced if the live board shows it first."""
+    total = sum(len(stations) for kind, _, stations in events if kind == "stop")
+    expected, opened, step, first_episode = {}, 0, 1, True
+    for kind, index, stations in events:
+        sources = [STATIONS[station]["source"] for station in stations]
+        label = " and ".join(STATIONS[station]["name"] for station in stations)
+        seconds = wait(index) + 20
+        if kind == "reset":
+            def recovered():
+                episodes = fault_episodes(url)
+                return all(len(episodes.get(s, [])) >= expected[s]
+                           and episodes[s][expected[s] - 1].get("recovery") == "reported" for s in sources)
+            await until(recovered, f"observed recovery for {label}", seconds)
+            step += 1
+            print(f"Step {step}: maintenance reset {label}. Fault 104 cleared: the incident episode shows observed "
+                  "recovery and the cell runs again.", flush=True)
+            continue
+        for source in sources:
+            expected[source] = expected.get(source, 0) + 1
+        opened += len(sources)
+        if step == 1:  # the first stop: show it on the live board first
+            ahead = {}
+
+            def warned_or_stopped():
+                board = machines(url)
+                ahead.update(next(({"machine": board[s], "deviation": board[s]["deviations"][0]} for s in sources
+                                   if board[s]["deviations"] and board[s]["reported_state"] == "Running"), {}))
+                return ahead or all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources)
+            await until(warned_or_stopped, f"{label} Faulted with fault 104", seconds)
+            if ahead:
+                step += 1
+                name, deviation = ahead["machine"]["name"], ahead["deviation"]
+                print(f"Step {step}: {name} is still Running, but its {deviation['signal']} left its healthy "
+                      f"baseline for this line speed. {deviation['label']}. A deviation is an inference from the "
+                      "healthy bands, not a reported state.", flush=True)
+            await until(lambda: all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources),
+                        f"{label} Faulted with fault 104", seconds)
+            around = [spec["source"] for other, spec in STATIONS.items() if other not in (*stations, "air-line")]
+            around.append(PALLETIZER["source"])
+            await until(lambda: all(shown(url, m, "Stopped") for m in around), f"the stations around {label} Stopped")
+            step += 1
+            print(f"Step {step}: {label} reported fault 104 (transfer timeout, stroke over 1000 ms). It is Faulted; "
+                  "the stations around it report Stopped.", flush=True)
+            seconds = 20
+        await until(lambda: all(len(fault_episodes(url).get(s, [])) >= expected[s] for s in sources),
+                    f"the fault 104 incident episode for {label}", seconds)
+        step += 1
+        if first_episode:
+            first_episode = False
+            print(f"Step {step}: fault 104 opened an incident episode in the workspace: {url}/?view=incidents",
+                  flush=True)
+        else:
+            print(f"Step {step}: {label} reported fault 104 (transfer timeout). Its own incident episode opened "
+                  f"({opened} of {total}).", flush=True)
+
+
+def stops(samples):
+    """What the narration waits for, in playback order: ("stop", index, stations) when stations start reporting
+    fault 104, and ("reset", index, stations) when their fault code returns to 0 after a fault reset."""
+    events, active = [], set()
+    for sample in samples:
+        now = {name for name, report in sample["stations"].items() if report["FaultCode"] == TRANSFER_TIMEOUT}
+        if active - now:
+            events.append(("reset", sample["index"], sorted(active - now)))
+        if now - active:
+            events.append(("stop", sample["index"], sorted(now - active)))
+        active = now
+    return events
+
+
+async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60):
     scenario = load_scenario(scenario_name)  # fail before starting anything
     find_mosquitto()
     seed = scenario["seed"] if seed is None else seed
     timing = plan(scenario, run_seconds)
+    # The whole run is fixed here, before anything starts: nothing can inject a fault while it plays.
     samples = list(play(scenario, seed, run_seconds))
-    timeout = next(((s["index"], station) for s in samples for station, report in s["stations"].items()
-                    if report["FaultCode"] == TRANSFER_TIMEOUT), None)
+    events = stops(samples)
     directory = Path(tempfile.mkdtemp(prefix="embodiq-packaging-demo-"))
     evidence, workflow = directory / "evidence.sqlite", directory / "workflow.sqlite"
     broker_port = free_port()
@@ -127,6 +215,8 @@ async def packaging_demo(duration, exit_event, scenario_name="air-leak", seed=No
                         await asyncio.sleep(delay)
                     for fault in sample["onsets"]:
                         truth.fault_began(run, fault, sample["machine_hours"])
+                    for fault_id in sample["repairs"]:
+                        truth.fault_repaired(run, fault_id, sample["machine_hours"])
                     source_time = start + timedelta(hours=sample["machine_hours"])
                     now = datetime.now(timezone.utc)
                     for station in sorted(STATIONS, key=lambda name: not sample["stations"][name]["FaultCode"]):
@@ -168,28 +258,8 @@ async def packaging_demo(duration, exit_event, scenario_name="air-leak", seed=No
                 playback = asyncio.create_task(play_back(run, start))
                 print("Step 1: the infeed, pusher, sealer, palletizer and air line appear Running on the live board, "
                       "in area Packaging, line Cell 1.", flush=True)
-                if timeout:
-                    index, station = timeout
-                    source, name = STATIONS[station]["source"], STATIONS[station]["name"]
-                    seconds = index * PERIOD + 20
-                    await until(lambda: machines(url)[source]["deviations"], f"a deviation on {name}", seconds)
-                    deviation = machines(url)[source]["deviations"][0]
-                    print(f"Step 2: {name} is still Running, but its {deviation['signal']} left its healthy baseline "
-                          f"for this line speed. {deviation['label']}. A deviation is an inference from the "
-                          "healthy bands, not a reported state.", flush=True)
-                    await until(lambda: (machines(url)[source]["reported_state"], machines(url)[source]["fault_code"])
-                                == ("Faulted", TRANSFER_TIMEOUT), f"{name} Faulted with fault 104", seconds)
-                    around = [spec["source"] for other, spec in STATIONS.items() if other not in (station, "air-line")]
-                    around.append(PALLETIZER["source"])
-                    await until(lambda: all(machines(url)[m]["reported_state"] == "Stopped" for m in around),
-                                f"the stations around {name} Stopped")
-                    print(f"Step 3: {name}'s stroke time rose until it reported fault 104 (transfer timeout, stroke "
-                          "over 1000 ms). It is Faulted; the stations around it report Stopped.", flush=True)
-                    await until(lambda: any(i["kind"] == "fault" and i["source"] == source
-                                            for i in request(url, "/api/incidents")["incidents"]),
-                                f"the fault 104 incident episode for {name}")
-                    print(f"Step 4: fault 104 opened an incident episode in the workspace: {url}/?view=incidents",
-                          flush=True)
+                began = time.monotonic()
+                await narrate(url, events, until, lambda index: max(0, began + index * PERIOD - time.monotonic()))
                 await until(lambda: playback.done(), "the end of playback", timing["run_seconds"] + 20)
                 truth.end_run(run)
                 print(f"Run ended: {timing['machine_hours']:g} h of machine time played. The injected faults are "

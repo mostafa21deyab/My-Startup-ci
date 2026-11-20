@@ -26,6 +26,22 @@ def test_injected_faults_are_unreadable_while_the_run_is_live_and_readable_after
     assert injected["began_machine_hours"] == 10.0 and injected["began_at"]
 
 
+def test_each_injected_fault_records_when_maintenance_repaired_it_if_it_did(tmp_path):
+    path = tmp_path / "truth.sqlite"
+    scenario = load_scenario("full-story")
+    with TruthStore(path) as truth:
+        run = truth.start_run(scenario, seed=47, run_seconds=60)
+        first, second = scenario["faults"][:2]
+        truth.fault_began(run, first, machine_hours=2.0)
+        truth.fault_began(run, second, machine_hours=12.0)
+        truth.fault_repaired(run, first["id"], machine_hours=10.6)
+        truth.end_run(run)
+    a1, b1 = read_run(path)["injected_faults"]
+    assert (a1["id"], a1["repaired_machine_hours"]) == ("A1", 10.6) and a1["repaired_at"]
+    assert (b1["id"], b1["repaired_machine_hours"], b1["repaired_at"]) == ("B1", None, None)
+    assert b1["known_cause"] == "pusher · extended end sensor dead or shifted" and b1["params"]["mode"] == "dead"
+
+
 def test_a_scheduled_fault_the_run_never_reached_is_not_reported_as_injected(tmp_path):
     path = tmp_path / "truth.sqlite"
     with TruthStore(path) as truth:

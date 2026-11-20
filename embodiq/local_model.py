@@ -118,7 +118,9 @@ class LocalModel:
             served = [item['id'] for item in result.get('data', []) if isinstance(item, dict) and isinstance(item.get('id'), str)]
         except LocalModelError as error:
             return {'runtime': 'missing', 'model': 'unknown', 'served': [], 'error': str(error)}
-        return {'runtime': 'ready', 'model': 'ready' if self.served_name in served else 'missing', 'served': served, 'error': None}
+        # Ollama lists a model created without a tag as "<name>:latest" and serves it under the bare name too.
+        serves = self.served_name in served or f'{self.served_name}:latest' in served
+        return {'runtime': 'ready', 'model': 'ready' if serves else 'missing', 'served': served, 'error': None}
 
     def request(self, method, path, payload, timeout):
         raw = None if payload is None else json.dumps(payload, separators=(',', ':'), ensure_ascii=False).encode()
