@@ -22,7 +22,7 @@ from functools import cached_property
 from html import escape
 from pathlib import Path
 
-from .inferences import read_inferences
+from .inferences import evaluated_up_to, read_inferences
 from .packaging import PALLETIZER, PNEUMATIC, STATIONS
 from .truth import read_run
 
@@ -240,9 +240,53 @@ def likely_causes_section(run):
             "rows": rows}
 
 
-SECTIONS = [incident_episodes,
-            baseline_section("healthy-bands", "healthy-baseline", "Healthy baseline: deviations before incident "
-                                                                  "episodes"),
+bands_section = baseline_section("healthy-bands", "healthy-baseline",
+                                 "Healthy baseline: deviations before incident episodes")
+_tspulse_section = baseline_section("tspulse", "tspulse-health",
+                                    "TSPulse health score: deviations before incident episodes")
+
+
+def scored_by_tspulse(run):
+    return evaluated_up_to(run.inference_path, "tspulse") > 0
+
+
+def tspulse_section(run):
+    """TSPulse's deviations scored like the bands; no section when TSPulse did not score this run."""
+    return _tspulse_section(run) if scored_by_tspulse(run) else None
+
+
+def baseline_comparison(run):
+    """Bands and TSPulse side by side: per injected fault, each one's first deviation and lead time to the
+    incident episode, and each one's false deviations."""
+    if not scored_by_tspulse(run):
+        return None
+    methods = {"bands": bands_section(run), "tspulse": _tspulse_section(run)}
+    names = {"bands": "bands", "tspulse": "TSPulse"}
+    rows = []
+    for i, fault in enumerate(run.faults):
+        row = {key: methods["bands"]["rows"][i][key] for key in ("fault", "known_cause", "incident_machine_hours")}
+        for method, section in methods.items():
+            row[f"{method}_deviation_machine_hours"] = section["rows"][i]["deviation_machine_hours"]
+            row[f"{method}_lead_hours"] = section["rows"][i]["lead_hours"]
+        rows.append(row)
+    measures = []
+    for label in ("Injected faults with a deviation before their incident episode", "False deviations"):
+        measures.extend(measure(f"{label} · {names[method]}",
+                                next(m["value"] for m in section["measures"] if m["label"] == label))
+                        for method, section in methods.items())
+    return {"id": "baseline-comparison", "title": "Healthy baseline bands and TSPulse side by side",
+            "note": "Same injected faults, same incident episodes, same rules for lead time and false deviations.",
+            "measures": measures,
+            "columns": [column("fault", "Injected fault"), column("known_cause", "Known cause"),
+                        column("incident_machine_hours", "Incident episode", "h"),
+                        *(c for method in methods for c in (
+                            column(f"{method}_deviation_machine_hours", f"Deviation · {names[method]}", "h"),
+                            column(f"{method}_lead_hours", f"Lead time · {names[method]}", "h")))],
+            "rows": rows}
+
+
+# A section may return None when its layer did not run; the scorecard then leaves it out.
+SECTIONS = [incident_episodes, bands_section, tspulse_section, baseline_comparison,
             likely_causes_section]
 
 
@@ -257,7 +301,7 @@ def scorecard(truth_path, workflow, evidence_path, inference_path=None):
                     "seed": truth["seed"], "machine_hours": scenario["machine_hours"],
                     "run_seconds": truth["run_seconds"], "started_at": truth["started_at"],
                     "ended_at": truth["ended_at"]},
-            "sections": [section(run) for section in SECTIONS]}
+            "sections": [shown for section in SECTIONS if (shown := section(run)) is not None]}
 
 
 def shown(value, unit):

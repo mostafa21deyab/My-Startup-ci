@@ -5,6 +5,7 @@ This is the only step that uses the internet. The investigator itself only talks
 import hashlib
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -17,9 +18,11 @@ MODELS_DIR = 'data/models'
 def download(profile, target, hub, out):
     part = target.with_name(target.name + '.part')
     digest, size, shown = hashlib.sha256(), 0, 0
-    out(f'Downloading {profile.file} ({profile.size / 1e9:.2f} GB) from {hub}/{profile.repo} ...')
+    shown_size = f'{profile.size / 1e9:.2f} GB' if profile.size >= 1e8 else f'{profile.size / 1e6:.1f} MB'
+    out(f'Downloading {profile.file} ({shown_size}) from {hub}/{profile.repo} ...')
+    revision = getattr(profile, 'revision', 'main')
     try:
-        with urlopen(f'{hub}/{profile.repo}/resolve/main/{profile.file}', timeout=60) as response, part.open('wb') as file:
+        with urlopen(f'{hub}/{profile.repo}/resolve/{revision}/{profile.file}', timeout=60) as response, part.open('wb') as file:
             while chunk := response.read(1 << 20):
                 file.write(chunk)
                 digest.update(chunk)
@@ -73,3 +76,30 @@ def setup_model(profile, models_dir=MODELS_DIR, base_url=None, check_only=False,
     ready = present and state['runtime'] == 'ready' and state['model'] == 'ready'
     out('✅ Local model ready; investigations run on this machine.' if ready else '❌ Local model not ready.')
     return 0 if ready else 1
+
+
+def setup_tspulse(directory=None, hub=None, out=print):
+    """Download the TSPulse weights once at their pinned revision, check them, and fit the healthy limits beside
+    them. Returns 0 when TSPulse is ready to score on this machine, else 1. Every problem is reported."""
+    from . import tspulse
+    directory = tspulse.model_dir(directory)
+    hub = (hub or os.environ.get('EMBODIQ_MODEL_HUB') or HUB).rstrip('/')
+    out(f'TSPulse health score: {tspulse.REPO} at {tspulse.REVISION[:12]} (Apache-2.0)')
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, (size, sha256) in tspulse.FILES.items():
+        target = directory / name
+        if target.is_file() and target.stat().st_size == size and \
+                hashlib.sha256(target.read_bytes()).hexdigest() == sha256:
+            out(f'✅ Already present: {target}')
+            continue
+        file = SimpleNamespace(file=name, size=size, sha256=sha256, repo=tspulse.REPO, revision=tspulse.REVISION)
+        if not download(file, target, hub, out):
+            return 1
+    try:
+        out('Fitting healthy limits on the simulated healthy runs (seeds 1–12) ...')
+        tspulse.load(directory)
+    except tspulse.Unavailable as reason:
+        out(f'❌ {reason}')
+        return 1
+    out(f'✅ TSPulse ready; it scores on this machine from {directory}, with no network.')
+    return 0

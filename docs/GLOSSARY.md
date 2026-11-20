@@ -125,6 +125,10 @@ A fictional cell of an infeed conveyor, a pneumatic pusher, a pneumatic case sea
 The range of a signal's behavior during known-healthy operation, for a stated operating condition such as line speed. Leaving it is a deviation, not a fault and not a cause.
 _Avoid_: Normal (unqualified)
 
+**Health score**:
+How unusual a machine's recent signals are next to its healthy baseline, scaled so 1 is the most any known-healthy run reached. Above 1 for long enough is a deviation. It is an inference, not a reported state.
+_Avoid_: Anomaly score, health (unqualified)
+
 **Known cause**:
 A physical cause named as a component and a failure, such as "pusher P1 · fitting leak", that Embodiq can list among likely causes and that people pick when recording a confirmed cause.
 _Avoid_: Failure code

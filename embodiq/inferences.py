@@ -7,7 +7,8 @@ inference cites the observation ids it rests on, and copies no observation into 
 - `models`: each model that wrote inferences, by id and version, with its fitted parameters (for bands: every band).
   An inference always names the model version that wrote it, so a refit never rewrites history.
 - `inferences`: one row per inference. `kind` says what it is:
-    - "deviation" (#49 healthy-baseline bands; #50 TSPulse writes the same kind under its own model id),
+    - "deviation" (#49 healthy-baseline bands; #50 TSPulse writes the same kind under model id "tspulse"),
+    - "health_score" (#50 TSPulse: one per scored sample, `started_at`..`ended_at` its reports),
     - later kinds: "likely_causes" (#51, with `incident_id`), "forecast" (#57), ...
   `source`/`endpoint` scope it to one machine, `subject` to one signal (or None for the whole machine). An inference
   spans receive time `started_at`..`ended_at` (None while it still holds) and rests on observations
@@ -130,6 +131,21 @@ def read_inferences(path, kind=None, source=None, model_id=None, open_only=False
                           f"ON m.id = i.model_id AND m.version = i.model_version{clause} "
                           "ORDER BY julianday(i.started_at), i.id LIMIT ?", (*args, limit)).fetchall()
     return [_shape(row) for row in rows]
+
+
+def latest_inference(path, kind, source, moment=None):
+    """A source's latest inference of a kind, begun by `moment` when given; None when it has none."""
+    if path is None or not Path(path).exists():
+        return None
+    since = " AND julianday(i.started_at) <= julianday(?)" if moment else ""
+    with closing(connect_readonly(path)) as db:
+        if not has_table(db, "inferences"):
+            return None
+        row = db.execute("SELECT i.*, m.title AS model_title FROM inferences i LEFT JOIN models m "
+                         "ON m.id = i.model_id AND m.version = i.model_version WHERE i.kind=? AND i.source=?"
+                         f"{since} ORDER BY julianday(i.started_at) DESC, i.id DESC LIMIT 1",
+                         (kind, source, *([moment] if moment else []))).fetchone()
+    return row and _shape(row)
 
 
 def read_model(path, model_id, version):
