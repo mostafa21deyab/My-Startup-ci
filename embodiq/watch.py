@@ -46,7 +46,7 @@ class Watch:
                 or type(body['automatic']) is not bool or type(body['limit']) is not int or not 1 <= body['limit'] <= 100):
             raise WorkflowError('Watch requires enabled/automatic booleans and a total attempt limit of 1..100')
         if body['automatic'] and (not body['enabled'] or not self.investigations.configured):
-            raise WorkflowError('Automatic investigation requires enabled detection and a configured provider/model', 409)
+            raise WorkflowError('Automatic investigation requires enabled detection and a configured local model', 409)
         with self.lock:
             old = self.settings()
             # Attach explicitly before enabling; attachment history is never eligible.

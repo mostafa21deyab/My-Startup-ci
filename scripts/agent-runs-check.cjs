@@ -1,4 +1,4 @@
-// Served-browser QA. The optional provider endpoint must be a local fixture, not a canned app path.
+// Served-browser QA against a test-owned dashboard whose local model runtime is a small fake local model.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { chromium } = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright');
@@ -34,7 +34,7 @@ const { chromium } = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwrigh
     await page.screenshot({path:output+'/running.png',fullPage:true});
     await page.getByRole('link',{name:'Report & activity →'}).click();
     await page.getByRole('heading',{name:'Model report',exact:true}).waitFor();
-    assert((await page.locator('#investigation-panel').innerText()).includes('Local provider fixture'));
+    assert((await page.locator('#investigation-panel').innerText()).includes(' model rounds · '));
     assert((await page.locator('#investigation-panel').innerText()).includes('Physical cause remains unresolved'));
     await page.getByText('Evidence-linked findings · 1',{exact:true}).click();
     await page.getByRole('button',{name:/Scoped evidence #/}).click();
@@ -60,6 +60,6 @@ const { chromium } = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwrigh
     assert(!(await page.locator('#evidence-json').innerText()).includes('private-fixture-key'));
     await page.getByRole('button',{name:'Close evidence inspection'}).click();
     assert.deepEqual(errors, []);
-    console.log('Browser run/progress/report/citations/procedure/error/reopen/mobile/unconfigured QA passed; provider fixture only.');
+    console.log('Browser run/progress/report/citations/procedure/error/reopen/mobile/unconfigured QA passed; fake local model only.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,4 +1,4 @@
-"""Explicit, opt-in live-provider smoke through the public dashboard HTTP seam."""
+"""Explicit, opt-in real local model smoke through the public dashboard HTTP seam (ADR 0005)."""
 import argparse
 import json
 import os
@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--url', required=True, help='Privately configured local dashboard URL')
+    parser.add_argument('--url', required=True, help='Local dashboard URL whose server runs the real local model')
     parser.add_argument('--incident', required=True, help='Existing saved incident ID reviewed by a human')
     args = parser.parse_args()
     endpoint = urlsplit(args.url)
@@ -19,7 +19,7 @@ def main():
             endpoint.username or endpoint.password or endpoint.path not in ('', '/') or endpoint.query or endpoint.fragment):
         parser.error('--url must be the local loopback HTTP dashboard origin')
     if os.environ.get('EMBODIQ_LIVE_SMOKE') != '1':
-        parser.exit(2, 'Not run: set EMBODIQ_LIVE_SMOKE=1 explicitly to authorize one live-provider investigation.\n')
+        parser.exit(2, 'Not run: set EMBODIQ_LIVE_SMOKE=1 explicitly to authorize one real local model investigation.\n')
     base = args.url.rstrip('/')
     def read(route, body=None, token=None):
         headers = {'Content-Type': 'application/json', 'Origin': base}
@@ -30,8 +30,9 @@ def main():
             return json.load(response)
     try:
         agents = read('/api/agents')
-        if agents['availability'] != 'configured' or agents['environment'] != 'openai':
-            parser.exit(2, 'Not run: privately configure the server with an explicit model and OpenAI key. Provider fixtures do not qualify as live validation.\n')
+        if agents['availability'] != 'configured' or agents['environment'] != 'local_runtime':
+            parser.exit(2, 'Not run: the server has no local model. Run uv run python -m embodiq setup-model first. '
+                           'A fake local model does not qualify as live validation.\n')
         saved = read('/api/incidents')
         incident = read('/api/incidents/' + args.incident)
         run = read('/api/incidents/' + args.incident + '/investigations', {'version': incident['version']}, saved['write_token'])
@@ -42,7 +43,7 @@ def main():
         print(json.dumps({key: run[key] for key in ('id', 'provider', 'environment', 'model', 'status', 'rounds', 'tool_calls', 'error')}, indent=2))
         if run['status'] != 'completed':
             return 1
-        print('Live provider completed a server-validated report; physical cause remains unresolved. Review its cited report in Agents.')
+        print('Local model completed a server-validated report; physical cause remains unresolved. Review its cited report in Agents.')
         return 0
     except (HTTPError, URLError, ValueError, KeyError):
         parser.exit(1, 'Smoke request failed; review the dashboard run/error state. No live pass recorded.\n')

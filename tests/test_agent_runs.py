@@ -1,4 +1,4 @@
-"""Real app orchestration, substituting only the external provider HTTP boundary."""
+"""Real app orchestration, substituting only the local model runtime with a small fake local model."""
 import json
 import time
 from contextlib import contextmanager
@@ -13,14 +13,15 @@ from test_incidents import application, get, post, report
 from test_checklists import CONFIG, catalog_file
 
 
+SERVED = 'gemma-4-e4b-it-q4_0'
+
+
 @contextmanager
-def provider(respond, body_delay=0):
+def provider(respond, body_delay=0, served=(SERVED,)):
+    """A small fake local model: an OpenAI-compatible chat server on loopback, like llama.cpp or Ollama."""
     requests = []
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            requests.append(body)
-            status, payload = respond(body, len(requests))
+        def reply(self, status, payload):
             raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
             self.send_response(status)
             self.send_header('Content-Length', str(len(raw)))
@@ -31,18 +32,44 @@ def provider(respond, body_delay=0):
                 self.wfile.write(raw)
             except (BrokenPipeError, ConnectionResetError):
                 pass
+        def do_GET(self):
+            if self.path != '/v1/models':
+                return self.reply(404, {'error': 'not found'})
+            self.reply(200, {'object': 'list', 'data': [{'id': name, 'object': 'model'} for name in served]})
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.path != '/v1/chat/completions':
+                return self.reply(404, {'error': 'not found'})
+            requests.append(body)
+            self.reply(*respond(body, len(requests)))
         def log_message(self, *_):
             pass
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield {'api_key': 'private-fixture-key', 'model': 'fixture-explicit-model',
-               'base_url': f'http://127.0.0.1:{server.server_port}/v1'}, requests
+        yield {'model': 'gemma-4-e4b', 'base_url': f'http://127.0.0.1:{server.server_port}/v1'}, requests
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def manifest(body):
+    """The frozen incident manifest the investigator sends as its first user message."""
+    return json.loads(next(item for item in body['messages'] if item['role'] == 'user')['content'])
+
+
+def completion(message, finish='stop'):
+    return {'object': 'chat.completion', 'model': SERVED,
+            'choices': [{'index': 0, 'finish_reason': finish, 'message': {'role': 'assistant'} | message}]}
+
+
+def calls(*items):
+    """Tool calls as (call_id, name, arguments) in chat-completions form."""
+    return completion({'content': None, 'tool_calls': [
+        {'id': call_id, 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(arguments)}}
+        for call_id, name, arguments in items]}, 'tool_calls')
 
 
 def wait_run(url, run_id):
@@ -64,8 +91,7 @@ def final_report(context):
 
 
 def message(report):
-    return {'status': 'completed', 'output': [{'type': 'message', 'role': 'assistant',
-            'content': [{'type': 'output_text', 'text': json.dumps(report)}]}]}
+    return completion({'content': json.dumps(report)})
 
 
 def captured(tmp_path):
@@ -92,28 +118,26 @@ def test_unconfigured_agent_is_explicit_and_does_not_create_a_run(tmp_path):
     assert source.read_bytes() == before
 
 
-def test_real_tool_exchange_validates_and_persists_frozen_evidence_and_procedure(tmp_path):
+def test_local_model_tool_exchange_validates_and_persists_frozen_evidence_and_procedure(tmp_path):
     source, workflow = captured(tmp_path)
     catalog, _ = catalog_file(tmp_path)
     original = source.read_bytes()
     context = {}
     def respond(body, number):
         if number == 1:
-            context.update(json.loads(body['input'][0]['content']))
+            context.update(manifest(body))
             proc = context['procedures'][0]
-            return 200, {'status': 'completed', 'output': [
-                {'type': 'reasoning', 'id': 'rs_fixture', 'summary': [], 'encrypted_content': 'hidden-fixture-marker'},
-                {'type': 'function_call', 'call_id': 'incident', 'name': 'read_incident',
-                 'arguments': json.dumps({'incident_id': context['id']})},
-                {'type': 'function_call', 'call_id': 'report', 'name': 'read_evidence',
-                 'arguments': json.dumps({'reference_id': context['references'][0]['id']})},
-                {'type': 'function_call', 'call_id': 'procedure', 'name': 'read_procedure',
-                 'arguments': json.dumps({'procedure_id': proc['id'], 'procedure_version': proc['version'],
-                                          'source_signature': proc['source_signature']})}]}
-        outputs = {item['call_id']: json.loads(item['output']) for item in body['input'] if item.get('type') == 'function_call_output'}
+            reply = calls(('incident', 'read_incident', {'incident_id': context['id']}),
+                          ('report', 'read_evidence', {'reference_id': context['references'][0]['id']}),
+                          ('procedure', 'read_procedure', {'procedure_id': proc['id'], 'procedure_version': proc['version'],
+                                                           'source_signature': proc['source_signature']}))
+            reply['choices'][0]['message']['reasoning_content'] = 'hidden-fixture-marker'
+            return 200, reply
+        outputs = {item['tool_call_id']: json.loads(item['content']) for item in body['messages'] if item['role'] == 'tool'}
         assert outputs['incident']['id'] == context['id']
         assert outputs['report']['report']['decoded_datavalue']['value'] == 7
         assert outputs['procedure']['steps'][0]['id'] == 'review-report'
+        assert 'hidden-fixture-marker' not in json.dumps(body)
         result = final_report(context)
         proc = context['procedures'][0]
         result['proposed_steps'] = [{'procedure_id': proc['id'], 'procedure_version': proc['version'],
@@ -122,15 +146,16 @@ def test_real_tool_exchange_validates_and_persists_frozen_evidence_and_procedure
     with provider(respond) as (config, requests):
         with application(source, workflow, workspace_config=CONFIG, procedure_catalog=catalog,
                          investigation_config=config) as url:
+            assert get(url, '/api/agents')['availability'] == 'configured'
             incident = post(url, '/api/incidents/sync', {})['incidents'][0]
             route = f"/api/incidents/{incident['id']}/investigations"
             started = post(url, route, {'version': incident['version']})
             assert started['status'] == 'queued'
             run = wait_run(url, started['id'])
             assert run['status'] == 'completed', run['error']
-            assert run['environment'] == 'local_provider_fixture'
+            assert run['provider'] == 'local_model' and run['environment'] == 'local_runtime'
+            assert run['model'] == SERVED
             assert 'hidden-fixture-marker' not in json.dumps(run)
-            assert run['provider'] == 'openai_responses' and run['model'] == 'fixture-explicit-model'
             assert run['rounds'] == 2 and run['tool_calls'] == 3
             assert len(run['activity']) == 3 and 'arguments' not in json.dumps(run['activity'])
             assert run['result']['proposed_steps'][0]['instruction'].startswith('In this fictional demo')
@@ -140,11 +165,14 @@ def test_real_tool_exchange_validates_and_persists_frozen_evidence_and_procedure
             assert 'Physical cause remains unresolved' in run['constraints']
             assert get(url, f"/api/incidents/{incident['id']}")['response_plan']['checklist'] is None
             assert get(url, '/api/agents')['runs'][0]['id'] == started['id']
-            assert 'private-fixture-key' not in json.dumps(run)
-            assert requests[0]['store'] is False
-            assert requests[0]['text']['format']['type'] == 'json_schema'
-            assert all(tool['strict'] for tool in requests[0]['tools'])
-            assert any(item.get('type') == 'reasoning' for item in requests[1]['input'])
+            first = requests[0]
+            assert first['model'] == SERVED and first['messages'][0]['role'] == 'system'
+            assert first['response_format']['type'] == 'json_schema'
+            assert first['response_format']['json_schema']['schema']['properties']['cause_status']['enum'] == ['unresolved']
+            assert first['temperature'] == 0 and first['stream'] is False
+            assert {tool['function']['name'] for tool in first['tools']} == {'read_incident', 'read_evidence', 'read_procedure'}
+            assert all(tool['type'] == 'function' for tool in first['tools'])
+            assert requests[1]['messages'][2]['tool_calls'][0]['id'] == 'incident'
         with application(source, workflow, investigation_config={}) as url:
             reopened = get(url, '/api/investigations/' + started['id'])
             assert reopened['status'] == 'completed' and reopened['result'] == run['result']
@@ -155,28 +183,27 @@ def test_real_tool_exchange_validates_and_persists_frozen_evidence_and_procedure
     ('forbidden', 'Forbidden tool'), ('incident', 'outside the frozen scope'),
     ('evidence', 'outside the frozen incident scope'), ('arguments', 'Invalid structured'),
     ('citation', 'evidence citation'), ('step', 'procedure step'), ('signature', 'approved incident scope'),
-    ('cause', 'must remain unresolved'), ('refusal', 'refused'), ('incomplete', 'incomplete'),
-    ('malformed', 'Malformed provider'), ('badjson', 'Malformed structured'),
-    ('auth', 'authentication'), ('http', 'HTTP request failed'), ('output', 'response limit'),
-    ('duplicate_call', 'duplicate provider call'), ('rounds', 'provider-round limit'),
-    ('calls', 'tool-call limit'), ('unknown_output', 'Forbidden provider'),
+    ('cause', 'must remain unresolved'), ('empty', 'Missing or oversized'), ('incomplete', 'incomplete'),
+    ('malformed', 'Malformed local model'), ('badjson', 'Malformed structured'),
+    ('unserved', 'does not serve gemma-4-e4b-it-q4_0'), ('http', 'HTTP request failed'), ('output', 'response limit'),
+    ('duplicate_call', 'duplicate local model call'), ('rounds', 'model-round limit'),
+    ('calls', 'tool-call limit'), ('unknown_output', 'Forbidden local model output'),
 ])
-def test_unsafe_or_failed_provider_output_never_becomes_a_completed_report(tmp_path, case, expected):
+def test_unsafe_or_failed_local_model_output_never_becomes_a_completed_report(tmp_path, case, expected):
     source, workflow = captured(tmp_path)
     catalog, _ = catalog_file(tmp_path)
     def respond(body, number):
-        context = json.loads(body['input'][0]['content'])
+        context = manifest(body)
         result = final_report(context)
-        call = {'type': 'function_call', 'call_id': 'same', 'name': 'read_incident',
-                'arguments': json.dumps({'incident_id': context['id']})}
+        call = ['same', 'read_incident', {'incident_id': context['id']}]
         if case == 'forbidden':
-            call['name'] = 'write_machine'
+            call[1] = 'write_machine'
         elif case == 'incident':
-            call['arguments'] = json.dumps({'incident_id': 'another-incident'})
+            call[2] = {'incident_id': 'another-incident'}
         elif case == 'evidence':
-            call.update(name='read_evidence', arguments=json.dumps({'reference_id': 999999}))
+            call[1:] = ['read_evidence', {'reference_id': 999999}]
         elif case == 'arguments':
-            call['arguments'] = json.dumps({'incident_id': context['id'], 'shell': 'anything'})
+            call[2] = {'incident_id': context['id'], 'shell': 'anything'}
         elif case == 'citation':
             result['findings'][0]['evidence_ids'] = [999999]
         elif case in ('step', 'signature'):
@@ -186,24 +213,24 @@ def test_unsafe_or_failed_provider_output_never_becomes_a_completed_report(tmp_p
                 'step_id': 'invented' if case == 'step' else 'review-report'}]
         elif case == 'cause':
             result['cause_status'] = 'confirmed_motor_damage'
-        elif case == 'refusal':
-            return 200, {'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'refusal', 'refusal': 'No'}]}]}
+        elif case == 'empty':
+            return 200, completion({'content': ''})
         elif case == 'incomplete':
-            return 200, {'status': 'incomplete', 'incomplete_details': {'reason': 'max_output_tokens'}}
+            return 200, completion({'content': '{"summary": "cut'}, 'length')
         elif case == 'malformed':
             return 200, b'not json'
         elif case == 'badjson':
-            return 200, {'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': '{'}]}]}
-        elif case in ('auth', 'http'):
-            return (401 if case == 'auth' else 500), {'error': {'message': 'private-fixture-key must never be shown'}}
+            return 200, completion({'content': '{'})
+        elif case in ('unserved', 'http'):
+            return (404 if case == 'unserved' else 500), {'error': {'message': 'raw runtime text must never be shown'}}
         elif case == 'output':
             return 200, b'x' * 262145
         elif case == 'unknown_output':
-            return 200, {'status': 'completed', 'output': [{'type': 'web_search_call'}]}
+            return 200, completion({'content': None, 'tool_calls': [{'id': 'web', 'type': 'web_search'}]})
         if case in ('forbidden', 'incident', 'evidence', 'arguments', 'duplicate_call', 'rounds', 'calls'):
             if case == 'rounds':
-                call['call_id'] = str(number)
-            return 200, {'status': 'completed', 'output': [call] * (9 if case == 'calls' else 1)}
+                call[0] = str(number)
+            return 200, calls(*[tuple(call)] * (9 if case == 'calls' else 1))
         return 200, message(result)
     with provider(respond) as (config, requests):
         with application(source, workflow, investigation_config=config, workspace_config=CONFIG, procedure_catalog=catalog) as url:
@@ -212,8 +239,43 @@ def test_unsafe_or_failed_provider_output_never_becomes_a_completed_report(tmp_p
             finished = wait_run(url, run['id'])
             assert finished['status'] == 'failed' and finished['result'] is None
             assert expected in finished['error'], finished['error']
-            assert 'private-fixture-key' not in json.dumps(finished)
+            assert 'raw runtime text' not in json.dumps(finished)
             assert len(requests) <= 4
+
+
+def test_missing_local_runtime_fails_visibly_and_names_the_setup_command(tmp_path):
+    import socket
+    source, workflow = captured(tmp_path)
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        closed = probe.getsockname()[1]
+    config = {'model': 'qwen3-4b-instruct-2507', 'base_url': f'http://127.0.0.1:{closed}/v1'}
+    with application(source, workflow, investigation_config=config) as url:
+        agents = get(url, '/api/agents')
+        assert agents['availability'] == 'configured' and agents['model'] == 'qwen3-4b-instruct-2507-q4_k_m'
+        incident = post(url, '/api/incidents/sync', {})['incidents'][0]
+        run = post(url, f"/api/incidents/{incident['id']}/investigations", {'version': incident['version']})
+        finished = wait_run(url, run['id'])
+        assert finished['status'] == 'failed' and finished['result'] is None
+        assert 'not reachable' in finished['error'] and 'setup-model' in finished['error']
+
+
+@pytest.mark.parametrize('url', ['https://api.openai.com/v1', 'http://192.0.2.10:11434/v1', 'http://user:x@127.0.0.1:11434/v1'])
+def test_only_a_loopback_runtime_can_be_configured(tmp_path, url):
+    source, workflow = captured(tmp_path)
+    with pytest.raises(ValueError, match='loopback'):
+        with application(source, workflow, investigation_config={'model': 'gemma-4-e4b', 'base_url': url}):
+            pass
+
+
+def test_unknown_model_and_hosted_provider_settings_are_rejected(tmp_path):
+    source, workflow = captured(tmp_path)
+    with pytest.raises(ValueError, match='Unknown local model'):
+        with application(source, workflow, investigation_config={'model': 'llama-3.2-3b'}):
+            pass
+    with pytest.raises(ValueError, match='Invalid server investigator configuration'):
+        with application(source, workflow, investigation_config={'model': 'gemma-4-e4b', 'api_key': 'x'}):
+            pass
 
 
 def test_duplicate_queue_concurrency_and_restart_are_visible_and_never_resubmit(tmp_path):
@@ -227,7 +289,7 @@ def test_duplicate_queue_concurrency_and_restart_are_visible_and_never_resubmit(
     def respond(body, number):
         entered.set()
         release.wait(5)
-        return 200, message(final_report(json.loads(body['input'][0]['content'])))
+        return 200, message(final_report(manifest(body)))
     with provider(respond) as (config, requests):
         config.update(max_concurrent=1, max_pending=2)
         try:
@@ -261,7 +323,7 @@ def test_provider_timeouts_and_overall_deadline_are_bounded(tmp_path, limit, exp
     source, workflow = captured(tmp_path)
     def respond(body, number):
         time.sleep(.3)
-        return 200, message(final_report(json.loads(body['input'][0]['content'])))
+        return 200, message(final_report(manifest(body)))
     with provider(respond) as (config, requests):
         config[limit] = .05
         with application(source, workflow, investigation_config=config) as url:
@@ -282,7 +344,7 @@ def test_replaced_evidence_cannot_be_accepted_by_a_valid_frozen_citation(tmp_pat
     def respond(body, number):
         entered.set()
         release.wait(3)
-        return 200, message(final_report(json.loads(body['input'][0]['content'])))
+        return 200, message(final_report(manifest(body)))
     with provider(respond) as (config, requests):
         with application(source, workflow, investigation_config=config) as url:
             incident = post(url, '/api/incidents/sync', {})['incidents'][0]
@@ -305,7 +367,7 @@ def test_one_request_budget_includes_slow_headers_and_slow_body(tmp_path):
     source, workflow = captured(tmp_path)
     def respond(body, number):
         time.sleep(.08)
-        return 200, message(final_report(json.loads(body['input'][0]['content'])))
+        return 200, message(final_report(manifest(body)))
     with provider(respond, body_delay=.08) as (config, requests):
         config.update(request_timeout=.12, deadline_seconds=1)
         with application(source, workflow, investigation_config=config) as url:
@@ -338,7 +400,7 @@ def test_reports_keep_fault_gap_and_hidden_feedback_constraints_independent_of_m
         store.diagnostic(line, 'local', 'collector_heartbeat', 'Settled visible mismatch', session_id='one')
     store.close()
     def respond(body, number):
-        context = json.loads(body['input'][0]['content'])
+        context = manifest(body)
         result = final_report(context)
         result['summary'] = context['summary']
         result['findings'][0]['text'] = 'The incident anchor is retained for source review.'
@@ -376,10 +438,9 @@ def test_a_real_reference_from_another_incident_cannot_cross_scope(tmp_path, mod
     store.close()
     foreign = {}
     def respond(body, number):
-        context = json.loads(body['input'][0]['content'])
+        context = manifest(body)
         if mode == 'tool':
-            return 200, {'status': 'completed', 'output': [{'type': 'function_call', 'call_id': 'foreign',
-                'name': 'read_evidence', 'arguments': json.dumps({'reference_id': foreign['id']})}]}
+            return 200, calls(('foreign', 'read_evidence', {'reference_id': foreign['id']}))
         result = final_report(context)
         result['findings'][0]['evidence_ids'] = [foreign['id']]
         return 200, message(result)
@@ -404,7 +465,7 @@ def test_crashed_process_jobs_are_interrupted_at_startup_without_another_provide
     def respond(body, number):
         entered.set()
         release.wait(4)
-        return 200, message(final_report(json.loads(body['input'][0]['content'])))
+        return 200, message(final_report(manifest(body)))
     child_code = '''
 import json, sys
 from embodiq.dashboard import make_server
@@ -443,7 +504,7 @@ def test_original_procedure_instruction_expansion_stays_within_final_report_limi
     data['procedures'][0]['steps'] = [{'id': f'review-{index}', 'section': str(index), 'instruction': 'x' * 2000} for index in range(20)]
     catalog.write_text(json.dumps(data))
     def respond(body, number):
-        context = json.loads(body['input'][0]['content'])
+        context = manifest(body)
         result = final_report(context)
         proc = context['procedures'][0]
         result['proposed_steps'] = [{'procedure_id': proc['id'], 'procedure_version': proc['version'],
