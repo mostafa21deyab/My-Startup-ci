@@ -113,7 +113,7 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
                 process.wait()
     log = output.read_text()
     assert process.returncode == 0, errors
-    assert "Traceback" not in errors
+    assert "Traceback" not in errors, errors
     assert [line.split(":")[0] for line in log.splitlines() if line.startswith("Step ")] == [
         "Step 1", "Step 2", "Step 3"]
 
@@ -223,7 +223,7 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
                 process.wait()
     log = output.read_text()
     assert process.returncode == 0, errors
-    assert "Traceback" not in errors
+    assert "Traceback" not in errors, errors
     assert "Fault scenario: full-story (seed 47)" in log
     steps = [line.split(":")[0] for line in log.splitlines() if line.startswith("Step ")]
     assert steps == [f"Step {n}" for n in range(1, len(steps) + 1)]
