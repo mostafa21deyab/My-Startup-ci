@@ -9,7 +9,8 @@ reads it with `read_run` only after the run ended; a run that has not ended (or 
   clock and the stations' machine clock) and when it ended.
 - `injected_faults`: one row per injected fault, written when playback reaches its onset (a fault scheduled after
   the run stopped is never recorded), with the wall time and machine hours it began. `params` keeps the full
-  scenario entry, so causes added later need no schema change.
+  scenario entry, so causes added later need no schema change. With a fault reset, `repaired_at` and
+  `repaired_machine_hours` say when maintenance fixed it (both empty if it was never repaired in the run).
 """
 
 from contextlib import closing
@@ -26,7 +27,8 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS injected_faults (
     run_id INTEGER NOT NULL REFERENCES runs(id), fault_id TEXT NOT NULL, cause TEXT NOT NULL,
     station TEXT NOT NULL, component TEXT NOT NULL, onset_hours REAL NOT NULL, began_at TEXT NOT NULL,
-    began_machine_hours REAL NOT NULL, params_json TEXT NOT NULL, PRIMARY KEY (run_id, fault_id));
+    began_machine_hours REAL NOT NULL, params_json TEXT NOT NULL, repaired_at TEXT, repaired_machine_hours REAL,
+    PRIMARY KEY (run_id, fault_id));
 """
 
 
@@ -64,6 +66,13 @@ class TruthStore:
                 (run_id, fault["id"], fault["cause"], fault["station"], fault["component"], fault["onset_hours"],
                  utc_now(), machine_hours, json.dumps(fault)))
 
+    def fault_repaired(self, run_id, fault_id, machine_hours):
+        """Maintenance fixed the injected fault at a fault reset (scenarios with `reset_hours`)."""
+        with self.db:
+            self.db.execute("UPDATE injected_faults SET repaired_at=?, repaired_machine_hours=? "
+                            "WHERE run_id=? AND fault_id=? AND repaired_at IS NULL",
+                            (utc_now(), machine_hours, run_id, fault_id))
+
     def end_run(self, run_id):
         with self.db:
             self.db.execute("UPDATE runs SET ended_at=? WHERE id=? AND ended_at IS NULL", (utc_now(), run_id))
@@ -86,5 +95,6 @@ def read_run(path, run_id=None):
             "injected_faults": [{"id": f["fault_id"], "cause": f["cause"], "station": f["station"],
                                  "component": f["component"], "known_cause": known_cause_name(dict(f)),
                                  "onset_hours": f["onset_hours"], "began_at": f["began_at"],
-                                 "began_machine_hours": f["began_machine_hours"],
+                                 "began_machine_hours": f["began_machine_hours"], "repaired_at": f["repaired_at"],
+                                 "repaired_machine_hours": f["repaired_machine_hours"],
                                  "params": json.loads(f["params_json"])} for f in faults]}

@@ -8,7 +8,13 @@ A fault scenario is a small JSON file (built-in ones live in `embodiq/scenarios/
 
 Each injected fault names a known cause by letter, the station and component it hits, when it begins (machine
 hours from the start of the run) and how it develops. `ramp_hours` is how long a gradual fault takes to reach full
-`severity` (default 1.0). Later known causes add their own optional fields here (validated per cause).
+`severity` (default 1.0). Cause B also takes `mode`: "dead" (stuck off, the default) or "shifted" (switches late).
+Cause D is injected on the air line and reaches every pneumatic station; a short ramp is a fast drop, a long one a
+slow sag.
+
+A scenario may set `reset_hours`: how long the cell stays stopped after a fault 104 before maintenance fixes what
+caused it and resets the PLC, so the next injected fault opens its own incident episode. Without it a fault 104
+stays latched to the end of the run.
 
 An injected fault is the experiment's ground truth. The scenario and the faults are never written to evidence or
 to the workflow store; the demo records them in the separate truth store (`embodiq.truth`) for the scorecard.
@@ -19,6 +25,7 @@ import json
 from pathlib import Path
 
 SCENARIO_DIR = Path(__file__).with_name("scenarios")
+DEFAULT_SCENARIO = "full-story"  # what `demo --packaging` plays unless the presenter names another
 STATIONS = ("infeed", "pusher", "sealer", "palletizer", "air-line")
 PNEUMATIC = ("pusher", "sealer")
 
@@ -29,21 +36,37 @@ class ScenarioError(ValueError):
 
 @dataclass(frozen=True)
 class KnownCause:
-    """A known cause the cell can be scripted to produce, from spec #43. `stations` are where it can be injected."""
+    """A known cause the cell can be scripted to produce, from spec #43. `stations` are where it can be injected.
+    `trained` is False for the unfamiliar fault, which likely-causes training must leave out."""
     letter: str
     failure: str
-    development: str  # "gradual", "sudden" or "random": what early warning can expect
+    development: str  # "gradual", "sudden", "random", or "ramp" (gradual or sudden by its ramp_hours)
     stations: tuple
+    trained: bool = True
 
 
-# Only causes the playback can produce are listed. #47 adds B (end sensor), C (guide friction),
-# D (shared compressor drop) and E (valve sticking) with their effects in `embodiq.packaging`.
+# Their effects on the cell are in `embodiq.packaging.conditions`.
 KNOWN_CAUSES = {
     "A": KnownCause("A", "fitting leak", "gradual", PNEUMATIC),
+    "B": KnownCause("B", "extended end sensor dead or shifted", "sudden", PNEUMATIC),
+    "C": KnownCause("C", "guide friction", "gradual", PNEUMATIC),
+    "D": KnownCause("D", "compressor pressure drop", "ramp", ("air-line",)),
+    "E": KnownCause("E", "valve sticking", "random", PNEUMATIC, trained=False),
 }
+SENSOR_MODES = ("dead", "shifted")
+SUDDEN_RAMP_HOURS = 1  # a drop that reaches full severity faster than this gives no advance warning
 SCENARIO_FIELDS = {"name", "title", "machine_hours", "seed", "faults"}
-FAULT_FIELDS = {"id", "cause", "station", "component", "onset_hours", "ramp_hours", "severity"}
+OPTIONAL_SCENARIO_FIELDS = {"reset_hours"}
+FAULT_FIELDS = {"id", "cause", "station", "component", "onset_hours", "ramp_hours", "severity", "mode"}
 REQUIRED_FAULT_FIELDS = {"id", "cause", "station", "component", "onset_hours"}
+
+
+def development(fault):
+    """What early warning can expect of one injected fault: "gradual", "sudden" or "random"."""
+    kind = KNOWN_CAUSES[fault["cause"]].development
+    if kind == "ramp":
+        return "gradual" if fault["ramp_hours"] >= SUDDEN_RAMP_HOURS else "sudden"
+    return kind
 
 
 def known_cause_name(fault):
@@ -81,7 +104,7 @@ def parse_scenario(data):
     """Validate a scenario; unknown fields are refused so a typo never silently drops a fault."""
     if not isinstance(data, dict):
         raise ScenarioError("A fault scenario must be a JSON object")
-    if extra := set(data) - SCENARIO_FIELDS:
+    if extra := set(data) - SCENARIO_FIELDS - OPTIONAL_SCENARIO_FIELDS:
         raise ScenarioError(f"Unknown fault scenario fields: {', '.join(sorted(extra))}")
     if missing := SCENARIO_FIELDS - set(data):
         raise ScenarioError(f"Missing fault scenario fields: {', '.join(sorted(missing))}")
@@ -91,6 +114,9 @@ def parse_scenario(data):
     hours = _number(data["machine_hours"], "machine_hours", 1, 24 * 14)
     if type(data["seed"]) is not int:
         raise ScenarioError("Fault scenario seed must be a whole number")
+    reset = data.get("reset_hours")
+    if reset is not None:
+        _number(reset, "reset_hours", 0.1, 24)
     if not isinstance(data["faults"], list):
         raise ScenarioError("Fault scenario faults must be a list")
     faults, ids = [], set()
@@ -117,9 +143,19 @@ def parse_scenario(data):
             raise ScenarioError("Injected fault onset_hours must be within the scenario")
         ramp = _number(fault.get("ramp_hours", 0), "ramp_hours", 0, hours)
         severity = _number(fault.get("severity", 1.0), "severity", 0, 2)
-        faults.append({"id": fault["id"], "cause": cause.letter, "station": fault["station"],
-                       "component": fault["component"], "onset_hours": fault["onset_hours"],
-                       "ramp_hours": ramp, "severity": severity})
+        parsed = {"id": fault["id"], "cause": cause.letter, "station": fault["station"],
+                  "component": fault["component"], "onset_hours": fault["onset_hours"],
+                  "ramp_hours": ramp, "severity": severity}
+        if cause.letter == "B":
+            parsed["mode"] = fault.get("mode", "dead")
+            if parsed["mode"] not in SENSOR_MODES:
+                raise ScenarioError(f"Known cause B mode must be one of: {', '.join(SENSOR_MODES)}")
+        elif "mode" in fault:
+            raise ScenarioError(f"Only known cause B takes a mode, not {cause.letter}")
+        faults.append(parsed)
     faults.sort(key=lambda fault: (fault["onset_hours"], fault["id"]))
-    return {"name": data["name"], "title": data["title"], "machine_hours": hours, "seed": data["seed"],
-            "faults": faults}
+    scenario = {"name": data["name"], "title": data["title"], "machine_hours": hours, "seed": data["seed"],
+                "faults": faults}
+    if reset is not None:
+        scenario["reset_hours"] = reset
+    return scenario
