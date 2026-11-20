@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 
 from .collector import collect
 from .dashboard import make_server
-from .local_model import LocalModel, settings
+from .local_model import LocalModel, LocalModelError, settings
 from .simulator import conveyor, update
 
 
@@ -35,6 +35,13 @@ def local_model_ready():
         raise ValueError(f"{state['error'].split(';')[0]}. Live investigation needs the local model; run: {hint}")
     if state['model'] != 'ready':
         raise ValueError(f'Local model runtime at {model.url} does not serve {model.served_name}. Run: {hint}')
+    # Load before automatic mode spends its one attempt (ADR 0003): a cold load can outlast a request budget.
+    print(f'Loading local model {model.served_name} (the first load can take a minute)...', flush=True)
+    try:
+        seconds = model.load()
+    except LocalModelError as error:
+        raise ValueError(f'Local model {model.served_name} did not load: {error}. Check the runtime, then retry.')
+    print(f'Local model loaded in {seconds:.1f} s.', flush=True)
 
 
 class DemoStopped(Exception):
