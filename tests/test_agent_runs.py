@@ -387,21 +387,34 @@ def test_duplicate_queue_concurrency_and_restart_are_visible_and_never_resubmit(
 
 @pytest.mark.parametrize('limit, expected', [('request_timeout', 'timed out'), ('deadline_seconds', 'deadline')])
 def test_provider_timeouts_and_overall_deadline_are_bounded(tmp_path, limit, expected):
+    """The limit, not the provider, ends the run: the provider holds its answer far longer than the limit (until
+    released), so the run can only have failed in time if the limit cut it off. No wall-clock margin on the runner."""
+    from threading import Event
     source, workflow = captured(tmp_path)
+    hold = 10  # seconds the provider would keep silent: 200x the .05 s limit
+    release, answered = Event(), Event()
     def respond(body, number):
-        time.sleep(.3)
+        release.wait(hold)
+        answered.set()
         return 200, message(final_report(manifest(body)))
     with provider(respond) as (config, requests):
         config[limit] = .05
-        with application(source, workflow, investigation_config=config) as url:
-            incident = post(url, '/api/incidents/sync', {})['incidents'][0]
-            started_at = time.monotonic()
-            run = post(url, f"/api/incidents/{incident['id']}/investigations", {'version': incident['version']})
-            finished = wait_run(url, run['id'])
-            assert finished['status'] == 'failed' and expected in finished['error']
-            assert time.monotonic() - started_at < .25
-            time.sleep(.35)
-            assert get(url, '/api/investigations/' + run['id'])['status'] == 'failed'
+        try:
+            with application(source, workflow, investigation_config=config) as url:
+                incident = post(url, '/api/incidents/sync', {})['incidents'][0]
+                started_at = time.monotonic()
+                run = post(url, f"/api/incidents/{incident['id']}/investigations", {'version': incident['version']})
+                finished = wait_run(url, run['id'])
+                assert finished['status'] == 'failed' and expected in finished['error']
+                assert not answered.is_set(), 'the run ended only because the provider answered'
+                assert time.monotonic() - started_at < hold / 2
+                # The provider's late answer changes nothing: the run stays failed.
+                release.set()
+                assert answered.wait(5)
+                time.sleep(.1)
+                assert get(url, '/api/investigations/' + run['id'])['status'] == 'failed'
+        finally:
+            release.set()
 
 
 def test_replaced_evidence_cannot_be_accepted_by_a_valid_frozen_citation(tmp_path):
