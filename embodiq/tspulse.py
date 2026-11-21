@@ -396,6 +396,27 @@ def incident_fingerprint(evidence_path, incident, health):
     return anchor and fingerprint(evidence_path, incident["source"], anchor, health)
 
 
+def samples_fingerprint(samples, source, health):
+    """The same fingerprint from played samples (generated incidents, to calibrate case memory): the source's
+    Running, fault-free samples, scored as `Sampler` does, up to the last sample."""
+    if source not in health.channels:
+        return None
+    index, history = _band_index(health.bands), []
+    for sample in samples:
+        for station, report in sample["stations"].items():
+            if STATIONS[station]["source"] != source or report.get("Running") is not True or report.get("FaultCode"):
+                continue
+            z = _z(source, report, report.get(SPEED), index, health.channels[source])
+            if z is not None:
+                history.append(z)
+    windows = _windows(history[-CONTEXT:])
+    if windows is None:
+        return None
+    vector = [v for embedding in health.scorer.embed(windows) for v in embedding]
+    return {"model": {"id": MODEL_ID, "version": health.model["version"]}, "source": source,
+            "signals": health.channels[source], "vector": [round(v, 6) for v in vector], "samples": len(history)}
+
+
 def similarity(a, b):
     """Cosine similarity of two fingerprints of the same model version and signals."""
     if (a["model"], a["signals"]) != (b["model"], b["signals"]):

@@ -130,7 +130,25 @@ def likely_causes_line(url, incident):
             "An inference from the evidence, not a confirmed cause.")
 
 
-async def narrate(url, events, until, wait, likely_causes=False):
+def case_memory_line(url, incident):
+    """What case memory shows for one incident episode, as one line, or None while not compared yet."""
+    view = request(url, f"/api/incidents/{incident['id']}").get("case_memory")
+    if not view:
+        return None
+    station = STATIONS_BY_SOURCE.get(incident["source"], incident["source"])
+    parts = [f"matches case #{c['case']} ({'; '.join(c['causes'])}; fix: {c['fix']}; "
+             f"{c['time_taken_minutes']} min)" for c in view["cases"]]
+    if view["disagree"]:
+        parts.append("the close cases disagree: " + ", ".join(f"{c['name']} × {c['count']}" for c in view["counts"]))
+    parts += [f"similar to an episode resolved with no cause found ({s['resolution_note']})"
+              for s in view["similar_episodes"]]
+    if view["recurrence"]:
+        parts.append(view["recurrence"]["text"])
+    found = "; ".join(parts) if parts else "no earlier episode on this station is close enough"
+    return f"  {station} · Case memory: {found}. Inferred from earlier episodes, not a confirmed cause."
+
+
+async def narrate(url, events, until, wait, likely_causes=False, case_memory=False):
     """Announce each stop and fault reset only after the dashboard shows it. `wait(index)` is how long until
     playback reaches a sample. Before the first stop, a deviation from the healthy baseline on a station about to
     stop is announced if the live board shows it first."""
@@ -196,6 +214,13 @@ async def narrate(url, events, until, wait, likely_causes=False):
                 await until(lambda: lines.append(likely_causes_line(url, incident)) or lines[-1],
                             f"likely causes for {label}", 20)
                 print(lines[-1], flush=True)
+        if case_memory:
+            for source in sources:
+                incident = fault_episodes(url)[source][expected[source] - 1]
+                lines = []
+                await until(lambda: lines.append(case_memory_line(url, incident)) or lines[-1],
+                            f"case memory for {label}", 20)
+                print(lines[-1], flush=True)
 
 
 def stops(samples):
@@ -221,6 +246,17 @@ def health_model():
         return None
     print(f"TSPulse health score on: {health.model['title']}, loaded from local files.", flush=True)
     return health
+
+
+def case_memory_model(health):
+    """Case memory calibrated on generated incidents: on the TSPulse fingerprint when TSPulse loaded, else on the
+    evidence-features fallback. Says which backend runs, its setting and what was measured."""
+    from .case_memory import backend, calibrate, measured_text
+    memory = calibrate(backend(health))
+    card = memory.card
+    print(f"Case memory on: {card['backend']['title']}. Distance threshold {card['threshold']:g} (calibrated "
+          f"setting: at most {card['level']:.0%} wrong case matches). {measured_text(card['measured'])}", flush=True)
+    return memory
 
 
 def forecaster():
@@ -274,13 +310,14 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                 for station, endpoint in endpoints.items()}
             await _until(lambda: accepting(broker_port), exit_event, "Mosquitto did not start; see mosquitto.log",
                          checks=[lambda: broker_process.poll() is None or "Mosquitto exited; see mosquitto.log"])
+            health = health_model()
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
                                  investigation_config={}, live_areas=areas(),
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(),
                                  inference_path=directory / "inferences.sqlite", likely_causes=named,
-                                 procedure_catalog=directory / "procedures.json",
-                                 health=health_model(),
-                                 early_warning={"forecaster": forecaster(), "threshold": warning_threshold})
+                                 procedure_catalog=directory / "procedures.json", health=health,
+                                 early_warning={"forecaster": forecaster(), "threshold": warning_threshold},
+                                 case_memory=case_memory_model(health))
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}"
@@ -347,7 +384,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                       "in area Packaging, line Cell 1.", flush=True)
                 began = time.monotonic()
                 await narrate(url, events, until, lambda index: max(0, began + index * PERIOD - time.monotonic()),
-                              likely_causes=named is not None)
+                              likely_causes=named is not None, case_memory=True)
                 await until(lambda: playback.done(), "the end of playback", timing["run_seconds"] + 20)
                 truth.end_run(run)
                 print(f"Run ended: {timing['machine_hours']:g} h of machine time played. The injected faults are "
