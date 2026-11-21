@@ -6,6 +6,7 @@ inferences (ADR 0001), read through `for_incident`."""
 
 from datetime import datetime, timedelta, timezone
 import json
+import re
 
 from asyncua import ua
 import pytest
@@ -182,6 +183,7 @@ def test_only_what_was_confirmed_before_the_episode_opened_counts_and_no_truth_i
     assert case["causes"] == ["Case sealer S1 · guide friction"] and case["record"] == record["id"]
 
     stored = json.dumps([i["payload"] for i in read_inferences(corrected.inferences, kind="case_match")]).lower()
+    stored = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<id>", stored)  # ids hold hex
     for word in ("valves", "injected", "scenario", "onset", "\"e\"", "f1", "f2", "truth"):
         assert word not in stored
 
