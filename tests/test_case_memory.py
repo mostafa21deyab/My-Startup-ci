@@ -198,9 +198,24 @@ def test_calibration_states_the_setting_and_measures_held_out_hits_and_misses_be
     for result in (model, baseline):
         assert result["hit"] + result["wrong"] + result["missed"] + result["no_match"] == result["incidents"]
         assert set(result["by_cause"]) == {"A", "B", "C", "D", "E"}
+    # Regression bound, not a quality claim: quality is measured and reported (scorecard, notes), never asserted.
+    # This only catches a broken pipeline (far below what the same seed gave when written).
     assert model["wrong_share"] < baseline["wrong_share"]
     assert measured["unfamiliar"]["model"]["incidents"] == model["by_cause"]["E"]["incidents"] > 0
     assert card["baseline"]["rule"].startswith("Same station and the same first signal")
+
+
+def test_the_threshold_method_is_selected_on_the_calibration_incidents_only_blind_to_e_and_the_test_split(memory):
+    card = memory.card
+    selection = card["selection"]
+    assert set(selection["candidates"]) == {"precision", "wrong-rate"}
+    assert card["threshold_method"] == selection["method"] in selection["candidates"]
+    # Selection uses the calibration incidents only (known causes A-D), halved by played run: never E, never test.
+    assert set(selection["causes"]) <= {"A", "B", "C", "D"}
+    assert selection["choose_incidents"] + selection["score_incidents"] == card["calibration_incidents"]
+    for result in selection["candidates"].values():
+        assert result["measured"]["incidents"] == selection["score_incidents"]
+    assert "highest found share" in selection["rule"]
 
 
 def test_the_case_memory_model_is_registered_with_its_setting_and_measures(tmp_path, memory):
@@ -249,6 +264,31 @@ class Unseparating:
 
     def distance(self, _a, _b):
         return 0.5
+
+
+class Unrelated(Unseparating):
+    """A fake similarity whose distances have nothing to do with the cause: the nearest case is right about as often
+    as chance, so no distance keeps shown matches within 10% wrong, though a wrong-rate threshold would exist."""
+    id, title, name = "fake-unrelated", "Fake unrelated similarity", "Unrelated"
+
+    def __init__(self):
+        import random
+        self.rng = random.Random(5)
+
+    def describe_samples(self, _samples, _source):
+        return [self.rng.random()]
+
+    def distance(self, a, b):
+        return abs(a[0] - b[0])
+
+
+def test_a_backend_whose_shown_matches_cannot_meet_the_wrong_match_level_falls_back_whatever_the_method():
+    # The wrong-match level is about shown matches (at most 10% wrong), so that decides whether a backend
+    # calibrated, not whether some threshold method found a distance above 0.
+    memory = case_memory.remember(Unrelated(), 200)
+    assert memory.card["backend"]["id"] == "evidence-features"
+    assert memory.card["failed"]["backend"]["id"] == "fake-unrelated"
+    assert memory.card["failed"]["calibration"]["best_wrong_share"] > 10
 
 
 def test_a_backend_that_does_not_calibrate_falls_back_visibly_to_the_evidence_features(tmp_path):

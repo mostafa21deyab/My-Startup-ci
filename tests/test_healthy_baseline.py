@@ -135,7 +135,7 @@ def test_the_scorecard_measures_lead_time_and_false_deviations_of_the_bands(tmp_
         pusher.report("FaultCode", 0)
         pusher.report("LineSpeed", 20.0)
         pusher.strokes(420, 421)
-        pusher.strokes(470, 480, 490, 500, 510)  # the pusher slows after the fault began
+        slow = pusher.strokes(470, 480, 490, 500, 510)  # the pusher slows after the fault began
         pusher.report("FaultCode", 104)
         last = pusher.report("Running", False)
         for station in (sealer, pusher):
@@ -154,8 +154,16 @@ def test_the_scorecard_measures_lead_time_and_false_deviations_of_the_bands(tmp_
     assert (row["fault"], row["deviation_signal"]) == ("A1", "StrokeTime")
     assert row["deviation_machine_hours"] > 10.0 and row["hours_to_deviation"] > 0
     assert row["incident_machine_hours"] == episodes["rows"][0]["incident_machine_hours"]
+    # Behaviour, not quality: the fixture is built so the deviation comes before the fault report.
     assert row["lead_hours"] > 0
-    assert abs(row["lead_hours"] - (row["incident_machine_hours"] - row["deviation_machine_hours"])) <= 0.01
+    # Each value is rounded to 0.01 on its own, so their difference can be off by up to 0.015.
+    assert abs(row["lead_hours"] - (row["incident_machine_hours"] - row["deviation_machine_hours"])) <= 0.015
+    # Lead time counts from when the deviation was declared and could be shown live (the third report outside the
+    # band in a row), not from the first report outside it.
+    began = datetime.fromisoformat(episodes["rows"][0]["began_at"])
+    declared = datetime.fromisoformat(slow[2])
+    assert row["deviation_at"] == slow[2]
+    assert abs(row["deviation_machine_hours"] - (10.0 + (declared - began).total_seconds() * 48)) <= 0.01
     assert {m["label"]: m["value"] for m in section["measures"]} == {
         "Deviations": 2, "Injected faults with a deviation before their incident episode": 1,
         "False deviations": 1}

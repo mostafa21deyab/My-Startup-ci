@@ -18,13 +18,15 @@ Two methods, side by side on the same series:
 
 Warnings are for gradual known causes only (A fitting leak, C guide friction, a slow D compressor pressure drop):
 those slow strokes down for hours before fault 104. A sudden one (B, a fast D) or a random one (E) gives no trend
-to forecast. When a likely-causes model is set, a warning whose likely causes are named and none is gradual is not
-shown.
+to forecast. When a likely-causes model is set, a warning is not shown when its likely causes are named and none is
+gradual, or when the evidence is an unfamiliar pattern (no known cause fits, so no gradual one does).
 
 The forecaster seam: any object with `id`, `version`, `title` and `forecast(context, steps)`, which takes the stroke
 times on the step grid (most recent last) and returns `steps` rows of quantiles at LEVELS. Tests use a fake.
 """
 
+from collections import deque
+import copy
 import hashlib
 import json
 import os
@@ -161,17 +163,29 @@ def gradual(letter):
     return KNOWN_CAUSES[letter].development in ("gradual", "ramp")
 
 
+class _Dropped:
+    """Pass 1's writes: dropped. `open` returns a stand-in id, so pass 1 takes the same branches as pass 2."""
+
+    def open(self, *args, **kwargs):
+        return -1
+
+    def update(self, *args, **kwargs):
+        pass
+
+
 def _version(params):
     return hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()[:12]
 
 
 class Watcher:
     """Forecasts each pneumatic station's strokes from observations after its cursor and writes early warnings.
-    One `step` is one transaction: warnings and the cursor move together.
+    One `step` runs the models over its batch with no lock held, then writes it in one transaction: warnings and
+    the cursor move together.
 
     `forecaster`: the Chronos seam, or None for the straight-line trend alone. `threshold`: the chance within the
     horizon a Chronos warning needs. `likely_causes`: a likely-causes model (`name(history, source)`) to name the
-    likely cause of a warning; a warning whose named causes are all sudden or random is not shown. `sop`:
+    likely cause of a warning; a warning whose named causes are all sudden or random, or whose pattern is unfamiliar,
+    is not shown. `sop`:
     `sop(cause letter, station) -> {id, version, title} | None`, the approved SOP to plan for a likely cause."""
 
     def __init__(self, evidence_path, inference_path, forecaster=None, threshold=DEFAULT_THRESHOLD,
@@ -219,14 +233,35 @@ class Watcher:
                 return 0
             self.db = db
             try:
+                # Pass 1, no lock held: run the slow models (Chronos, likely causes) over the batch on a copy of
+                # the state, dropping its writes, and keep their answers in order. Other workers write meanwhile.
+                self.answers, self.replay, self.sink = [], None, _Dropped()
+                self._feed_all(rows, copy.deepcopy(state))
+                # Pass 2: the same batch again, the answers replayed, its writes in one short transaction.
+                self.replay, self.sink = deque(self.answers), self.store
                 with self.store.transaction():
-                    for row in rows:
-                        if row["source"] in self.sources:
-                            self._feed(row, state["machines"].setdefault(row["source"], {}))
+                    self._feed_all(rows, state)
+                    if self.replay:  # rolls the batch back: nothing written
+                        raise RuntimeError("early warning replay out of step: model answers left over")
                     self.store.advance(CONSUMER, rows[-1]["id"], state)
             finally:
-                self.db = None
+                self.db = self.answers = self.replay = self.sink = None
         return len(rows)
+
+    def _feed_all(self, rows, state):
+        for row in rows:
+            if row["source"] in self.sources:
+                self._feed(row, state["machines"].setdefault(row["source"], {}))
+
+    def _model(self, key, call, *args):
+        """A model's answer: computed in pass 1, replayed in pass 2 (same batch, same state, same order)."""
+        if self.replay is None:
+            answer = call(*args)
+            self.answers.append((key, answer))
+            return answer
+        if not self.replay or self.replay[0][0] != key:
+            raise RuntimeError(f"early warning replay out of step at {key}")
+        return self.replay.popleft()[1]
 
     def _feed(self, row, machine):
         for key, value in (("running", None), ("fault", None), ("speed", None), ("stroke", None),
@@ -257,8 +292,8 @@ class Watcher:
             if track["open"] is not None:
                 payload = track["payload"] | {"closed_by": reason, "fault_machine_at": key,
                                               "fault_observation_id": observation_id if reason == "fault" else None}
-                self.store.update(track["open"], observation_id, payload, ended_at=at)
-        machine["points"], machine["tracks"], machine["causes"] = [], {}, None
+                self.sink.update(track["open"], observation_id, payload, ended_at=at)
+        machine["points"], machine["tracks"], machine["causes"], machine["unfamiliar"] = [], {}, None, False
 
     def _complete(self, source, machine):
         from .store import instant
@@ -281,14 +316,19 @@ class Watcher:
         if len(points) < MIN_POINTS:
             return
         series = [(p[0] - points[0][0], p[1]) for p in points]
-        result = assess(series, TIMEOUT_MS, self.forecaster, threshold=self.threshold)
+        result = self._model(("assess", source, pending["last"][0]),
+                             lambda: assess(series, TIMEOUT_MS, self.forecaster, threshold=self.threshold))
         warns = {"trend": result["trend"]["warn"], "chronos": bool(result["chronos"] and result["chronos"]["warn"])}
         tracks = machine["tracks"]
         if any(warns.values()) and self.likely_causes is not None:
             if not any(track["open"] is not None for track in tracks.values()):
-                machine["causes"] = self._likely_causes(source, pending["last"][0])
-            if machine["causes"] and not any(gradual(c["cause"]) for c in machine["causes"]):
-                warns = dict.fromkeys(warns, False)  # a sudden or random cause: no advance warning possible
+                machine["causes"], machine["unfamiliar"] = self._model(
+                    ("causes", source, pending["last"][0]), self._likely_causes, source, pending["last"][0])
+            if machine.get("unfamiliar") or machine["causes"] and not any(gradual(c["cause"])
+                                                                          for c in machine["causes"]):
+                # Unfamiliar (no known cause fits) or a sudden or random cause: no gradual known cause, so no
+                # advance warning is possible.
+                warns = dict.fromkeys(warns, False)
         causes = machine["causes"]
         named = next((c for c in causes or () if gradual(c["cause"])), None)
         payload = {"signal": SIGNAL, "unit": UNIT, "limit": TIMEOUT_MS, "value": machine["stroke"],
@@ -308,23 +348,27 @@ class Watcher:
                 track["misses"] = 0
                 if track["open"] is None:
                     track["first_machine_at"] = pending["key"]
-                    track["open"] = self.store.open(KIND, model, source, pending["endpoint"], SIGNAL,
+                    track["open"] = self.sink.open(KIND, model, source, pending["endpoint"], SIGNAL,
                                                     pending["first"][1], window[0][2], payload)
                 track["payload"] = payload | {"method": method, "first_machine_at": track["first_machine_at"]}
-                self.store.update(track["open"], pending["last"][0], track["payload"])
+                self.sink.update(track["open"], pending["last"][0], track["payload"])
             elif track["open"] is not None:
                 track["misses"] += 1
                 if track["misses"] == 1:
                     track["first_miss"] = pending["first"][1]
                 if track["misses"] >= MISSES:
-                    self.store.update(track["open"], track["payload"]["last_observation_id"],
+                    self.sink.update(track["open"], track["payload"]["last_observation_id"],
                                       track["payload"] | {"closed_by": "recovered"}, ended_at=track["first_miss"])
                     track.update(open=None, misses=0, payload=None)
 
     def _likely_causes(self, source, observation_id):
         from .likely_causes import history_from_evidence
+        """(likely causes, unfamiliar?) named from the evidence up to this observation; (None, False) without any."""
         history = history_from_evidence(self.db, source, observation_id)
-        return self.likely_causes.name(history, source)["causes"] if history else None
+        if not history:
+            return None, False
+        named = self.likely_causes.name(history, source)
+        return named["causes"], bool((named.get("unfamiliar") or {}).get("flag"))
 
 
 def monitor(evidence_path, inference_path, options, interval=0.25):
@@ -332,7 +376,7 @@ def monitor(evidence_path, inference_path, options, interval=0.25):
     from .baseline import Monitor
     return Monitor(evidence_path, inference_path, options, interval,
                    evaluator=lambda evidence, inferences, given: Watcher(evidence, inferences, **given),
-                   name="embodiq-early-warning")
+                   name="embodiq-early-warning", label="Early warning")
 
 
 # ---- Read API: what the tile, the overview and the incident episode show -----------------------------------------

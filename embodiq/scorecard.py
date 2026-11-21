@@ -151,6 +151,11 @@ def acting(fault, iso):
     return at(fault["began_at"]) <= at(iso) and (fault["repaired_at"] is None or at(iso) <= at(fault["repaired_at"]))
 
 
+def shown_at(deviation):
+    """When a deviation could first be shown live: the receive time of the report that declared it."""
+    return deviation["payload"]["declared_at"]
+
+
 def baseline_section(model_id, section_id, title):
     """A section scoring one deviation model: for each injected fault, its first deviation on an affected source
     after the fault began, and the lead time to the fault's incident episode. A deviation no injected fault
@@ -160,23 +165,26 @@ def baseline_section(model_id, section_id, title):
         deviations, credited, rows = run.deviations(model_id), set(), []
         for fault in run.faults:
             sources = deviation_sources(fault)
-            mine = [d for d in deviations if d["source"] in sources and acting(fault, d["started_at"])]
+            mine = sorted((d for d in deviations if d["source"] in sources and acting(fault, d["started_at"])),
+                          key=lambda d: at(shown_at(d)))
             credited.update(d["id"] for d in mine)
             first, incident = (mine or [None])[0], run.matches[fault["id"]]
-            seen = run.machine_hours(fault, first["started_at"]) if first else None
+            seen = run.machine_hours(fault, shown_at(first)) if first else None
             opened = run.machine_hours(fault, incident["recorded_at"]) if incident else None
             rows.append({"fault": fault["id"], "known_cause": fault["known_cause"],
                          "began_machine_hours": fault["began_machine_hours"],
                          "deviation_source": first["source"] if first else None,
                          "deviation_signal": first["subject"] if first else None,
-                         "deviation_at": first["started_at"] if first else None,
+                         "deviation_at": shown_at(first) if first else None,
                          "deviation_machine_hours": round(seen, 2) if first else None,
                          "hours_to_deviation": round(seen - fault["began_machine_hours"], 2) if first else None,
                          "incident_machine_hours": round(opened, 2) if incident else None,
                          "lead_hours": round(opened - seen, 2) if first and incident else None})
         early = sum(row["lead_hours"] is not None and row["lead_hours"] > 0 for row in rows)
         return {"id": section_id, "title": title,
-                "note": "Lead time is machine hours from the first deviation to the incident episode. A false "
+                "note": "Lead time is machine hours from when the first deviation was declared (the report that "
+                        "made it a deviation, so from when it could be shown live, not its first report outside "
+                        "healthy) to the incident episode. A false "
                         "deviation is one no injected fault explains: not on the fault's station or its air line, "
                         "or not while the fault acted.",
                 "measures": [measure("Deviations", len(deviations)),
@@ -204,7 +212,7 @@ def likely_causes_section(run):
     from .fault_scenarios import KNOWN_CAUSES
     from .inferences import read_model
     from .likely_causes import MODEL_ID, for_incident
-    rows, named, unseen, unseen_views = [], [], [], []
+    rows, named, unseen, unseen_views, centroids = [], [], [], [], []
     for fault in run.faults:
         incident = run.matches[fault["id"]]
         view = for_incident(run.inference_path, incident["id"]) if incident else None
@@ -212,8 +220,12 @@ def likely_causes_section(run):
         flagged = bool(view and view["unfamiliar"] and view["unfamiliar"]["flag"])
         letters = [c["cause"] for c in view["causes"]] if view else None
         covered = fault["cause"] in letters if view and trained else None
+        centroid = (view.get("baseline_causes") or {}).get("causes") if view else None
+        centroid_covered = fault["cause"] in centroid if centroid is not None and trained else None
         if view and trained:
             named.append((view, covered, flagged))
+            if centroid is not None:
+                centroids.append((centroid, centroid_covered))
         elif view:
             unseen.append(flagged)
             unseen_views.append(view)
@@ -227,7 +239,10 @@ def likely_causes_section(run):
                      "set_size": len(letters) if view else None,
                      "unfamiliar": None if not view else "Yes" if flagged else "No",
                      "baseline": None if not view else "Yes" if baseline_flag(view) else "No",
-                     "result": result})
+                     "result": result,
+                     "centroid_causes": None if centroid is None else ", ".join(centroid) or "None (unfamiliar)",
+                     "centroid_result": None if centroid_covered is None else
+                     "Listed" if centroid_covered else "Missed"})
     count = len(named)
     share = (lambda n: round(100 * n / count, 1)) if count else (lambda n: None)
     views = [v for v, *_ in named]
@@ -237,14 +252,19 @@ def likely_causes_section(run):
     params = (model or {}).get("params", {})
     held, check = params.get("measures") or {}, (params.get("unfamiliar") or {}).get("measures") or {}
     simple = ((params.get("unfamiliar") or {}).get("baseline") or {}).get("measures") or {}
+    centroid = (params.get("cause_baseline") or {}).get("measures") or {}
+    centroid_share = (lambda n: round(100 * n / len(centroids), 1)) if centroids else (lambda n: None)
     span = lambda ci: f"{ci[0]:g}–{ci[1]:g}%" if ci else None  # noqa: E731
     return {"id": "likely-causes", "title": "Likely causes: known cause listed for each incident episode",
             "note": "The confidence level is a setting (configured); the held-out values are measured on the "
                     "model's own simulated test incidents (generated, never trained or calibrated on), at the "
-                    "training confidence level, with 95% intervals. Known-cause shares count trained known causes "
-                    "only (A-D). Unfamiliar catches count the untrained one (E). The baseline is a simpler "
+                    "configured confidence level, with 95% intervals. Known-cause shares count trained known causes "
+                    "only (A-D). Unfamiliar catches count the untrained one (E); an E episode given a known cause "
+                    "instead counts as confident wrong. The baseline is a simpler "
                     "unfamiliar rule scored on the same incidents: unfamiliar if the top cause probability is below "
-                    "a threshold. It is shown only; it never changes what is listed.",
+                    "a threshold. The nearest-centroid baseline is a simpler cause model on the same features, the "
+                    "same played-run split and the same conformal wrapper, scored on the same episodes and held-out "
+                    "incidents. Both baselines are shown only; they never change what is listed.",
             "measures": [measure("Confidence level (configured)", round(level * 100) if level else None, "%"),
                          measure("Incident episodes named (trained causes)", count),
                          measure("Known cause listed", share(sum(c for _, c, _ in named)), "%"),
@@ -253,25 +273,47 @@ def likely_causes_section(run):
                          measure("Misses", sum(not c for _, c, _ in named)),
                          measure("Incident episodes of the unfamiliar cause", len(unseen)),
                          measure("Unfamiliar catches", sum(unseen)),
+                         measure("Unfamiliar episodes given a known cause (confident wrong)",
+                                 sum(not flagged and bool(v["causes"]) for flagged, v in zip(unseen, unseen_views))),
                          measure("False unfamiliar flags", sum(f for *_, f in named)),
                          measure("Baseline unfamiliar catches", sum(baseline_flag(v) for v in unseen_views)),
                          measure("Baseline false unfamiliar flags", sum(baseline_flag(v) for v in views)),
+                         measure("Baseline: unfamiliar episodes given a known cause",
+                                 sum(not baseline_flag(v) for v in unseen_views)),
                          measure("Held-out incidents (measured)", held.get("incidents")),
                          measure("Held-out known cause listed (measured)", held.get("covered"), "%"),
                          measure("Held-out known cause listed, 95% interval", span(held.get("covered_ci"))),
                          measure("Held-out single cause", held.get("single"), "%"),
+                         measure("Held-out single cause, 95% interval", span(held.get("single_ci"))),
                          measure("Held-out two or fewer", held.get("two_or_fewer"), "%"),
+                         measure("Held-out top pick (measured)", held.get("top_pick"), "%"),
+                         measure("Held-out top pick, 95% interval", span(held.get("top_pick_ci"))),
                          measure("Held-out unfamiliar incidents (measured)", check.get("unfamiliar_incidents")),
                          measure("Held-out unfamiliar catches", check.get("caught"), "%"),
                          measure("Held-out unfamiliar catches, 95% interval", span(check.get("caught_ci"))),
+                         measure("Held-out unfamiliar given a known cause (confident wrong)",
+                                 round(100 - check["caught"], 1) if check.get("caught") is not None else None, "%"),
                          measure("Held-out false unfamiliar flags", check.get("false_flags"), "%"),
                          measure("Held-out false unfamiliar flags, 95% interval", span(check.get("false_flags_ci"))),
                          measure("Baseline held-out unfamiliar catches", simple.get("caught"), "%"),
-                         measure("Baseline held-out false unfamiliar flags", simple.get("false_flags"), "%")],
+                         measure("Baseline held-out false unfamiliar flags", simple.get("false_flags"), "%"),
+                         measure("Nearest-centroid baseline known cause listed",
+                                 centroid_share(sum(c for _, c in centroids)), "%"),
+                         measure("Nearest-centroid baseline single cause",
+                                 centroid_share(sum(len(c) == 1 for c, _ in centroids)), "%"),
+                         measure("Nearest-centroid baseline misses", sum(not c for _, c in centroids)),
+                         measure("Nearest-centroid baseline held-out incidents", centroid.get("incidents")),
+                         *(m for label, key in (("listed", "covered"), ("single cause", "single"),
+                                                ("top pick", "top_pick"))
+                           for m in (measure(f"Nearest-centroid baseline held-out {label}", centroid.get(key), "%"),
+                                     measure(f"Nearest-centroid baseline held-out {label}, 95% interval",
+                                             span(centroid.get(f"{key}_ci")))))],
             "columns": [column("fault", "Injected fault"), column("known_cause", "Known cause"),
                         column("trained", "Trained"), column("likely_causes", "Likely causes"),
                         column("set_size", "Causes listed"), column("unfamiliar", "Unfamiliar pattern"),
-                        column("baseline", "Baseline: unfamiliar"), column("result", "Result")],
+                        column("baseline", "Baseline: unfamiliar"), column("result", "Result"),
+                        column("centroid_causes", "Nearest-centroid baseline"),
+                        column("centroid_result", "Nearest-centroid result")],
             "rows": rows}
 
 
@@ -598,8 +640,23 @@ SECTIONS = [incident_episodes, bands_section, tspulse_section, baseline_comparis
             follow_up_section]
 
 
-def scorecard(truth_path, workflow, evidence_path, inference_path=None):
-    """The scorecard of the latest ended run. Raises LookupError (no run) or RunStillLive (run not ended)."""
+def workers_section(workers):
+    """Whether each model layer's worker ran without error: a layer that stopped on an error shows here, so a
+    missing result is never silent."""
+    return {"id": "model-workers", "title": "Model workers: did each layer run without error?",
+            "note": "One server thread per layer. An error is also logged with its traceback; the worker keeps "
+                    "trying, so an error that cleared shows its count and last time.",
+            "measures": [measure("Workers", len(workers)),
+                         measure("Workers in error now", sum(w["state"] == "error" for w in workers)),
+                         measure("Errors seen", sum(w["errors"] for w in workers))],
+            "columns": [column("worker", "Layer"), column("state", "State"), column("errors", "Errors seen"),
+                        column("since", "Last error", "time"), column("error", "Last error message")],
+            "rows": workers}
+
+
+def scorecard(truth_path, workflow, evidence_path, inference_path=None, workers=None):
+    """The scorecard of the latest ended run. Raises LookupError (no run) or RunStillLive (run not ended).
+    `workers`: the model workers' statuses (`workers.Loop.status`), shown as their own section."""
     if not Path(truth_path).exists():
         raise LookupError("No recorded run")
     truth = read_run(truth_path)
@@ -609,7 +666,8 @@ def scorecard(truth_path, workflow, evidence_path, inference_path=None):
                     "seed": truth["seed"], "machine_hours": scenario["machine_hours"],
                     "run_seconds": truth["run_seconds"], "started_at": truth["started_at"],
                     "ended_at": truth["ended_at"]},
-            "sections": [shown for section in SECTIONS if (shown := section(run)) is not None]}
+            "sections": [shown for section in SECTIONS if (shown := section(run)) is not None]
+            + ([workers_section(workers)] if workers is not None else [])}
 
 
 def shown(value, unit):

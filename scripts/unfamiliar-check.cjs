@@ -17,6 +17,7 @@ run(async (browser, [approved, first, withdrawn, second, known, third]) => {
     let text = await section.innerText();
     assert.match(text, /^Unfamiliar pattern/);
     assert.match(text, /The evidence fits no known cause/);
+    assert.match(text, /outlier p-value [0-9.]+, not a probability/);
     assert.match(text, /Generic first checks · FIKTIV: Erstprüfung nach Störung an einer Pneumatikstation/);
     assert.match(text, /Approved SOP fiktiv-erstpruefung v1\.0/);
     assert.match(text, /SICHERHEIT: Zelle am Hauptschalter stillsetzen/);
@@ -38,6 +39,8 @@ run(async (browser, [approved, first, withdrawn, second, known, third]) => {
     assert.match(await section.locator('.measured-coverage').innerText(), MEASURED);
     assert.match(text, /Pusher P1 · fitting leak/);
     assert.doesNotMatch(text, /Unfamiliar pattern/);
+    // The per-cause p-value is glossed: a conformal p-value, not the chance that this is the cause.
+    assert.match(text, /conformal p-value [0-9.]+ \(not the chance this is the cause\)/);
 
     assert.deepEqual(errors, []);
     await page.close();
