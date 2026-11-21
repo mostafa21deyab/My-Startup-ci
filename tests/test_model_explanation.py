@@ -193,7 +193,7 @@ def test_an_answer_that_fails_the_check_is_rejected_and_the_template_is_shown_la
     assert {k: v for k, v in shown.items() if k not in ("fallback", "notice", "model")} == {
         k: v for k, v in template(air_leak).items() if k not in ("fallback", "notice")}
     assert failed in shown["fallback"]["failed"], shown["fallback"]
-    assert shown["fallback"]["reason"].startswith("The local model's text failed the check")
+    assert shown["fallback"]["reason"].startswith("The local model's text was rejected by the check")
     if detail:
         assert detail in shown["fallback"]["reason"], shown["fallback"]["reason"]
     assert "not shown" in shown["notice"] and shown["model"]["served_name"] == "fake-writer"
@@ -432,7 +432,7 @@ def test_the_packaging_demo_words_each_episode_through_the_automatic_flow_offlin
     measures = {m["label"]: m["value"] for m in section["measures"]}
     assert measures["Local model"] == "Gemma 4 E4B instruction-tuned, 4-bit QAT"
     assert (measures["Incident explanations"], measures["Shown as written by the local model"],
-            measures["Template fallbacks · check failed"], measures["Template fallbacks · model did not answer"],
+            measures["Template fallbacks · rejected by the check"], measures["Template fallbacks · model did not answer"],
             measures["Template only · model not asked"]) == (6, 3, 3, 0, 0)
     assert measures["Episodes where the template scored higher"] == 3
     assert sorted(r["fault"] for r in section["rows"]) == sorted(["A1", "B1", "E1", "C1", "D1", "E2"])

@@ -315,7 +315,7 @@ def write(pack, model, *, timeout, max_tokens=MAX_TOKENS):
             raise Rejected("cut", "the answer was cut at the output limit")
         answer = parse(reply["content"])
     except Rejected as rejected:
-        return done(fallback(pack, model, [rejected.failed], f"The local model's text failed the check: {rejected}"))
+        return done(fallback(pack, model, [rejected.failed], f"The local model's text was rejected by the check: {rejected}"))
     written = assemble(answer, pack, model)
     result = check(written, pack)
     record.update(model_explanation=written, check=result, score=score(written, pack))
@@ -323,7 +323,7 @@ def write(pack, model, *, timeout, max_tokens=MAX_TOKENS):
         return done(written)
     reason = "; ".join(f"{CHECKS[f['check']]}: {f['detail']}" for f in result["failures"])
     return done(fallback(pack, model, [f["check"] for f in result["failures"]],
-                         f"The local model's text failed the check ({reason})"))
+                         f"The local model's text was rejected by the check ({reason})"))
 
 
 def scored(value):

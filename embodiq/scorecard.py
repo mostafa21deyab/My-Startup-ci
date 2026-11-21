@@ -414,7 +414,7 @@ def writer_section(run):
                      incident["recorded_at"],
                      "path": ("Local model" if record and record["writer"] == "model" else
                               "Template fallback · model did not answer" if record and record["error"] else
-                              "Template fallback · check failed" if record else "Template only · model not asked"),
+                              "Template fallback · rejected by the check" if record else "Template only · model not asked"),
                      "reason": fallback and fallback["reason"], "model_score": scored(mine),
                      "template_score": scored(base), "seconds": record and record.get("seconds"),
                      "_scores": (mine and mine["passed"], base["passed"], base["total"])})
@@ -425,13 +425,13 @@ def writer_section(run):
         measure("Local model", ", ".join(sorted(models)) or "not run: the template wrote every explanation"),
         measure("Incident explanations", len(rows)),
         measure("Shown as written by the local model", sum(r["path"] == "Local model" for r in rows)),
-        measure("Template fallbacks · check failed", sum(r["path"].endswith("check failed") for r in rows)),
+        measure("Template fallbacks · rejected by the check", sum(r["path"].endswith("rejected by the check") for r in rows)),
         measure("Template fallbacks · model did not answer", sum(r["path"].endswith("did not answer") for r in rows)),
         measure("Template only · model not asked", sum(r["path"].startswith("Template only") for r in rows)),
-        measure("Checks passed · local model text",
+        measure("Checks met · local model text",
                 f"{sum(r['_scores'][0] for r in answered)} of {sum(r['_scores'][2] for r in answered)}"
                 if answered else None),
-        measure("Checks passed · template, same episodes",
+        measure("Checks met · template, same episodes",
                 f"{sum(r['_scores'][1] for r in answered)} of {sum(r['_scores'][2] for r in answered)}"
                 if answered else None),
         measure("Episodes where the template scored higher",
@@ -441,7 +441,7 @@ def writer_section(run):
     return {"id": "writer", "title": "Incident explanation: local model vs template",
             "note": "Same evidence packs, same checks (#53's score: sections, citations, nothing unsupported, no "
                     "causal wording, likely causes, confidence labelled, where to fix, SOP, steps verbatim). The "
-                    "template passes them by construction; it is the yardstick. A model text that failed the "
+                    "template meets them by construction; it is the yardstick. A model text rejected by the "
                     "check is scored but never shown. A real model answering is not evidence of quality.",
             "measures": measures,
             "columns": [column("fault", "Injected fault"), column("machine", "Machine"),

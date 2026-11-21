@@ -21,7 +21,7 @@ run(async (browser, [base, incident, path]) => {
       assert.equal(await panel.locator('.writer-fallback').count(), 0);
     } else {
       assert.equal(await panel.getAttribute('data-writer'), 'template-fallback');
-      for (const shown of ['Template fallback · model text not shown', 'The local model\'s text failed the check',
+      for (const shown of ['Template fallback · model text not shown', 'The local model\'s text was rejected by the check',
                            'fitting P1-F2: behind guard door 2 (Pusher P1).'])
         assert(text.includes(shown), shown + ' in ' + text);
       assert.match(await panel.locator('.writer-fallback').innerText(), /numbers, units and IDs: not in the pack: 2345/);
