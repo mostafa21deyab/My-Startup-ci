@@ -93,7 +93,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     if explanations:
         from .explanation import Explainer, Worker as ExplainerWorker
         explainer = ExplainerWorker(Explainer(workflow, path, inference_path, likely_causes=bool(likely_causes),
-                                              baseline=bool(baseline), early_warning=early_warning is not None))
+                                              baseline=bool(baseline), early_warning=early_warning is not None,
+                                              case_memory=case_memory is not None))
     write_token = secrets.token_urlsafe(32)
 
     def live(params, areas):

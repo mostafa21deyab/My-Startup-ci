@@ -4,6 +4,7 @@ the approved SOP found by tag lookup, its safety steps copied verbatim."""
 
 import ast
 from contextlib import closing
+from datetime import timedelta
 import json
 from pathlib import Path
 import sqlite3
@@ -313,6 +314,64 @@ def test_the_pack_holds_only_what_was_known_when_the_fault_was_reported(tmp_path
     imported = {node.module for node in ast.walk(ast.parse(Path(explanation.__file__).read_text()))
                 if isinstance(node, ast.ImportFrom)}
     assert not imported & {"truth", "fault_scenarios", "scorecard"}, imported
+
+
+def test_the_pack_holds_case_memory_as_known_when_the_episode_opened(tmp_path):
+    """Case memory fills the pack's case-match slot: only cases confirmed before the episode opened, from evidence
+    up to its fault report. A later correction of that case, or the reports after the fault, change nothing."""
+    from test_case_memory import Recording, VALVE, valve_sticking
+    from embodiq.case_memory import FeatureBackend, calibrate
+    from embodiq.packaging import TRANSFER_TIMEOUT
+    memory = calibrate(FeatureBackend())
+
+    def pack_of(path, cut):
+        recording = Recording(path, valve_sticking(4, 22))
+        [first] = recording.until(12)
+        recording.resolve(first)
+        if cut:  # stop with the second fault report: nothing after it is recorded
+            fault = next(s["machine_hours"] for s in recording.samples if s["machine_hours"] > 12
+                         and s["stations"]["sealer"]["FaultCode"] == TRANSFER_TIMEOUT)
+            second = recording.until(fault + 1e-9)[1]
+        else:
+            second = recording.until()[1]
+            record = recording.workflow.detail(first["id"])["confirmed_cause"]
+            recording.workflow.correct_confirmed_cause(first["id"], {  # after the second episode opened
+                "version": recording.workflow.detail(first["id"])["version"], "actor": "Maintenance",
+                "corrects": record["id"], "reason": "It was the guide",
+                "confirmed_cause": {"causes": [{"known_cause": "sealer:C"}], "fix": "Cleaned the guide rail",
+                                    "time_taken_minutes": 40}})
+        explainer = Explainer(recording.workflow, recording.evidence, recording.inferences, case_memory=True)
+        settled = (instant(second["recorded_at"]) + timedelta(seconds=2)).isoformat()
+        assert explainer.step(settled) == 0  # waits until case memory has compared the episodes
+        recording.match(memory)
+        assert explainer.step(settled) == 2
+        return recording.workflow.detail(second["id"]), first
+
+    full, first = pack_of(tmp_path / "full", cut=False)
+    known, _ = pack_of(tmp_path / "cut", cut=True)
+    pack = full["evidence_pack"]
+    [case] = pack["case_matches"]
+    assert case["incident_id"] == first["id"] and case["causes"] == ["Case sealer S1 · valve sticking"]
+    assert case["fix"] == "Cleaned and lubricated the valve" and case["time_taken_minutes"] == 25
+    assert case["recurrence_text"].startswith("Same pattern returned") and pack["similar_episodes"] == []
+    def slots(detail):  # without the incident ids each run assigns
+        return [[{k: v for k, v in item.items() if k != "incident_id"} for item in detail["evidence_pack"][slot]]
+                for slot in ("case_matches", "similar_episodes")]
+    assert slots(full) == slots(known)
+    words = [line["text"] for line in lines(full["explanation"])]
+    assert f"Case memory: {case['text']}" in words and case["recurrence_text"] in words
+    assert [w for w in words if "Case memory" in w] == [w for w in lines_of(known) if "Case memory" in w]
+    assert "guide" not in json.dumps(pack).lower()  # the later correction never reaches it
+    assert score(full["explanation"], pack)["passes"]
+
+    # Pure: a case confirmed at or after the episode opened is left out of the pack, whatever the view holds.
+    view = {"cases": [dict(case, opened_at=first["recorded_at"], confirmed_at=full["recorded_at"])],
+            "similar_episodes": [], "recurrence": None}
+    assert explanation.build_pack(full, pack["evidence"], [], None, [], cases=view)["case_matches"] == []
+
+
+def lines_of(detail):
+    return [line["text"] for line in lines(detail["explanation"])]
 
 
 # ---- Opening the incident -----------------------------------------------------------------------------------------
