@@ -192,7 +192,7 @@ main{max-width:1280px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0
 .option{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px}
 .option h3{margin:0 0 6px;font-size:16px}.option h4{margin:10px 0 2px;font-size:13px;color:var(--muted)}
 .option ul,.option ol{margin:0;padding-left:18px}.rate{margin-top:10px;display:grid;gap:6px}
-label{display:flex;gap:6px;align-items:center;min-height:32px}select,button,textarea{font:inherit}
+.scale{display:flex;flex-wrap:wrap;gap:4px 14px}label{display:flex;gap:6px;align-items:center;min-height:44px;min-width:44px}select,button,textarea{font:inherit}
 textarea{width:100%;min-height:44px}button{min-height:44px;padding:0 16px}pre{white-space:pre-wrap}
 """
 
@@ -238,15 +238,15 @@ def sheet_html(items, title="Blind rating sheet: incident explanations and follo
         options = "".join(
             f'<div class="option" lang="{e(item["language"])}"><h3>Option {o["label"]}</h3>{blocks(o)}'
             '<div class="rate"><div>Clear to a maintenance technician (1 poor – 5 very clear)</div>'
-            f'<div>{scale(str(n) + "-" + o["label"] + "-clear")}</div>'
+            f'<div class="scale">{scale(str(n) + "-" + o["label"] + "-clear")}</div>'
             f'<div>Natural {natural} (1 – 5)</div>'
-            f'<div>{scale(str(n) + "-" + o["label"] + "-natural")}</div></div></div>'
+            f'<div class="scale">{scale(str(n) + "-" + o["label"] + "-natural")}</div></div></div>'
             for o in item["options"])
         prefer = "".join(f'<label><input type="radio" name="{n}-prefer" value="{o["label"]}">{o["label"]}</label>'
                          for o in item["options"])
         parts.append(f'<section class="item"><h2>Item {n} · {what} · {item["language"].upper()} · pack '
                      f'{e(item["pack_id"])}</h2><div class="options">{options}</div><div class="rate">'
-                     f'<div>Which would you rather show the team?</div><div>{prefer}</div>'
+                     f'<div>Which would you rather show the team?</div><div class="scale">{prefer}</div>'
                      f'<textarea name="{n}-note" placeholder="Note (optional)"></textarea></div></section>')
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width,initial-scale=1"><title>Writer rating sheet</title>'
