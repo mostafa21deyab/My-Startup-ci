@@ -261,6 +261,8 @@ def likely_causes_section(run):
                          measure("Held-out known cause listed, 95% interval", span(held.get("covered_ci"))),
                          measure("Held-out single cause", held.get("single"), "%"),
                          measure("Held-out two or fewer", held.get("two_or_fewer"), "%"),
+                         measure("Held-out top pick (measured)", held.get("top_pick"), "%"),
+                         measure("Held-out top pick, 95% interval", span(held.get("top_pick_ci"))),
                          measure("Held-out unfamiliar incidents (measured)", check.get("unfamiliar_incidents")),
                          measure("Held-out unfamiliar catches", check.get("caught"), "%"),
                          measure("Held-out unfamiliar catches, 95% interval", span(check.get("caught_ci"))),

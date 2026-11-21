@@ -229,6 +229,9 @@ def test_the_scorecard_counts_listed_single_two_or_fewer_misses_and_unfamiliar_c
     assert measures["Held-out known cause listed (measured)"] == held["covered"]
     low, high = held["covered_ci"]
     assert measures["Held-out known cause listed, 95% interval"] == f"{low:g}–{high:g}%"
+    # Top pick (the most supported cause, listed first) is computed on the same held-out incidents, with its N.
+    assert measures["Held-out top pick (measured)"] == held["top_pick"]
+    assert measures["Held-out top pick, 95% interval"] == "{:g}–{:g}%".format(*held["top_pick_ci"])
     assert measures["Incident episodes of the unfamiliar cause"] == 2 and measures["Unfamiliar catches"] == 2
     assert measures["False unfamiliar flags"] == 0
     assert measures["Held-out unfamiliar catches"] >= 80 and measures["Held-out false unfamiliar flags"] <= 5
@@ -390,3 +393,15 @@ def test_the_workspace_shows_the_unfamiliar_pattern_and_the_measured_setting_in_
             board(tmp_path / "withdrawn", model_dir, valve_sticking(), "withdrawn") as (withdrawn, second), \
             board(tmp_path / "known", model_dir, load_scenario("air-leak")) as (known, third):
         run_check("unfamiliar-check.cjs", approved, first["id"], withdrawn, second["id"], known, third["id"])
+
+
+def test_held_out_measures_include_top_pick_accuracy_with_its_count_and_interval():
+    import numpy as np
+    from embodiq.likely_causes import measure
+    # Four incidents, true causes A, B, C, D. Most supported (highest p-value) picks: A, B, A, and D, which the
+    # unfamiliar check flagged, so it lists no cause and has no top pick.
+    p_values = np.array([[0.9, 0.1, 0.0, 0.0], [0.2, 0.8, 0.0, 0.0], [0.7, 0.0, 0.3, 0.0], [0.0, 0.0, 0.0, 0.9]])
+    held = measure(p_values, np.array([0, 1, 2, 3]), 0.9, flagged=[False, False, False, True])
+    assert held["incidents"] == 4 and held["top_pick"] == 50.0 and held["top_pick_count"] == 2
+    assert held["top_pick_ci"] == [15.0, 85.0]
+    assert held["single_ci"] is not None

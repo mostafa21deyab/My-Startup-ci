@@ -334,9 +334,14 @@ def measure(p_values, labels, confidence_level, flagged=None):
     sets[flagged] = False
     sizes = sets.sum(axis=1)
     covered = sets[range(len(labels)), labels]
+    # Top pick: the most supported cause (highest p-value), listed first. A flagged incident has none.
+    top = (p_values.argmax(axis=1) == labels) & ~flagged
     n = len(labels)
     return {"confidence_level": round(confidence_level, 3), "incidents": n,
             "covered": round(float(covered.mean()) * 100, 1), "covered_ci": unfamiliar.wilson(int(covered.sum()), n),
+            "top_pick": round(float(top.mean()) * 100, 1), "top_pick_count": int(top.sum()),
+            "top_pick_ci": unfamiliar.wilson(int(top.sum()), n),
+            "single_ci": unfamiliar.wilson(int((sizes == 1).sum()), n),
             "single": round(float((sizes == 1).mean()) * 100, 1),
             "two_or_fewer": round(float(((sizes >= 1) & (sizes <= 2)).mean()) * 100, 1),
             "filled": int(empty.sum()), "unfamiliar": int(flagged.sum()), "misses": int(n - covered.sum())}
