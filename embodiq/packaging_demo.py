@@ -305,35 +305,64 @@ def forecaster():
     return chronos
 
 
-def written_line(url, incident):
-    """Who wrote an incident episode's explanation in each language (#55), once its explanation run finished, one
-    line per language (the site's default first); else None."""
+def _seconds(start, end):
+    return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
+
+
+def written_line(url, incident, timings=None):
+    """Who wrote an incident episode's explanation, once its explanation run finished, one line per language (the
+    site's default first; #59: the run words only that one, the others on request); else None. The site language's
+    line says how long the run took from its claim (queued, then worded); `timings` collects those seconds."""
     detail = request(url, f"/api/incidents/{incident['id']}")
-    if any(run["status"] in ("queued", "running") for run in detail["investigation"]["runs"]):
+    runs = detail["investigation"]["runs"]
+    if any(run["status"] in ("queued", "running") for run in runs):
         return None
     if not detail.get("explanation"):
         return None
+    listing = request(url, "/api/incidents")["languages"]
     lines = []
-    for choice in request(url, "/api/incidents")["languages"]["choices"]:
+    for choice in listing["choices"]:
         explained = request(url, f"/api/incidents/{incident['id']}?lang={choice['id']}")["explanation"]
         label = f"  Incident explanation ({incident['asset_name']}, {choice['name']})"
         if explained["writer"] == "model":
-            lines.append(f"{label}: written by the local model {explained['model']['title']}; it passed the check "
-                         "against the evidence pack.")
+            line = (f"{label}: written by the local model {explained['model']['title']}; it passed the check "
+                    "against the evidence pack.")
+        elif explained["fallback"]:
+            line = f"{label}: template fallback. {explained['fallback']['reason']}"
+        elif choice["id"] != listing["site"]:
+            line = f"{label}: template; the local model words this language on request."
         else:
-            reason = (explained["fallback"] or {}).get("reason", "the local model did not write it")
-            lines.append(f"{label}: template fallback. {reason}")
+            # No run at all: say why, from the automatic attempt (ADR 0003: a refused start spends it).
+            attempt = next((a for a in request(url, "/api/agents")["watch"]["attempts"]
+                            if a["incident_id"] == incident["id"]), None)
+            why = f" Its automatic attempt was spent: {attempt['error']}." if attempt and attempt["error"] else ""
+            line = f"{label}: template; the local model was not asked.{why}"
+        run = runs[0] if runs else None
+        if choice["id"] == listing["site"] and run and run.get("started_at") and run.get("finished_at"):
+            total, queued = _seconds(run["created_at"], run["finished_at"]), _seconds(run["created_at"],
+                                                                                      run["started_at"])
+            line += f" Run {run['status']} {total:.0f} s after its claim ({queued:.0f} s waiting for a model slot)."
+            if timings is not None:
+                timings.append({"total": total, "queued": queued, "status": run["status"]})
+        lines.append(line)
     return "\n".join(lines)
 
 
 async def report_writers(url, until):
-    """Wait for every fault episode's explanation run, then say which path wrote each explanation."""
+    """Wait for every fault episode's explanation run, then say which path wrote each explanation and how long the
+    runs took against the run deadline."""
     faults = [i for i in reversed(request(url, "/api/incidents")["incidents"]) if i["kind"] == "fault"]
+    timings = []
     for incident in faults:
         lines = []
         await until(lambda: lines.append(written_line(url, incident)) or lines[-1],
                     f"the local model's explanation for {incident['asset_name']}", 400)
-        print(lines[-1], flush=True)
+        print(written_line(url, incident, timings), flush=True)
+    deadline = request(url, "/api/agents")["limits"]["deadline_seconds"]
+    if timings:
+        print(f"Explanation runs: {sum(t['status'] == 'completed' for t in timings)} of {len(faults)} completed "
+              f"within the {deadline:g} s run deadline; longest {max(t['total'] for t in timings):.0f} s from claim, "
+              f"longest wait for a model slot {max(t['queued'] for t in timings):.0f} s.", flush=True)
 
 
 async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60,
