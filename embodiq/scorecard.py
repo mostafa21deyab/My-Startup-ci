@@ -437,13 +437,26 @@ def case_memory_section(run):
     held = params.get("measured") or {}
     model, rule = held.get("model") or {}, held.get("baseline") or {}
     count = lambda values, key: sum(v == key for v in values)  # noqa: E731
+    failed = params.get("failed")
+    fallback = [measure("Backend fallback", view["fallback_reason"])] if view.get("fallback_reason") else []
+    if failed:  # the backend that failed calibration: its numbers stay, as a measured failure
+        mine = (failed.get("measured") or {}).get("model") or {}
+        fallback += [measure(f"Failed backend: {failed['backend']['title']}", "failed calibration"),
+                     measure("Failed backend best calibration wrong share", failed["calibration"]["best_wrong_share"],
+                             "%"),
+                     measure("Failed backend calibration pairs", failed["calibration"]["pairs"]),
+                     measure("Failed backend distance threshold", failed["threshold"]),
+                     measure("Failed backend held-out case matches shown (measured)", mine.get("shown")),
+                     measure("Failed backend held-out wrong among shown (measured)", mine.get("wrong_share"), "%"),
+                     measure("Failed backend held-out findable cases found (measured)", mine.get("found_share"),
+                             "%")]
     return {"id": "case-memory", "title": "Case memory: case match for each incident episode",
             "note": "The distance threshold, its wrong-match level and the recurrence window are settings "
                     "(calibrated or configured). The held-out values are measured on the backend's own generated "
                     "test incidents, not on this run, each against 8 random earlier episodes on its station. A Hit "
                     "means the matched case's injected fault had the same cause; the case's confirmed cause is what "
                     "the team recorded. The baseline rule is scored on the same episodes and is shown only.",
-            "measures": [measure("Backend", view["backend"]["title"]),
+            "measures": [measure("Backend", view["backend"]["title"]), *fallback,
                          measure("Distance threshold (calibrated setting)", view["threshold"]),
                          measure("Wrong-match level (setting)", round(view["level"] * 100), "%"),
                          measure("Recurrence window (setting)", view["recurrence_hours"], "h"),

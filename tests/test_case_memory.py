@@ -230,6 +230,52 @@ def test_without_tspulse_the_evidence_features_fallback_runs_and_with_it_the_tsp
     assert view["backend"]["title"].startswith("TSPulse fingerprint")
 
 
+class Unseparating:
+    """A fake similarity backend that tells no episode apart: every distance is the same, so calibration finds no
+    distance with at most 10% wrong case matches."""
+    id, version, title, name = "fake-similarity", "1", "Fake similarity", "Fake"
+
+    def fit(self, _raws):
+        return self
+
+    def describe_samples(self, _samples, _source):
+        return [1.0]
+
+    def describe(self, _evidence_path, _incident):
+        return [1.0]
+
+    def vector(self, raw):
+        return raw
+
+    def distance(self, _a, _b):
+        return 0.5
+
+
+def test_a_backend_that_fails_calibration_falls_back_visibly_to_the_evidence_features(tmp_path):
+    memory = case_memory.remember(Unseparating(), 200)
+    card = memory.card
+    assert card["backend"]["id"] == "evidence-features" and memory.threshold > 0
+    failed = card["failed"]
+    assert failed["backend"]["id"] == "fake-similarity" and failed["threshold"] == 0 and failed["level"] == 0.1
+    best = failed["calibration"]["best_wrong_share"]
+    assert best > 10 and failed["calibration"]["least"] == 20
+    assert failed["text"] == f"Fake similarity failed calibration (best {best:g}% wrong over ≥20 pairs vs 10% target)"
+    assert failed["measured"]["model"]["shown"] == 0  # its measured failure is kept, not hidden
+    assert card["fallback_reason"] == failed["text"]
+    # A backend that passes calibration is kept: no fallback, no reason.
+    kept = case_memory.remember(FeatureBackend(), 200)
+    assert "failed" not in kept.card and "fallback_reason" not in kept.card
+
+    recording = Recording(tmp_path, valve_sticking(4, 22))
+    [first] = recording.until(12)
+    recording.resolve(first)
+    second = recording.until()[1]
+    recording.match(memory)
+    view = shown(recording, second)
+    assert view["fallback"] is True and view["fallback_reason"] == failed["text"]
+    assert view["backend"]["id"] == "evidence-features"
+
+
 def served(recording, memory):
     """The workspace server over a recording, case memory comparing on its own thread."""
     return application(recording.evidence, recording.workflow.path, inference_path=recording.inferences,

@@ -26,7 +26,10 @@ How it works:
    libraries.
 
 Only episodes on the same station are compared (fingerprints of different stations hold different signals).
-Public API: `backend`, `calibrate` (-> `Memory`), `Matcher` / `Worker` (live), `for_incident` (read).
+When the chosen backend fails calibration (no distance meets the wrong-match level over `MIN_MATCHES` pairs, so its
+threshold is 0 and it would show nothing), `remember` runs the evidence-features fallback instead and says so
+(`card["failed"]`: the failed backend's calibration and held-out measures, kept as a measured failure).
+Public API: `backend`, `calibrate` / `remember` (-> `Memory`), `Matcher` / `Worker` (live), `for_incident` (read).
 """
 
 from contextlib import closing
@@ -128,6 +131,7 @@ class TSPulseBackend:
     up to the fault report, compared by cosine distance (1 - cosine similarity)."""
 
     id = "tspulse-fingerprint"
+    name = "TSPulse"
 
     def __init__(self, health):
         self.health = health
@@ -274,6 +278,17 @@ def threshold(nearest, level=WRONG_MATCH_LEVEL, least=MIN_MATCHES):
     return limit
 
 
+def best_wrong(nearest, least=MIN_MATCHES):
+    """The lowest wrong-match share (%) over the nearest cases up to some distance, counted over at least `least`
+    of them, and how many: what calibration could reach. (None, 0) with fewer than `least` pairs."""
+    best, wrong = (None, 0), 0
+    for count, (_distance, same) in enumerate(sorted(nearest), 1):
+        wrong += not same
+        if count >= least and (best[0] is None or 100 * wrong / count < best[0]):
+            best = (100 * wrong / count, count)
+    return (round(best[0], 1) if best[0] is not None else None), best[1]
+
+
 def _library(rng, rows, i, size):
     pool = [j for j, other in enumerate(rows) if other["source"] == rows[i]["source"] and other["run"] != rows[i]["run"]]
     return rng.sample(pool, min(size, len(pool)))
@@ -353,16 +368,42 @@ def calibrate(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MA
     fitted = chosen.fit([rows[i]["raw"] for i in fit if rows[i]["cause"] in KNOWN])
     calibration = [rows[i] for i in calibration if rows[i]["cause"] in KNOWN]
     test = [rows[i] for i in test]
-    limit = threshold(_calibration_pairs(calibration, [fitted.vector(r["raw"]) for r in calibration],
-                                         fitted.distance, seed), level)
+    pairs = _calibration_pairs(calibration, [fitted.vector(r["raw"]) for r in calibration], fitted.distance, seed)
+    limit, (best, best_count) = threshold(pairs, level), best_wrong(pairs)
     measured = measure(test, [fitted.vector(r["raw"]) for r in test], fitted.distance, limit, seed)
     card = {"backend": {"id": fitted.id, "version": fitted.version, "title": fitted.title},
             "threshold": round(limit, 6), "level": level, "recurrence_hours": RECURRENCE_HOURS,
             "incidents": len(rows), "seed": seed, "fit_incidents": len(fit),
             "calibration_incidents": len(calibration), "test_incidents": len(test),
             "causes_calibrated": list(KNOWN), "causes_measured": list(ALL), "measured": measured,
+            "calibration": {"pairs": len(pairs), "least": MIN_MATCHES, "best_wrong_share": best,
+                            "best_count": best_count},
             "baseline": {"id": BASELINE_ID, "rule": BASELINE_RULE}}
     return Memory(fitted, limit, card)
+
+
+def failed_text(card, name="TSPulse"):
+    """Why a backend failed calibration, in one phrase, with its numbers."""
+    found = card["calibration"]
+    best = (f"best {found['best_wrong_share']:g}% wrong over ≥{found['least']} pairs"
+            if found["best_wrong_share"] is not None else f"fewer than {found['least']} calibration pairs")
+    return f"{name} similarity failed calibration ({best} vs {card['level']:.0%} target)"
+
+
+def remember(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MATCH_LEVEL, fallback=FeatureBackend):
+    """Calibrate `chosen`; if it fails calibration (threshold 0: it would show no case match), calibrate the
+    evidence-features fallback instead and record the failure on its card. The level is never relaxed."""
+    memory = calibrate(chosen, incidents, seed, level)
+    if isinstance(chosen, FeatureBackend) or memory.threshold > 0:
+        return memory
+    failed = memory.card
+    memory = calibrate(fallback(), incidents, seed, level)
+    text = failed_text(failed, getattr(chosen, "name", failed["backend"]["title"]))
+    memory.card["failed"] = {"backend": failed["backend"], "threshold": failed["threshold"],
+                             "level": failed["level"], "calibration": failed["calibration"],
+                             "measured": failed["measured"], "text": text}
+    memory.card["fallback_reason"] = text
+    return memory
 
 
 # ---- Live: one case-match inference per fault incident episode ---------------------------------------------------
@@ -473,6 +514,7 @@ class Matcher:
         recurrence = self._recurrence(cases, machine_time)
         payload = {"backend": self.memory.card["backend"], "threshold": self.memory.card["threshold"],
                    "level": self.memory.card["level"], "recurrence_hours": RECURRENCE_HOURS,
+                   "fallback_reason": self.memory.card.get("fallback_reason"),
                    "measured": _headline(self.memory.card["measured"]), "machine_time": machine_time,
                    "fingerprint": vector, "first_deviation": deviation, "cases": cases,
                    "counts": [{"name": n, "count": c} for n, c in sorted(counts.items(), key=lambda x: -x[1])],
@@ -554,8 +596,10 @@ def case_memory_view(inference):
     recurrence = p["recurrence"] and p["recurrence"] | {
         "text": f"Same pattern returned {p['recurrence']['hours']:g} machine hours after case "
                 f"#{p['recurrence']['case']}'s fix: the fix may not have held."}
+    fallback = p["backend"]["id"] != TSPulseBackend.id
     return {"id": inference["id"], "incident_id": inference["incident_id"], "backend": p["backend"],
-            "fallback": p["backend"]["id"] != TSPulseBackend.id, "fingerprint": p["fingerprint"] is not None,
+            "fallback": fallback, "fallback_reason": fallback and (p.get("fallback_reason") or "TSPulse not loaded"),
+            "fingerprint": p["fingerprint"] is not None,
             "threshold": p["threshold"], "level": p["level"], "recurrence_hours": p["recurrence_hours"],
             "label": f"Threshold {p['threshold']:g} (setting: at most {p['level']:.0%} wrong case matches on "
                      f"calibration incidents) · recurrence within {p['recurrence_hours']} machine hours (setting)",

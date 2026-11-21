@@ -273,9 +273,13 @@ def health_model():
 def case_memory_model(health):
     """Case memory calibrated on generated incidents: on the TSPulse fingerprint when TSPulse loaded, else on the
     evidence-features fallback. Says which backend runs, its setting and what was measured."""
-    from .case_memory import backend, calibrate, measured_text
-    memory = calibrate(backend(health))
+    from .case_memory import backend, measured_text, remember
+    memory = remember(backend(health))
     card = memory.card
+    if card.get("failed"):
+        print(f"Case memory: {card['failed']['text']} → evidence-feature fallback. TSPulse held-out (a measured "
+              f"failure, threshold {card['failed']['threshold']:g}): {measured_text(card['failed']['measured'])}",
+              flush=True)
     print(f"Case memory on: {card['backend']['title']}. Distance threshold {card['threshold']:g} (calibrated "
           f"setting: at most {card['level']:.0%} wrong case matches). {measured_text(card['measured'])}", flush=True)
     return memory

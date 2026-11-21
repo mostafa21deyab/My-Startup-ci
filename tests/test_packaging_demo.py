@@ -459,11 +459,19 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
     assert last["backend"]["id"] in ("evidence-features", "tspulse-fingerprint")
     assert log.count(" · Case memory: ") == 6 and f"matches case #{confirmed['id']}" in log
     assert re.search(r"^Case memory on: (Evidence features|TSPulse fingerprint) · ", log, re.M)
+    if "TSPulse health score on:" in log and last["backend"]["id"] == "evidence-features":
+        # TSPulse loaded but its similarity failed calibration: the fallback runs, and says why, everywhere.
+        assert re.search(r"^Case memory: TSPulse similarity failed calibration \(best [\d.]+% wrong over ≥20 pairs "
+                         r"vs 10% target\) → evidence-feature fallback\. TSPulse held-out", log, re.M)
+        assert last["fallback_reason"].startswith("TSPulse similarity failed calibration (best ")
     [memory] = [s for s in card["sections"] if s["id"] == "case-memory"]
     rows = {row["fault"]: row for row in memory["rows"]}
     assert (rows["E2"]["result"], rows["E2"]["matched_fault"]) == ("Hit", "E1")
     assert all(rows[f]["result"] == "No earlier case" for f in ("A1", "B1", "E1", "C1", "D1")), rows
     shown_measures = {m["label"]: m["value"] for m in memory["measures"]}
+    if "TSPulse health score on:" in log and last["backend"]["id"] == "evidence-features":
+        assert shown_measures["Backend fallback"] == last["fallback_reason"]
+        assert shown_measures["Failed backend held-out case matches shown (measured)"] is not None
     assert (shown_measures["Hits"], shown_measures["Wrong matches"], shown_measures["Missed"]) == (1, 0, 0)
 
 
