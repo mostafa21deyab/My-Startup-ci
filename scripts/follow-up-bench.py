@@ -61,10 +61,11 @@ def main():
                 print(f"  {pack['id']} {item['id']:<16} {row['shown']:<9} {row['status']:<15} "
                       f"model {'ok' if row['model_alone'] else '--'} baseline {'ok' if row['baseline'] else '--'} "
                       f"{row['seconds']:>5} s {reason[:140]}", flush=True)
-        results[model_id] = {"title": model.title, "summary": tally(rows), "rows": rows, "records": records}
+            # Saved after every pack: a long run stopped early keeps what it measured (summary says how many).
+            results[model_id] = {"title": model.title, "summary": tally(rows), "rows": rows, "records": records}
+            if args.out:
+                Path(args.out).write_text(json.dumps(results, indent=1, ensure_ascii=False))
         print(f"{model.title}: {json.dumps(tally(rows))}", flush=True)
-        if args.out:
-            Path(args.out).write_text(json.dumps(results, indent=1, ensure_ascii=False))
 
 
 if __name__ == "__main__":
