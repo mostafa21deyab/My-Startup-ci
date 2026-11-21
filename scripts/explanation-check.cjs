@@ -22,12 +22,13 @@ run(async (browser, [base, incident]) => {
       assert(text.includes(shown), shown + ' in ' + text);
     assert.deepEqual(causal(text), [], 'no causal wording in the incident explanation');
 
-    // The checklist: SOP steps verbatim in the manufacturer's language, the two safety steps marked.
+    // The checklist: SOP steps verbatim in the manufacturer's language, the two safety steps marked as the approved
+    // German wording (English viewer, spec story 33).
     const steps = panel.locator('.sop-steps');
     assert.equal(await steps.getAttribute('lang'), 'de');
     assert.equal(await steps.locator('li').count(), 5);
     assert.equal(await steps.locator('li.safety').count(), 2);
-    assert.match(await steps.locator('li.safety').first().innerText(), /Safety step\s+SICHERHEIT: Zelle am Hauptschalter/);
+    assert.match(await steps.locator('li.safety').first().innerText(), /Safety step — approved wording \(German\)\s+SICHERHEIT: Zelle am Hauptschalter/);
 
     // Every statement cites evidence; a citation opens the signature-checked original report.
     const items = panel.locator('[data-section] > ul > li');

@@ -377,8 +377,8 @@ CAUSAL = re.compile(r"\b(because|caused|causes? the|root cause|diagnos[ei]s|due 
 
 def steps_as_approved(steps, procedure, language=DEFAULT_LANGUAGE):
     """Whether an explanation's checklist steps are the SOP's: its steps in order with their safety marks, each
-    word for word. When the viewer's language differs from the SOP's (#55), a step may be phrased in the viewer's
-    language, and a safety step so phrased must carry its approved wording (`original`) word for word."""
+    word for word. When the viewer's language differs from the SOP's (#55), a non-safety step may be phrased in the
+    viewer's language; a safety step is always the approved wording, word for word (spec story 33)."""
     sop = procedure.get("steps", [])
     if [(s.get("id"), bool(s.get("safety"))) for s in steps] != [(s["id"], s["safety"]) for s in sop]:
         return False
@@ -386,7 +386,7 @@ def steps_as_approved(steps, procedure, language=DEFAULT_LANGUAGE):
     for mine, approved in zip(steps, sop):
         if mine.get("instruction") == approved["instruction"]:
             continue
-        if not across or (approved["safety"] and mine.get("original") != approved["instruction"]):
+        if not across or approved["safety"]:
             return False
     return True
 

@@ -241,14 +241,17 @@ TRANSLATED = {
 }
 
 
-def translated(view):
+def translated(view, safety=False):
+    """The model's answer with English steps: non-safety steps phrased in English, safety steps copied in the SOP's
+    approved German wording (spec story 33), or, with `safety`, translated too (which the check rejects)."""
     from test_model_explanation import worded
     result = worded(view)
-    result["steps"] = [{"id": s["id"], "instruction": TRANSLATED[s["id"]]} for s in view["procedure"]["steps"]]
+    result["steps"] = [{"id": s["id"], "instruction": TRANSLATED[s["id"]] if safety or not s["safety"]
+                        else s["instruction"]} for s in view["procedure"]["steps"]]
     return result
 
 
-def test_an_english_viewer_gets_steps_in_english_and_safety_steps_also_in_the_sops_german(air_leak):
+def test_an_english_viewer_gets_non_safety_steps_in_english_and_safety_steps_only_in_the_approved_german(air_leak):
     model = Fake(translated)
     record = writer.write(air_leak, model, timeout=5)
     shown = record["explanation"]
@@ -256,15 +259,46 @@ def test_an_english_viewer_gets_steps_in_english_and_safety_steps_also_in_the_so
     [checklist] = [s for s in shown["sections"] if s["id"] == "checklist"]
     approved = {s["id"]: s for s in air_leak["procedure"]["steps"]}
     for step in checklist["steps"]:
-        assert step["instruction"] == TRANSLATED[step["id"]] and step["language"] == "en"
+        assert "original" not in step and "original_language" not in step
         if approved[step["id"]]["safety"]:
-            # The approved wording, word for word, in the SOP's language, beside the English.
-            assert (step["original"], step["original_language"]) == (approved[step["id"]]["instruction"], "de")
+            # Only the approved wording, word for word, in the SOP's language: never model-phrased.
+            assert step["instruction"] == approved[step["id"]]["instruction"] and "language" not in step
         else:
-            assert "original" not in step
-    assert "each safety step also shows its approved wording (de)" in shown["notice"]
-    assert "written in English" in model.requests[0][0]["content"]
+            assert step["instruction"] == TRANSLATED[step["id"]] and step["language"] == "en"
+    assert "safety steps are shown only in the SOP's approved wording (de)" in shown["notice"]
+    request = model.requests[0][0]["content"]
+    assert "in English, translated faithfully" in request and "Copy each safety step" in request
     assert record["score"]["passes"], record["score"]
+
+
+@pytest.mark.parametrize("viewer", ["en", "de"])
+def test_a_model_that_rewords_or_translates_a_safety_step_is_rejected_in_both_languages(air_leak, viewer):
+    def rewords(view):
+        result = translated(view, safety=True) if viewer == "en" else worded_de(view)
+        if viewer == "de":
+            first = next(i for i, s in enumerate(view["procedure"]["steps"]) if s["safety"])
+            result["steps"][first]["instruction"] = result["steps"][first]["instruction"].replace(
+                "Zelle am Hauptschalter", "Die Zelle am Hauptschalter")
+        return result
+    shown = writer.write(air_leak, Fake(rewords), timeout=5, language=viewer)["explanation"]
+    assert shown["writer"] == "template" and "safety_steps" in shown["fallback"]["failed"]
+    safety = [s["id"] for s in air_leak["procedure"]["steps"] if s["safety"]]
+    assert all(i in shown["fallback"]["reason"] for i in (safety if viewer == "en" else safety[:1]))
+    # The shown template keeps every safety step in the approved wording.
+    [checklist] = [s for s in shown["sections"] if s["id"] == "checklist"]
+    approved = {s["id"]: s["instruction"] for s in air_leak["procedure"]["steps"]}
+    assert all(s["instruction"] == approved[s["id"]] for s in checklist["steps"] if s["safety"])
+
+
+def test_the_score_does_not_count_a_phrased_safety_step_as_approved(air_leak):
+    from embodiq.explanation import steps_as_approved
+    steps = [{"id": s["id"], "instruction": TRANSLATED[s["id"]], "safety": s["safety"]}
+             for s in air_leak["procedure"]["steps"]]
+    assert not steps_as_approved(steps, air_leak["procedure"], "en")
+    for step, approved in zip(steps, air_leak["procedure"]["steps"]):
+        if approved["safety"]:
+            step["instruction"] = approved["instruction"]
+    assert steps_as_approved(steps, air_leak["procedure"], "en")
 
 
 def test_the_viewer_switches_language_in_the_header_and_the_site_default_applies_first(tmp_path, model_dir):
@@ -308,14 +342,7 @@ def test_the_viewer_switches_language_in_the_header_and_the_site_default_applies
         {i for line in lines(english["explanation"]) for i in line["evidence"]})
 
 
-def test_a_translated_safety_step_must_keep_the_approved_numbers_and_units(air_leak):
-    def lost(view):
-        result = translated(view)
-        result["steps"][0]["instruction"] = result["steps"][0]["instruction"].replace("0 bar", "no pressure")
-        return result
-    shown = writer.write(air_leak, Fake(lost), timeout=5)["explanation"]
-    assert shown["writer"] == "template" and "safety_steps" in shown["fallback"]["failed"]
-    assert "sicher-stillsetzen" in shown["fallback"]["reason"]
+def test_a_phrased_step_must_keep_the_approved_numbers_units_and_components(air_leak):
 
     def invented_step(view):
         result = translated(view)
@@ -333,13 +360,13 @@ def test_a_translated_safety_step_must_keep_the_approved_numbers_and_units(air_l
 
 
 def test_a_phrased_step_may_use_plain_hyphenated_words(air_leak):
-    """Found on the real-model bench (Gemma, English steps from the German SOP): "hand-tight" and "re-switching"
+    """Found on the real-model bench (Gemma, English steps from the German SOP): "hand-tight" and "leak-detection"
     are plain English words, not IDs. In a phrased step only lower-case letter words pass this way; IDs with digits
     or capitals are still checked, and the explanation's own lines keep the stricter rule."""
     def hyphenated(view):
         result = translated(view)
-        result["steps"][0]["instruction"] = result["steps"][0]["instruction"].replace(
-            "lock it against restart", "secure it against re-switching")
+        result["steps"][1]["instruction"] = result["steps"][1]["instruction"].replace(
+            "leak detection spray", "leak-detection spray")
         result["steps"][2]["instruction"] = result["steps"][2]["instruction"].replace("by hand", "hand-tight")
         return result
     record = writer.write(air_leak, Fake(hyphenated), timeout=5)

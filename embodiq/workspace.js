@@ -40,11 +40,11 @@ const detailPath = identifier => '/api/incidents/' + identifier + '?lang=' + enc
 const EXPLANATION_WORDS = {
   en: {model: 'Local model · checked against the evidence pack', fallback: 'Template fallback · model text not shown',
        writing: 'Template · local model writing', template: 'Template · from the evidence pack', safety: 'Safety step',
-       pack: 'Evidence pack', original: language => `Approved wording (${language}), word for word`,
+       pack: 'Evidence pack', approved: sop => `Safety step — approved wording (${{de: 'German', en: 'English'}[sop] || sop})`,
        open: id => `Open evidence #${id}`},
   de: {model: 'Lokales Modell · gegen das Evidenzpaket geprüft', fallback: 'Vorlage als Ersatz · Modelltext nicht gezeigt',
        writing: 'Vorlage · lokales Modell schreibt', template: 'Vorlage · aus dem Evidenzpaket', safety: 'Sicherheitsschritt',
-       pack: 'Evidenzpaket', original: language => `Freigegebener Wortlaut (${language}), Wort für Wort`,
+       pack: 'Evidenzpaket', approved: sop => `Sicherheitsschritt — freigegebener Wortlaut (${{de: 'Deutsch', en: 'Englisch'}[sop] || sop})`,
        open: id => `Beleg #${id} öffnen`},
 };
 
@@ -254,9 +254,9 @@ function earlyWarningSection(item) {
 }
 // The incident explanation (#53): a fixed template's wording of the evidence pack. Each statement cites the evidence
 // it rests on; each citation opens the signature-checked original report. SOP steps are shown verbatim, in the SOP's
-// own language, safety steps marked. In the viewer's language (#55): a step the local model phrased in another
-// language than the SOP's is marked with its language, and a safety step so phrased also shows its approved
-// wording in the SOP's language, word for word.
+// own language, safety steps marked. In the viewer's language (#55): a non-safety step the local model phrased in
+// another language than the SOP's is marked with its language. Safety steps are only ever the SOP's approved
+// wording (spec story 33); when the viewer reads another language, a code-owned label says so.
 function explanationSection(item) {
   const explained = item.explanation, pack = item.evidence_pack;
   if (!explained || !pack) return '';
@@ -264,8 +264,8 @@ function explanationSection(item) {
   const byId = new Map(pack.evidence.map(e => [e.id, e]));
   const cite = ids => ids.length ? `<span class="citations">${ids.map(id => `<button type="button" data-reference="${escape(byId.get(id)?.url || '/api/references/' + id)}" aria-label="${escape(words.open(id))}">#${id}</button>`).join('')}</span>` : '';
   const sop = pack.procedure?.language;
-  const original = s => s.original ? `<blockquote class="sop-original" lang="${escape(s.original_language)}"><small>${escape(words.original(s.original_language))}</small><p>${escape(s.original)}</p></blockquote>` : '';
-  const steps = list => list.length ? `<ol class="sop-steps"${sop ? ` lang="${escape(sop)}"` : ''}>${list.map(s => `<li class="${s.safety ? 'safety' : ''}" data-step="${escape(s.id)}">${s.safety ? `<span class="badge red" lang="${escape(language)}">${escape(words.safety)}</span>` : ''}<p${s.language ? ` lang="${escape(s.language)}"` : ''}>${escape(s.instruction)}</p>${original(s)}<small>${escape(s.section)}</small></li>`).join('')}</ol>` : '';
+  const safety = sop && sop !== language ? words.approved(sop) : words.safety;
+  const steps = list => list.length ? `<ol class="sop-steps"${sop ? ` lang="${escape(sop)}"` : ''}>${list.map(s => `<li class="${s.safety ? 'safety' : ''}" data-step="${escape(s.id)}">${s.safety ? `<span class="badge red" lang="${escape(language)}">${escape(safety)}</span>` : ''}<p${s.language ? ` lang="${escape(s.language)}"` : ''}>${escape(s.instruction)}</p><small>${escape(s.section)}</small></li>`).join('')}</ol>` : '';
   const sections = explained.sections.map(section => `<section data-section="${escape(section.id)}"><h4>${escape(section.heading)}</h4><ul>${section.lines.map(line => `<li><p>${escape(line.text)}</p>${cite(line.evidence)}</li>`).join('')}</ul>${steps(section.steps || [])}</section>`).join('');
   // Which path wrote it is always shown (#54): the local model's checked text, the template as a fallback with the
   // reason the model's text is not shown, or the template alone while the model has not written.

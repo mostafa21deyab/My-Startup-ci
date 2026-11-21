@@ -172,7 +172,7 @@ _Avoid_: Default answer, error message
 The language a viewer reads incident explanations in, English or German. The site has a default language; each viewer can switch in the workspace header. Both languages word the same evidence pack: the same numbers (German with a decimal comma), IDs and citations.
 
 **Approved wording**:
-An SOP step's text exactly as the approved SOP states it, in the SOP's own language. When a viewer reads another language, a step may be phrased in that language, but a safety step also shows its approved wording word for word; the approved wording is what counts.
+An SOP step's text exactly as the approved SOP states it, in the SOP's own language. When a viewer reads another language, a non-safety step may be phrased in that language; a safety step is always shown only in its approved wording, word for word, never phrased by a model.
 _Avoid_: Translation, original text
 
 **Follow-up answer**:

@@ -14,11 +14,11 @@ fake in tests. Nothing here imports a model runtime, the truth store or the faul
    answer, shows the template (`explanation.template`) in that language instead, labelled as a template fallback
    with the reason. The rejected text is kept only to score it.
 
-Steps and languages: when the viewer's language is the SOP's, steps stay in the SOP's words (non-safety steps may be
-reworded, number-checked; safety steps word for word). When they differ, the model phrases every step in the
-viewer's language, keeping each step's numbers and units, and code shows each phrased safety step's approved
-wording beside it (`original`), word for word. A phrased step's meaning is not checked, only its numbers, units and
-IDs: the approved wording is what is authoritative.
+Steps and languages: safety steps are always shown only in the SOP's approved wording, word for word, in the SOP's
+language, never phrased by the model (spec story 33); the check rejects an answer that rewords or translates one.
+Non-safety steps may be reworded (number-checked); when the viewer's language differs from the SOP's, the model
+phrases them in the viewer's language, keeping each step's numbers and units. A phrased step's meaning is not
+checked, only its numbers, units and IDs.
 """
 
 import json
@@ -64,8 +64,8 @@ MESSAGES = {
         "rejected_plain": "The local model's text was rejected by the check: {why}",
         "worded": "Worded by the local model {title} from the evidence pack. Code checked every number, unit, "
                   "component, SOP, step and evidence ID against the pack, and the safety steps word for word.",
-        "worded_across": " Steps are phrased in English by the local model; each safety step also shows its approved "
-                         "wording ({sop}), word for word.",
+        "worded_across": " Non-safety steps are phrased in English by the local model; safety steps are shown only in "
+                         "the SOP's approved wording ({sop}), word for word.",
         "not_shown": "Written by a fixed template from the evidence pack. The text of the local model {title} is "
                      "not shown: {reason}",
     },
@@ -95,8 +95,8 @@ MESSAGES = {
         "worded": "Vom lokalen Modell {title} aus dem Evidenzpaket formuliert. Der Code hat jede Zahl, Einheit, jedes "
                   "Bauteil, jede SOP, jeden Schritt und jede Beleg-ID gegen das Evidenzpaket geprüft, die "
                   "Sicherheitsschritte Wort für Wort.",
-        "worded_across": " Die Schritte hat das lokale Modell auf Deutsch formuliert; jeder Sicherheitsschritt zeigt "
-                         "zusätzlich seinen freigegebenen Wortlaut ({sop}), Wort für Wort.",
+        "worded_across": " Die übrigen Schritte hat das lokale Modell auf Deutsch formuliert; Sicherheitsschritte stehen "
+                         "nur im freigegebenen Wortlaut der SOP ({sop}), Wort für Wort.",
         "not_shown": "Von einer festen Vorlage aus dem Evidenzpaket geschrieben. Der Text des lokalen Modells {title} "
                      "wird nicht gezeigt: {reason}",
     },
@@ -126,10 +126,10 @@ Reply with the JSON object only."""
 STEPS = {
     "same": "steps: every procedure step, in order, each with its id and its instruction copied word for word. Do not\n"
             "   translate, shorten or merge steps. Safety steps must stay exactly as written.",
-    "across": "steps: every procedure step, in order, each with its id and its instruction written in {language}.\n"
-              "   The SOP is written in another language: translate each instruction faithfully, keeping every number\n"
-              "   and unit exactly. Do not shorten, merge or leave out steps or warnings. Code shows each safety\n"
-              "   step's approved original wording beside yours.",
+    "across": "steps: every procedure step, in order, each with its id and its instruction. Copy each safety step\n"
+              "   (safety: true) word for word in the SOP's own language: never translate or reword it. The SOP is\n"
+              "   written in another language: write each other instruction in {language}, translated faithfully,\n"
+              "   keeping every number and unit exactly. Do not shorten, merge or leave out steps or warnings.",
 }
 CAUSAL_WORDS = {"en": '"because", "caused", "due to", "root cause" or "diagnosis"',
                 "de": '"weil", "verursacht", "aufgrund", "wegen", "Grundursache" or "Diagnose" (nor "because", '
@@ -271,7 +271,8 @@ def model_of(model):
 def assemble(answer, pack, model, language=DEFAULT_LANGUAGE):
     """The answer in the template's shape: the template's section ids and headings in `language` (code owns them),
     the model's lines, and its steps with the SOP's sections and safety marks. A step phrased in another language
-    than the SOP's is marked with its language; a safety step so phrased carries its approved wording."""
+    than the SOP's is marked with its language. A safety step is shown as the model gave it: the check rejects any
+    that is not the approved wording."""
     base = template(pack, language)
     across = _across(pack, language)
     sop = {s["id"]: s for s in (pack["procedure"] or {}).get("steps", [])}
@@ -290,10 +291,8 @@ def assemble(answer, pack, model, language=DEFAULT_LANGUAGE):
                 approved = sop.get(s["id"], {})
                 step = {"id": s["id"], "section": approved.get("section"), "instruction": s["instruction"],
                         "safety": approved.get("safety", False)}
-                if across and s["instruction"] != approved.get("instruction"):
+                if across and not step["safety"] and s["instruction"] != approved.get("instruction"):
                     step["language"] = language
-                    if step["safety"]:
-                        step |= {"original": approved["instruction"], "original_language": across}
                 mine["steps"].append(step)
         sections.append(mine)
     who = model_of(model)
@@ -332,8 +331,8 @@ def check(explanation, pack, language=DEFAULT_LANGUAGE):
     named with its location in where to fix. known_causes: no known cause outside the likely causes.
     confidence_labelled: the configured and the measured confidence level, each word for word. no_causal_wording.
     sop: the SOP named in the checklist. steps: every SOP step, in order; a step not word for word keeps the SOP
-    step's numbers and units and adds none. safety_steps: word for word, or, when phrased in the viewer's language
-    (the SOP's language differs), its approved wording shown beside it word for word."""
+    step's numbers and units and adds none. safety_steps: word for word as approved, in the SOP's language, in
+    every viewer's language (never reworded or translated)."""
     known = allowed(pack, language)
     shown = localize(pack, language)
     failures = []
@@ -347,7 +346,6 @@ def check(explanation, pack, language=DEFAULT_LANGUAGE):
     sop = procedure.get("steps", [])
     by_sop = {s["id"]: s for s in sop}
     steps = sections.get("checklist", {}).get("steps", [])
-    across = _across(pack, language)
     reworded = [s for s in steps if s["instruction"] != by_sop.get(s["id"], {}).get("instruction")]
     text = " ".join([*(line["text"] for line in every), *(s["heading"] for s in explanation["sections"])])
 
@@ -413,10 +411,7 @@ def check(explanation, pack, language=DEFAULT_LANGUAGE):
         fail("steps", "steps", ids=", ".join(s["id"] for s in steps))
     by_id = {s["id"]: s for s in steps}
     changed = [s["id"] for s in sop if s["safety"] and (
-        s["id"] not in by_id
-        or (by_id[s["id"]]["instruction"] != s["instruction"]
-            and (not across or by_id[s["id"]].get("original") != s["instruction"]))
-        or by_id[s["id"]] in dropped)]
+        s["id"] not in by_id or by_id[s["id"]]["instruction"] != s["instruction"])]
     if changed:
         fail("safety_steps", "safety", ids=", ".join(changed))
     kept = [s["id"] for s in dropped if not s.get("safety")]

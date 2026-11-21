@@ -1,6 +1,7 @@
 // Served Chromium check of the EN/DE language switch (#55), run by tests/test_language_switch.py.
 // Arguments: a dashboard whose site default language is German, and one fault 104 incident episode on Pusher P1 (air
-// leak) whose explanation the local model wrote in both languages (English steps phrased from the German SOP).
+// leak) whose explanation the local model wrote in both languages (English non-safety steps phrased from the German
+// SOP; safety steps only in its approved German wording, spec story 33).
 const assert = require('node:assert/strict');
 const {run} = require('./check-runner.cjs');
 const {causal} = require('./page-guard.cjs');
@@ -9,7 +10,10 @@ async function panelFacts(panel) {
   return {lang: await panel.getAttribute('lang'), text: await panel.innerText(),
           citations: await panel.locator('.citations button').allInnerTexts(),
           safety: await panel.locator('.sop-steps li.safety').count(),
-          originals: await panel.locator('.sop-original').count()};
+          labels: await panel.locator('.sop-steps li.safety .badge').allInnerTexts(),
+          safetyText: await panel.locator('.sop-steps li.safety > p').allInnerTexts(),
+          safetyLang: await panel.locator('.sop-steps li.safety > p').evaluateAll(
+            nodes => nodes.map(node => node.closest('[lang]').getAttribute('lang')))};
 }
 
 run(async (browser, [base, incident]) => {
@@ -30,7 +34,7 @@ run(async (browser, [base, incident]) => {
                          'Prüfen Sie Verschraubung P1-F2 am Schieber P1: hinter Schutztür 2.', 'eingestellt: 90 %',
                          'SICHERHEIT: Zelle am Hauptschalter'])
       assert(german.text.includes(shown), shown + ' in ' + german.text);
-    assert.equal(german.originals, 0, 'SOP and viewer share the language: no second wording');
+    assert(german.labels.length > 0 && german.labels.every(label => label === 'Sicherheitsschritt'), german.labels.join());
     assert.match(german.text, /\d+,\d+ ms/, 'German decimal comma');
 
     // Switch to English in the header: the same incident, the same facts, in English.
@@ -39,17 +43,19 @@ run(async (browser, [base, incident]) => {
     assert.equal(await en.getAttribute('aria-pressed'), 'true');
     const english = await panelFacts(page.locator('#incident-explanation'));
     for (const shown of ['Incident explanation', 'Check fitting P1-F2 on the Pusher P1: behind guard door 2.',
-                         'configured: 90%', 'SAFETY: Stop the cell at the main switch'])
+                         'configured: 90%', 'Check the fitting on the cylinder supply line'])
       assert(english.text.includes(shown), shown + ' in ' + english.text);
     assert(!english.text.includes('Prüfen Sie'), 'no German model text in English');
     assert.match(english.text, /\d+\.\d+ ms/, 'English decimal point');
-    // Same citations in both languages; each safety step also shows the SOP's approved German wording.
+    // Same citations in both languages. Safety steps: only the SOP's approved German wording, word for word, the
+    // same text as the German view, never model-phrased, with a code-owned label.
     assert.deepEqual(english.citations.slice().sort(), german.citations.slice().sort());
     assert.equal(english.safety, german.safety);
-    assert.equal(english.originals, english.safety);
-    const original = page.locator('.sop-original').first();
-    assert.equal(await original.getAttribute('lang'), 'de');
-    assert.match(await original.innerText(), /Approved wording \(de\), word for word\s+SICHERHEIT: Zelle am Hauptschalter/);
+    assert.deepEqual(english.safetyText, german.safetyText);
+    assert(english.safetyText[0].startsWith('SICHERHEIT: Zelle am Hauptschalter'), english.safetyText[0]);
+    assert(!english.text.includes('SAFETY: Stop the cell'), 'no model-phrased safety step');
+    assert.deepEqual(english.safetyLang, english.safetyText.map(() => 'de'));
+    assert.deepEqual(english.labels, english.safetyText.map(() => 'Safety step — approved wording (German)'));
     assert.deepEqual(causal(english.text), []);
     assert.deepEqual(causal(german.text), []);
 
