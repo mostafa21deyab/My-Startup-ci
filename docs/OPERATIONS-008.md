@@ -1,38 +1,41 @@
-# Bounded real investigator — #8
+# Bounded real investigator — #8 (local model, ADR 0005)
 
-The incident action and Agents view now start real asynchronous Responses jobs. Jobs retain their source context, progress, concise read receipts and validated reports in the workflow database. The default is **Not configured** until a server-side key and explicit model are supplied. There is no canned-success application path and no automatic trigger in this slice.
+> **Updated for [ADR 0005](adr/0005-run-all-models-on-site.md).** The investigator runs on a local language model on this machine. The hosted OpenAI provider this page first described was removed (#44): no API key, no hosted model, no outbound connection at runtime. Sections below keep the original design (frozen context, tools, limits, validation); provider-specific wording is replaced.
 
-## Private local setup and one live smoke
+The incident action and Agents view start real asynchronous investigation jobs on the local model. Jobs retain their source context, progress, concise read receipts and validated reports in the workflow database. There is no canned-success application path. Without a running local runtime, a start fails visibly and names the setup command.
 
-Continue the real simulator/collector workflow in OPERATIONS-015/016, with an optional reviewed procedure catalog. Configure the dashboard process privately with `OPENAI_API_KEY` and `EMBODIQ_OPENAI_MODEL`. Choose an account-accessible model supporting Responses function calls and strict JSON Schema output; there is deliberately no assumed default or latest model. Credentials never enter a URL, browser form, JSON configuration file or chat.
+## Local setup and one live smoke
 
-For zsh, hidden terminal input avoids placing the key itself in shell history:
+Continue the real simulator/collector workflow in OPERATIONS-015/016, with an optional reviewed procedure catalog.
+
+1. Download the model file once and check the local runtime serves it: `uv run python -m embodiq setup-model` (add `--check-only` to only report what is missing).
+2. Start a local OpenAI-compatible runtime on loopback: Ollama, or llama.cpp `llama-server --port 11434`.
+3. Pick the model with `EMBODIQ_MODEL`: `gemma-4-e4b` (default) or the backup `qwen3-4b-instruct-2507`. Set `EMBODIQ_MODEL_URL` only for a non-default loopback runtime (default `http://127.0.0.1:11434/v1`).
+4. Start the dashboard:
 
 ```sh
-read -rs 'OPENAI_API_KEY?OpenAI API key (hidden): '; export OPENAI_API_KEY
-read 'EMBODIQ_OPENAI_MODEL?Explicit supported model ID: '; export EMBODIQ_OPENAI_MODEL
 uv run python -m embodiq dashboard --db data/conveyor.sqlite \
   --workflow-db data/conveyor-workflow.sqlite \
   --workspace-config examples/workspace.demo.json \
   --procedure-catalog examples/procedures.demo.json --port 18770
 ```
 
-Use one dashboard process per workflow database and an unused port. If either setting is absent, ordinary workflow remains usable and an investigation start returns 503 without contacting the provider. Incorrect credentials, unavailable models or unsupported model capabilities produce a failed run rather than a fallback. Server errors never include raw provider bodies.
+Use one dashboard process per workflow database and an unused port. The client accepts loopback URLs only (`embodiq/local_model.py`): a hosted endpoint cannot be configured. A runtime that is down, a model it does not serve, or malformed model output produces a failed run, never a fallback answer.
 
 Sync reports explicitly, select a saved incident, review its source facts, then choose **Run investigation**. Open **Report & activity** to inspect the model report. The selected asset/location use configured labels; absent location remains explicit. Refresh/reopen retains completed and failed runs. Stopping/restarting marks queued/running work **interrupted**; it never silently resubmits.
 
-A separately authorized, reproducible live smoke uses the configured running dashboard and an existing reviewed incident ID from its URL:
+A separately authorized live smoke uses the running dashboard and an existing reviewed incident ID from its URL:
 
 ```sh
 EMBODIQ_LIVE_SMOKE=1 uv run python scripts/investigate-smoke.py \
   --url http://127.0.0.1:18770 --incident <saved-incident-id>
 ```
 
-This starts one real run, polls its persisted state and exits nonzero unless a server-validated report completes. It refuses unconfigured servers and local provider fixtures. It does not read credential files or print credentials. **No live-provider run occurred for this implementation: no private key/model was available.** Fixture success is not live-model validation.
+This starts one real local-model run, polls its persisted state and exits nonzero unless a server-validated report completes. Fixture success is not live-model validation.
 
 ## Public HTTP and persistence
 
-`make_server` retains all earlier arguments and adds optional server-only `investigation_config`. Omission reads the two environment variables; `{}` explicitly disables configuration. The config accepts `api_key`, `model`, a provider `base_url`, and downward-only limits described below. The production transport permits only official `https://api.openai.com`; explicit loopback HTTP endpoints are permitted for external-provider fixtures and are labelled `local_provider_fixture` in persisted runs and the UI. Redirects are rejected, not followed. No browser route can set keys, model, provider URLs or limits.
+`make_server` retains all earlier arguments and adds optional server-only `investigation_config`. Omission reads `EMBODIQ_MODEL_URL` / `EMBODIQ_MODEL` (defaults: the local Gemma 4 E4B on `http://127.0.0.1:11434/v1`); `{}` explicitly disables it. The config accepts `model`, a loopback `base_url`, and downward-only limits described below. Only loopback HTTP is permitted. Redirects are rejected, not followed. No browser route can set the model, runtime URL or limits.
 
 - `GET /api/agents`: availability (`configured` or `not_configured`), nonsecret setup guidance, limits, provider environment, newest 50 run summaries. It does not create/migrate storage or start jobs.
 - `GET /api/incidents/<id>`: adds `investigation`, with availability and newest 50 runs for that incident.
@@ -47,7 +50,7 @@ Starting freezes at most 64 incident-owned evidence references, each verified ag
 
 Only `read_incident(incident_id)`, `read_evidence(reference_id)` and `read_procedure(procedure_id, procedure_version, source_signature)` are registered. Arguments use strict schemas and are checked again locally. Each tool can read only the frozen selected incident context; valid IDs belonging to another incident/source/dataset are rejected. Procedure steps are identified by exact version, source signature and original step ID. Current or retained applied approval/applicability is snapshotted at run start; human creation of a checklist rechecks current source suitability using the existing checklist workflow.
 
-The replaceable adapter is `OpenAIResponses.respond(payload, timeout)`; orchestration lives in `Investigations`. The real application always uses the adapter, including tests that configure an external local HTTP fixture. There is no fake provider selected by an application feature flag. The adapter uses standard-library HTTP with a single monotonic request budget covering connect/request/headers/body, socket budgets reduced after each stage, byte limits, no redirects and no retries. The whole-job watchdog bounds the persisted deadline independently. OS DNS resolution can outlive a socket timeout; the watchdog still ends the job visibly, and semaphore slots prevent unbounded provider work.
+The replaceable adapter is the local-model client (`embodiq/local_model.py`, ADR 0005; originally `OpenAIResponses`, removed in #44); orchestration lives in `Investigations`. The real application always uses the adapter, including tests that configure an external local HTTP fixture. There is no fake provider selected by an application feature flag. The adapter uses standard-library HTTP with a single monotonic request budget covering connect/request/headers/body, socket budgets reduced after each stage, byte limits, no redirects and no retries. The whole-job watchdog bounds the persisted deadline independently. OS DNS resolution can outlive a socket timeout; the watchdog still ends the job visibly, and semaphore slots prevent unbounded provider work.
 
 Default hard caps (server configuration may reduce them): four provider rounds, eight tool calls, sixty seconds including queue waiting, fifteen seconds per provider request, 2,400 output tokens per round, two concurrent provider jobs and four total active jobs. Additional caps: 128 KiB frozen context, 1 MiB provider request, 256 KiB provider response, 32 KiB final report, 4 KiB tool arguments, 20 entries per structured array and 2,000 characters per text field. Limits, duplicate/forbidden calls, malformed arguments, refused/incomplete/malformed provider output, invalid citations, authentication/connection failures and timeouts cannot yield a completed report.
 
@@ -55,7 +58,7 @@ The report schema requires summary, `cause_status: unresolved`, evidence-linked 
 
 Free text is a model interpretation, not validated physical truth. Citation validation proves source identity/scope, not that a narrative causal claim is correct. The UI retains separate source facts and a fixed unresolved-cause banner; generated hypotheses stay unverified even with valid citations. Server-owned constraints remain visible: gaps stay unknown, recovery cannot fill them, a valid fault stands independently of unusable Running, hidden feedback twins remain physically indistinguishable, and suggested steps await human review. Source/manual/tool text is untrusted evidence, never permission. Model wording cannot remove those constraints or resolve an incident.
 
-The Responses contract was verified against current official OpenAI documentation on 2026-11-02: [function calling](https://developers.openai.com/api/docs/guides/function-calling) and [structured output](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses). Requests use `text.format` with strict JSON Schema, strict named function tools, no built-in tools and `store:false`. Each provider `output` item is replayed only in memory, followed by `function_call_output` with the matching `call_id`. This includes reasoning/encrypted items required for continuation. Raw output/hidden reasoning is never persisted or returned to the browser. `store:false` is a request option, not a retention guarantee.
+*Historical (superseded by ADR 0005):* the original hosted Responses contract was verified against OpenAI documentation on 2026-11-02: [function calling](https://developers.openai.com/api/docs/guides/function-calling) and [structured output](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses). Requests use `text.format` with strict JSON Schema, strict named function tools, no built-in tools and `store:false`. Each provider `output` item is replayed only in memory, followed by `function_call_output` with the matching `call_id`. This includes reasoning/encrypted items required for continuation. Raw output/hidden reasoning is never persisted or returned to the browser. `store:false` is a request option, not a retention guarantee.
 
 ## Verification and learning
 

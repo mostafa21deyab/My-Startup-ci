@@ -180,6 +180,19 @@ def test_no_warning_when_the_likely_causes_are_only_sudden(tmp_path):
     assert watch(evidence, tmp_path / "other.sqlite", FakeForecaster(), likely_causes=Named("B", "C"))
 
 
+class Unfamiliar:
+    """A likely-causes model at its seam that finds an unfamiliar pattern: no known cause listed."""
+
+    def name(self, history, source):
+        return {"confidence_level": 0.9, "causes": [], "unfamiliar": {"flag": True, "p_value": 0.001}}
+
+
+def test_no_warning_when_the_pattern_is_unfamiliar_since_no_gradual_known_cause_fits(tmp_path):
+    evidence, inferences = tmp_path / "evidence.sqlite", tmp_path / "inferences.sqlite"
+    slowing(evidence)
+    assert watch(evidence, inferences, FakeForecaster(), likely_causes=Unfamiliar()) == []
+
+
 def test_the_threshold_is_a_setting(tmp_path):
     evidence = tmp_path / "evidence.sqlite"
     slowing(evidence)
@@ -350,6 +363,7 @@ def test_the_scorecard_scores_the_straight_line_trend_and_chronos_on_the_same_ru
     section = {s["id"]: s for s in card["sections"]}["early-warning"]
     rows = {row["fault"]: row for row in section["rows"]}
     assert rows["A1"]["expected"] == "Advance warning possible (gradual)"
+    # Behaviour, not quality: the fixture's strokes rise before the fault report, so both warn first.
     assert rows["A1"]["trend_lead_hours"] > 0 and rows["A1"]["chronos_lead_hours"] > 0
     assert rows["B1"]["expected"] == "No advance warning possible (sudden)"
     assert rows["B1"]["trend_lead_hours"] is None and rows["B1"]["chronos_lead_hours"] is None

@@ -51,6 +51,13 @@ class FakeScorer:
 HEALTH = tspulse.Health(FakeScorer(), BANDS)
 
 
+def test_a_zero_healthy_limit_is_refused_visibly_never_scored_as_zero():
+    limits = json.loads(json.dumps(HEALTH.limits))
+    limits["pusher-sim"]["fft"] = 0.0  # no healthy run moved this mode: its errors cannot be scaled
+    with pytest.raises(tspulse.Unavailable, match="pusher-sim.*fft.*setup-tspulse"):
+        tspulse.Health(FakeScorer(), BANDS, limits)
+
+
 def median(source, signal, speed=20.0):
     return next(b["median"] for b in BANDS["bands"]
                 if (b["source"], b["signal"], b["line_speed"]) == (source, signal, speed))
@@ -228,6 +235,7 @@ def test_the_scorecard_shows_lead_time_and_false_deviations_of_both_methods_side
     sections = {s["id"]: s for s in card["sections"]}
     [row] = sections["tspulse-health"]["rows"]
     assert (row["fault"], row["deviation_source"], row["deviation_signal"]) == ("A1", PUSHER, "StrokeTime")
+    # Behaviour, not quality: the fixture is built so the deviation comes before the fault report.
     assert row["lead_hours"] > 0
     assert {m["label"]: m["value"] for m in sections["tspulse-health"]["measures"]} == {
         "Deviations": 2, "Injected faults with a deviation before their incident episode": 1,

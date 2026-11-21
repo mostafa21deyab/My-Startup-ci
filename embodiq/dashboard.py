@@ -53,8 +53,10 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
     `health`: a TSPulse health model (`embodiq.tspulse.Health`) to score new observations with on its own thread.
     Deviations and health scores go to the inference store at `inference_path` (default beside the evidence file).
-    `likely_causes`: {"model": trained model directory, "confidence_level": 0.9} names the likely causes of each
-    fault incident episode on a server thread (`embodiq.likely_causes`), stored in the same inference store. An
+    `likely_causes`: a diagnosis model (any object with the `embodiq.likely_causes.DiagnosisModel` interface, as
+    `health=` takes a TSPulse model), or {"model": trained model directory, "confidence_level": 0.9} for the shipped
+    one; it names the likely causes of each fault incident episode on a server thread (`embodiq.likely_causes`),
+    stored in the same inference store. An
     unfamiliar pattern shows the approved generic first-checks SOP from the procedure catalog, when one applies.
     `early_warning`: {"forecaster": Chronos or None (straight-line trend only), "threshold": 0.5, "sop": callable
     (default: the procedure catalog's SOP-by-tag lookup, `explanation.planned_sop`)}
@@ -84,10 +86,12 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
         [HealthMonitor(path, inference_path, health)] if health else [])
     from .likely_causes import DEFAULT_CONFIDENCE_LEVEL, SOURCES, LikelyCauses, Worker, for_incident
     from .unfamiliar import first_checks
-    namer = None
+    namer = model = None
     if likely_causes:
-        model = LikelyCauses(likely_causes["model"],
-                             likely_causes.get("confidence_level", DEFAULT_CONFIDENCE_LEVEL))
+        # A diagnosis model object (`likely_causes.DiagnosisModel`), or {"model": dir, "confidence_level"} for the
+        # shipped one, loaded here.
+        model = likely_causes if hasattr(likely_causes, "name") else LikelyCauses(
+            likely_causes["model"], likely_causes.get("confidence_level", DEFAULT_CONFIDENCE_LEVEL))
         namer = Worker(workflow, path, inference_path, model)
     from . import case_memory as cases
     matcher = case_memory and cases.Worker(workflow, path, inference_path, case_memory)
@@ -105,6 +109,10 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                                               baseline=bool(baseline), early_warning=early_warning is not None,
                                               case_memory=case_memory is not None))
     write_token = secrets.token_urlsafe(32)
+
+    def model_workers():
+        """Each inference layer's server thread: running, error (with the message) or stopped."""
+        return [worker.status() for worker in (*monitors, namer, explainer, matcher) if worker]
 
     def live(params, areas):
         minutes = params.get("minutes", str(WINDOW_MINUTES))
@@ -136,7 +144,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                                                       warning.open_warnings(inference_path)
                                                       if early_warning is not None else None)
                     elif parsed.path == "/api/agents":
-                        payload = investigations.view() | {'watch': watch.view()}
+                        payload = investigations.view() | {'watch': watch.view(), 'model_workers': model_workers()}
                     elif parsed.path.startswith('/api/investigations/'):
                         payload = investigations.detail(parsed.path.removeprefix('/api/investigations/'))
                     elif parsed.path == "/api/procedures":
@@ -191,7 +199,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                 try:
                     if truth_path is None:
                         raise LookupError("No truth store")
-                    card = scorecard(truth_path, workflow, path, inference_path)
+                    card = scorecard(truth_path, workflow, path, inference_path, model_workers())
                 except (LookupError, RunStillLive):
                     self.respond(404, "text/plain", b"Not found")
                 except (sqlite3.Error, OSError):

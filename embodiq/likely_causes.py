@@ -38,8 +38,6 @@ import math
 from pathlib import Path
 import pickle
 import random
-import sqlite3
-from threading import Event, Thread
 
 from . import unfamiliar
 from .fault_scenarios import KNOWN_CAUSES, parse_scenario
@@ -74,6 +72,20 @@ class ModelMissing(LookupError):
     pass
 
 
+class DiagnosisModel:
+    """The small interface any likely-causes (diagnosis) model offers, so one can be swapped without touching its
+    callers (`Namer`, the dashboard, the early warning). `LikelyCauses` is the shipped one; tests swap in others.
+
+    - `version` (str) and `title` (str): stored with every inference it writes.
+    - `confidence_level` (float): the configured setting.
+    - `name(history, source) -> dict`: the likely causes of one timeout from evidence up to it, with at least
+      `confidence_level`, `measured` (or None), `causes` (`cause_view` items), `missing_sensors`, `features`;
+      optional `unfamiliar`, `separating_sensors`, `baseline_causes`.
+    - `params() -> dict`: what to register for the scorecard, with `measures` (held out at the configured level).
+    - `held_out(confidence_level=None) -> dict`: measured values on held-out incidents.
+    No caller reads a model's card or internals."""
+
+
 def check_confidence_level(value):
     """The likely-causes confidence level as a fraction, at least 0.5 and below 1 (default 0.9)."""
     if type(value) not in (int, float) or not 0.5 <= value < 1:
@@ -92,10 +104,17 @@ def reference():
     return medians
 
 
-def _healthy(ref, source, signal, speed):
+FALLBACK = "median of the other line speeds' healthy values"
+
+
+def _healthy(ref, source, signal, speed, fallbacks=None):
+    """The healthy median at this line speed. With none fitted at it, the median over the other line speeds; that
+    fallback is added to `fallbacks` (when given) so it is shown, never silent."""
     values = ref.get(source, {}).get(signal, {})
     if str(speed) in values:
         return values[str(speed)]
+    if values and fallbacks is not None:
+        fallbacks.add((source, signal, speed))
     return sorted(values.values())[len(values) // 2] if values else None
 
 
@@ -165,7 +184,7 @@ def _median(values):
     return values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2
 
 
-def _strokes(history, source, ref):
+def _strokes(history, source, ref, fallbacks=None):
     """Running strokes before the timeout since the station last started, as (t, stroke / healthy)."""
     signals = history.get(source, {})
     restarts = [t for t, value in signals.get("Running", ()) if value is True and t < 0]
@@ -173,20 +192,21 @@ def _strokes(history, source, ref):
     result = []
     for t, value in signals.get("StrokeTime", ()):
         if since - 1e-9 <= t < -1e-9 and _at(signals.get("Running"), t) is not False:
-            healthy = _healthy(ref, source, "StrokeTime", _at(signals.get("LineSpeed"), t))
+            healthy = _healthy(ref, source, "StrokeTime", _at(signals.get("LineSpeed"), t), fallbacks)
             if healthy and type(value) in (int, float):
                 result.append((t, value / healthy))
     return result
 
 
-def features(history, source, ref):
-    """The FEATURES of one timeout on a pneumatic station, plus which optional sensors were missing."""
+def features(history, source, ref, fallbacks=None):
+    """The FEATURES of one timeout on a pneumatic station, plus which optional sensors were missing. `fallbacks`
+    (a set) collects each healthy reference taken from other line speeds (see `_healthy`)."""
     signals = history.get(source, {})
     speed = _at(signals.get("LineSpeed"), 0)
     stroke = _at(signals.get("StrokeTime"), 0)
-    strokes = _strokes(history, source, ref)
+    strokes = _strokes(history, source, ref, fallbacks)
     ratios = [r for _, r in strokes]
-    healthy = _healthy(ref, source, "StrokeTime", speed)
+    healthy = _healthy(ref, source, "StrokeTime", speed, fallbacks)
     last, early = _median(ratios[-3:]), _median(ratios[:3])
     diffs = [b - a for a, b in zip(ratios[-12:], ratios[-11:])]
     scatter = math.sqrt(sum(d * d for d in diffs) / len(diffs)) if len(diffs) >= 3 else math.nan
@@ -196,20 +216,20 @@ def features(history, source, ref):
               "window_hours": -strokes[0][0] if strokes else 0.0, "line_speed": speed or math.nan}
     missing = []
     inlet = [v for t, v in signals.get("InletPressure", ()) if t > -1][-3:]
-    reference_inlet = _healthy(ref, source, "InletPressure", speed)
+    reference_inlet = _healthy(ref, source, "InletPressure", speed, fallbacks)
     values["inlet_drop_bar"] = reference_inlet - _median(inlet) if inlet and reference_inlet else math.nan
     if not inlet:
         missing.append("InletPressure")
     header = [v for t, v in history.get(AIR_LINE, {}).get("HeaderPressure", ()) if t > -1][-3:]
-    reference_header = _healthy(ref, AIR_LINE, "HeaderPressure", None)
+    reference_header = _healthy(ref, AIR_LINE, "HeaderPressure", None, fallbacks)
     values["header_drop_bar"] = reference_header - _median(header) if header and reference_header else math.nan
     if not header:
         missing.append("HeaderPressure")
     other = next((s for s in SOURCES if s != source), None)
-    other_strokes = _strokes(history, other, ref) if other in history else []
+    other_strokes = _strokes(history, other, ref, fallbacks) if other in history else []
     other_signals = history.get(other, {})
     other_stroke = _at(other_signals.get("StrokeTime"), 0)
-    other_healthy = _healthy(ref, other, "StrokeTime", _at(other_signals.get("LineSpeed"), 0))
+    other_healthy = _healthy(ref, other, "StrokeTime", _at(other_signals.get("LineSpeed"), 0), fallbacks)
     if type(other_stroke) in (int, float) and other_healthy:
         values["other_ratio"] = other_stroke / other_healthy
         values["other_slowdown"] = (values["other_ratio"] - _median([r for _, r in other_strokes[:3]])
@@ -301,6 +321,52 @@ def classifier(seed=0):
                                           l2_regularization=1.0, early_stopping=False, random_state=seed)
 
 
+class NearestCentroid:
+    """The simple baseline the classifier is scored against: each known cause's mean incident on the fit incidents,
+    the same FEATURES. Each feature is standardised on the fit incidents; a missing number counts as the fit mean.
+    p(cause) is a softmax of minus half the squared distance to each centroid (unit-variance Gaussian classes).
+    Nothing is tuned. It runs on the same split with the same conformal wrapper and is shown only; it never changes
+    what is listed."""
+
+    ID = "nearest-centroid"
+    RULE = ("Nearest centroid: the known cause whose mean fit incident is closest on the same standardised features "
+            "(missing = fit mean), with the same conformal wrapper")
+
+    def __init__(self, mean, scale, centroids):
+        import numpy as np
+        self.mean, self.scale, self.centroids = (np.asarray(v, dtype=float) for v in (mean, scale, centroids))
+
+    @classmethod
+    def fit(cls, X, y):
+        import numpy as np
+        import warnings
+        with warnings.catch_warnings():  # a feature no fit incident reported: all-NaN column
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mean = np.nan_to_num(np.nanmean(X, axis=0))
+            scale = np.nan_to_num(np.nanstd(X, axis=0))
+        scale[scale <= 0] = 1.0
+        z = cls(mean, scale, np.zeros((len(CAUSES), X.shape[1])))._z(X)
+        return cls(mean, scale, [z[y == i].mean(axis=0) if (y == i).any() else np.zeros(X.shape[1])
+                                 for i in range(len(CAUSES))])
+
+    def _z(self, X):
+        import numpy as np
+        X = np.asarray(X, dtype=float)
+        return np.where(np.isnan(X), 0.0, (X - self.mean) / self.scale)
+
+    def predict_proba(self, X):
+        import numpy as np
+        z = self._z(X)
+        logits = -0.5 * ((z[:, None, :] - self.centroids[None, :, :]) ** 2).sum(axis=2)
+        logits -= logits.max(axis=1, keepdims=True)
+        weights = np.exp(logits)
+        return weights / weights.sum(axis=1, keepdims=True)
+
+    def params(self):
+        return {"mean": [round(float(v), 6) for v in self.mean], "scale": [round(float(v), 6) for v in self.scale],
+                "centroids": [[round(float(v), 6) for v in row] for row in self.centroids]}
+
+
 def nonconformity(probabilities):
     """Hinge nonconformity, 1 - p(cause), rounded to 0.01: near-certain incidents tie at 0, so a clear one is never
     left with an empty list. Coarser scores keep conformal coverage valid (only more conservative)."""
@@ -334,9 +400,14 @@ def measure(p_values, labels, confidence_level, flagged=None):
     sets[flagged] = False
     sizes = sets.sum(axis=1)
     covered = sets[range(len(labels)), labels]
+    # Top pick: the most supported cause (highest p-value), listed first. A flagged incident has none.
+    top = (p_values.argmax(axis=1) == labels) & ~flagged
     n = len(labels)
     return {"confidence_level": round(confidence_level, 3), "incidents": n,
             "covered": round(float(covered.mean()) * 100, 1), "covered_ci": unfamiliar.wilson(int(covered.sum()), n),
+            "top_pick": round(float(top.mean()) * 100, 1), "top_pick_count": int(top.sum()),
+            "top_pick_ci": unfamiliar.wilson(int(top.sum()), n),
+            "single_ci": unfamiliar.wilson(int((sizes == 1).sum()), n),
             "single": round(float((sizes == 1).mean()) * 100, 1),
             "two_or_fewer": round(float(((sizes >= 1) & (sizes <= 2)).mean()) * 100, 1),
             "filled": int(empty.sum()), "unfamiliar": int(flagged.sum()), "misses": int(n - covered.sum())}
@@ -387,6 +458,11 @@ def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
     test_probabilities = learner.predict_proba(X[calibrate_end:])
     test_p = _p_values(conformal, test_probabilities)
     test_y = y[calibrate_end:]
+    # The simple baseline: same features, same split, same conformal wrapper.
+    simple = NearestCentroid.fit(X[:fit_end], y[:fit_end])
+    simple_cal = simple.predict_proba(X[fit_end:calibrate_end])
+    simple_alphas = nonconformity(simple_cal[np.arange(len(simple_cal)), y[fit_end:calibrate_end]])
+    simple_test_p = _p_values(_conformal(simple_alphas, y[fit_end:calibrate_end]), simple.predict_proba(X[calibrate_end:]))
     check = unfamiliar.Check.fit(P[:fit_end], P[fit_end:calibrate_end])
     known_p, _ = check.p_values(P[calibrate_end:])
     count = max(20, incidents // 10)
@@ -411,11 +487,16 @@ def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
             "test": {"p_values": [[round(float(p), 6) for p in row] for row in test_p],
                      "labels": [int(v) for v in test_y], "outlier_p": [round(float(p), 6) for p in known_p]},
             "separation": separation(X[:fit_end], y[:fit_end]),
-            "unfamiliar": unfamiliar.card(check, unfamiliar.measure(known_p, unseen_p), compared)}
+            "unfamiliar": unfamiliar.card(check, unfamiliar.measure(known_p, unseen_p), compared),
+            "cause_baseline": {"id": NearestCentroid.ID, "rule": NearestCentroid.RULE, **simple.params(),
+                               "calibration": {"alphas": [round(float(a), 6) for a in simple_alphas]},
+                               "test": {"p_values": [[round(float(p), 6) for p in row] for row in simple_test_p]}}}
     blob = pickle.dumps(learner)
     card["version"] = hashlib.sha256(blob + json.dumps(card["calibration"]).encode()
                                      + check.version.encode()).hexdigest()[:12]
     card["measures"] = measure(test_p, test_y, DEFAULT_CONFIDENCE_LEVEL, known_p < check.alpha)
+    card["cause_baseline"]["measures"] = measure(simple_test_p, test_y, DEFAULT_CONFIDENCE_LEVEL,
+                                                 known_p < check.alpha)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "model.pkl").write_bytes(blob)
@@ -424,6 +505,7 @@ def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
     say(f"Held out at {DEFAULT_CONFIDENCE_LEVEL:.0%} confidence level: {card['measures']}")
     say(f"Unfamiliar-pattern check held out: {card['unfamiliar']['measures']}")
     say(f"Baseline ({baseline.RULE}) held out: {compared['measures']}")
+    say(f"Cause baseline ({NearestCentroid.RULE}) held out: {card['cause_baseline']['measures']}")
     say(f"Model {card['version']} written to {out}")
     return {key: value for key, value in card.items() if key not in ("calibration", "test")}
 
@@ -450,9 +532,15 @@ class LikelyCauses:
                                       f"{sklearn.__version__}")
         if "unfamiliar" not in card or not (directory / unfamiliar.FILE).is_file():
             raise _retrain(directory, "has no unfamiliar-pattern check (trained before it existed)")
+        if "cause_baseline" not in card:
+            raise _retrain(directory, "has no nearest-centroid baseline (trained before it existed)")
         self.card, self.confidence_level = card, check_confidence_level(confidence_level)
         self.learner = pickle.loads((directory / "model.pkl").read_bytes())
-        self.conformal = _conformal(np.array(card["calibration"]["alphas"]), np.array(card["calibration"]["labels"]))
+        labels = np.array(card["calibration"]["labels"])
+        self.conformal = _conformal(np.array(card["calibration"]["alphas"]), labels)
+        simple = card["cause_baseline"]
+        self.simple = NearestCentroid(simple["mean"], simple["scale"], simple["centroids"])
+        self.simple_conformal = _conformal(np.array(simple["calibration"]["alphas"]), labels)
         self.check = unfamiliar.Check.load(directory, card["unfamiliar"]["alpha"], card["unfamiliar"]["version"])
         self.baseline = unfamiliar.Baseline(card["unfamiliar"]["baseline"]["calibration_top"], self.check.alpha)
         self.version = card["version"]
@@ -461,10 +549,31 @@ class LikelyCauses:
         # never the same thing as the setting.
         self.measured = {"incidents": held["incidents"], "covered": held["covered"], "covered_ci": held["covered_ci"]}
 
+    title = TITLE
+
+    def params(self):
+        """What the Namer registers with the model id: the card's settings and the held-out measures at the
+        configured confidence level (not the training default), with both baselines' held-out measures."""
+        params = {key: self.card[key] for key in ("causes", "features", "window_hours", "dropout", "split",
+                                                  "counts", "sklearn", "learner")}
+        params["measures"] = self.held_out()
+        params["cause_baseline"] = {"id": NearestCentroid.ID, "rule": NearestCentroid.RULE,
+                                    "measures": self.held_out_baseline()}
+        check = {key: value for key, value in self.card["unfamiliar"].items() if key != "test"}
+        check["baseline"] = {k: v for k, v in check.get("baseline", {}).items() if k != "calibration_top"}
+        return params | {"confidence_level": self.confidence_level, "unfamiliar": check}
+
     def held_out(self, confidence_level=None):
         import numpy as np
         test = self.card["test"]
         return measure(np.array(test["p_values"]), np.array(test["labels"]),
+                       confidence_level or self.confidence_level, np.array(test["outlier_p"]) < self.check.alpha)
+
+    def held_out_baseline(self, confidence_level=None):
+        """The nearest-centroid baseline's held-out measures: the same incidents, the same unfamiliar flags."""
+        import numpy as np
+        test = self.card["test"]
+        return measure(np.array(self.card["cause_baseline"]["test"]["p_values"]), np.array(test["labels"]),
                        confidence_level or self.confidence_level, np.array(test["outlier_p"]) < self.check.alpha)
 
     def p_values(self, rows):
@@ -477,7 +586,8 @@ class LikelyCauses:
         lists no cause. Otherwise the causes are those whose p-value is at least 1 - confidence level, most
         supported first, or the most supported one alone when none is."""
         import numpy as np
-        values, missing = features(history, source, self.card["reference"])
+        fallbacks = set()
+        values, missing = features(history, source, self.card["reference"], fallbacks)
         probabilities = self.learner.predict_proba(np.array([values], dtype=float))
         p_values = _p_values(self.conformal, probabilities)[0]
         top = float(probabilities.max())
@@ -489,7 +599,16 @@ class LikelyCauses:
         listed = [] if flag else [i for i in order if p_values[i] >= threshold] or order[:1]
         causes = [cause_view(CAUSES[i], station, float(p_values[i])) | {"below_level": bool(p_values[i] < threshold)}
                   for i in listed]
+        # The nearest-centroid baseline's list, same wrapper and same unfamiliar flag: scored beside it, never shown
+        # as the likely causes.
+        simple_p = _p_values(self.simple_conformal, self.simple.predict_proba(np.array([values], dtype=float)))[0]
+        simple_order = sorted(range(len(CAUSES)), key=lambda i: -simple_p[i])
+        simple_listed = [] if flag else [i for i in simple_order if simple_p[i] >= threshold] or simple_order[:1]
         return {"confidence_level": self.confidence_level, "measured": self.measured, "causes": causes,
+                "baseline_causes": {"rule": NearestCentroid.RULE, "causes": [CAUSES[i] for i in simple_listed]},
+                # Healthy references not fitted at the line speed seen, replaced by other speeds' (shown).
+                "reference_fallbacks": [{"source": a, "signal": b, "line_speed": c, "used": FALLBACK}
+                                        for a, b, c in sorted(fallbacks, key=str)],
                 "missing_sensors": missing,
                 "separating_sensors": self.separating(
                     [c["cause"] for c in causes], missing, station,
@@ -548,14 +667,8 @@ class Namer:
         self.workflow, self.evidence_path, self.model, self.settle = workflow, evidence_path, model, settle
         self.inference_path = inference_path
         self.store = InferenceStore(inference_path)
-        params = {key: model.card[key] for key in ("causes", "features", "window_hours", "dropout", "split",
-                                                   "counts", "sklearn", "learner")}
-        # Held-out measures at the configured confidence level, not the training default.
-        params["measures"] = model.held_out()
-        check = {key: value for key, value in model.card["unfamiliar"].items() if key != "test"}
-        check["baseline"] = {k: v for k, v in check.get("baseline", {}).items() if k != "calibration_top"}
-        self.store.register_model(MODEL_ID, model.version, KIND, TITLE,
-                                  params | {"confidence_level": model.confidence_level, "unfamiliar": check})
+        # Only the DiagnosisModel interface: any model behind it can be named here.
+        self.store.register_model(MODEL_ID, model.version, KIND, model.title, model.params())
 
     def close(self):
         self.store.close()
@@ -632,23 +745,21 @@ class Worker:
     def __init__(self, workflow, evidence_path, inference_path, model, interval=0.25):
         # Open the inference store here, not on the thread: the baseline monitor opens it too, and two first opens
         # at once can find it locked.
+        from .workers import Loop
         self.namer, self.interval = Namer(workflow, evidence_path, inference_path, model), interval
-        self.stopped, self.error = Event(), None
-        self.thread = Thread(target=self.run, daemon=True, name="embodiq-likely-causes")
+        # Any error in a step is logged and kept as this worker's status (`embodiq.workers`).
+        self.loop = Loop("Likely causes", "embodiq-likely-causes", self.namer.step, interval)
+        self.thread = self.loop.thread
 
-    def run(self):
-        while not self.stopped.is_set():
-            try:
-                self.namer.step()
-                self.error = None
-            except (sqlite3.Error, OSError) as error:
-                self.error = str(error)
-            self.stopped.wait(self.interval)
+    @property
+    def error(self):
+        return self.loop.error
+
+    def status(self):
+        return self.loop.status()
 
     def close(self):
-        self.stopped.set()
-        if self.thread.is_alive():
-            self.thread.join(timeout=10)
+        self.loop.stop()
         self.namer.close()
 
 
@@ -665,8 +776,17 @@ def likely_causes_view(inference):
             "measured": measured_view(level, p.get("measured")), "causes": p["causes"],
             "set_size": len(p["causes"]), "missing_sensors": p["missing_sensors"], "separating_sensors": separating,
             "unfamiliar": unfamiliar.view(p), "shared_with": p["shared_with"],
+            "baseline_causes": p.get("baseline_causes"),
+            "reference_fallbacks": [f | {"text": reference_text(f)} for f in p.get("reference_fallbacks", ())],
             "features": p["features"], "inference": inference["model"].get("title") or inference["model"]["id"],
             "model": inference["model"], "evidence": inference["evidence"], "recorded_at": inference["started_at"]}
+
+
+def reference_text(fallback):
+    """A healthy reference that came from other line speeds, as shown."""
+    speed = "no line speed" if fallback["line_speed"] is None else f"{fallback['line_speed']:g} packs/min"
+    return (f"No healthy {fallback['signal']} reference at {speed} for {fallback['source']}: the {fallback['used']} "
+            "was used.")
 
 
 def measured_view(level, measured):

@@ -109,6 +109,23 @@ def main():
     trainer.add_argument("--seed", type=int, default=0)
     trainer.add_argument("--out", default="data/models/likely-causes", help="Model directory "
                          "(default data/models/likely-causes)")
+    seeds = commands.add_parser("evaluate-seeds", help="Score each model beside its simple baseline over several "
+                                "seeds (offline replays and generated incidents); writes a JSON report. Slow: "
+                                "minutes, more with real TSPulse and Chronos")
+    from .multi_seed import CASE_SEEDS, CAUSE_SEEDS, HEALTHY_SEEDS, STORY_SEEDS
+    join = lambda values: ",".join(map(str, values))  # noqa: E731
+    seeds.add_argument("--out", default="data/multi-seed-report.json", help="Report file (JSON)")
+    seeds.add_argument("--story-seeds", default=join(STORY_SEEDS), help="Full-story seeds, comma separated")
+    seeds.add_argument("--healthy-seeds", default=join(HEALTHY_SEEDS), help="Healthy-run seeds, comma separated")
+    seeds.add_argument("--case-seeds", default=join(CASE_SEEDS),
+                       help="Case-memory generation seeds, comma separated (empty: skip)")
+    seeds.add_argument("--cause-seeds", default=join(CAUSE_SEEDS),
+                       help="Likely-causes training seeds, comma separated (empty: skip)")
+    seeds.add_argument("--likely-causes-model", default="data/models/likely-causes",
+                       help="Model for the early warning's likely-causes gate, as in the demo")
+    seeds.add_argument("--no-tspulse", action="store_true", help="Bands only, even when TSPulse is set up")
+    seeds.add_argument("--no-chronos", action="store_true", help="Straight-line trend only, even when Chronos is "
+                       "set up")
     setup = commands.add_parser("setup-model", help="Download the local model file once and check the local runtime serves it")
     setup.add_argument("--model", choices=MODELS, help=f"Model profile (default: EMBODIQ_MODEL or {DEFAULT_MODEL})")
     setup.add_argument("--models-dir", default=MODELS_DIR, help=f"Where model files are kept (default {MODELS_DIR})")
@@ -153,6 +170,10 @@ def main():
                 parser.error("--incidents must be between 100 and 100000")
             from .likely_causes import train
             train(args.incidents, args.seed, args.out, log=lambda message: print(message, flush=True))
+            return
+        if args.command == "evaluate-seeds":
+            from .multi_seed import main as evaluate_seeds
+            evaluate_seeds(args, lambda message: print(message, flush=True))
             return
         if args.command == "setup-tspulse":
             from .setup_model import setup_tspulse

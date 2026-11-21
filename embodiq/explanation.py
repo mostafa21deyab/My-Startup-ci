@@ -33,8 +33,6 @@ from hashlib import sha256
 import json
 import os
 import re
-import sqlite3
-from threading import Event, Thread
 
 from .baseline import DECIMALS, deviations_at
 from .inferences import consumer_state, evaluated_up_to, read_model
@@ -42,7 +40,7 @@ from .language import DEFAULT_LANGUAGE, localize, unit
 from .likely_causes import MODEL_ID as LIKELY_CAUSES, SOURCES, for_incident
 from .machine_map import component
 from .packaging import PNEUMATIC, STATIONS
-from .procedures import FIRST_CHECKS, find_procedure, read_catalog, tagged
+from .procedures import find_procedure, read_catalog, tagged
 from .store import connect_readonly, instant, utc_now
 from .unfamiliar import wilson
 from .workflow import WorkflowError, encode
@@ -718,20 +716,18 @@ class Worker:
     """Runs an Explainer on a server thread."""
 
     def __init__(self, explainer, interval=0.25):
+        from .workers import Loop
         self.explainer, self.interval = explainer, interval
-        self.stopped, self.error = Event(), None
-        self.thread = Thread(target=self.run, daemon=True, name="embodiq-explanations")
+        # Any error in a step is logged and kept as this worker's status (`embodiq.workers`).
+        self.loop = Loop("Incident explanation", "embodiq-explanations", self.explainer.step, interval)
+        self.thread = self.loop.thread
 
-    def run(self):
-        while not self.stopped.is_set():
-            try:
-                self.explainer.step()
-                self.error = None
-            except (sqlite3.Error, OSError, WorkflowError) as error:
-                self.error = str(error)
-            self.stopped.wait(self.interval)
+    @property
+    def error(self):
+        return self.loop.error
+
+    def status(self):
+        return self.loop.status()
 
     def close(self):
-        self.stopped.set()
-        if self.thread.is_alive():
-            self.thread.join(timeout=10)
+        self.loop.stop()
