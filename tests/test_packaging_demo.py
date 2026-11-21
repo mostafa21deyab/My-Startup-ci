@@ -489,3 +489,26 @@ def test_the_presenter_picks_the_scenario_at_start_and_no_option_injects_a_fault
     text = " ".join(result.stdout.split()).replace("- ", "-")
     assert "default full-story; built in: air-leak, full-story, healthy" in text
     assert "inject" not in text.lower()
+
+
+def test_the_narration_picks_the_deviation_to_announce_from_the_live_board_alone():
+    """Decision time only: the announced deviation comes from what the board shows now, on any station, never from
+    the precomputed playback (which station stops next). Here the sealer deviates first while the pusher, a station
+    the playback would stop, shows nothing yet."""
+    from embodiq.packaging_demo import deviation_ahead
+
+    def band(since):
+        return {"model": {"id": "healthy-bands"}, "signal": "StrokeTime", "since": since, "label": "Deviation · x"}
+    board = {"pusher-sim": {"name": "Pusher P1", "reported_state": "Running", "deviations": []},
+             "sealer-sim": {"name": "Case sealer S1", "reported_state": "Running",
+                            "deviations": [band("2026-11-21T10:00:02+00:00")]},
+             "infeed-sim": {"name": "Infeed conveyor C1", "reported_state": "Running",
+                            "deviations": [band("2026-11-21T10:00:05+00:00")]},
+             "air-line-sim": {"name": "Air line", "reported_state": "Faulted",
+                              "deviations": [band("2026-11-21T10:00:00+00:00")]},  # not Running: not announced
+             "palletizer-sim": {"name": "Palletizer robot R1", "reported_state": "Running",
+                                "deviations": [{"model": {"id": "tspulse"}, "since": "2026-11-21T09:00:00+00:00"}]}}
+    found = deviation_ahead(board)
+    assert found["machine"]["name"] == "Case sealer S1"  # the earliest banded deviation on a Running station
+    assert found["deviation"]["since"] == "2026-11-21T10:00:02+00:00"
+    assert deviation_ahead({"pusher-sim": board["pusher-sim"]}) is None

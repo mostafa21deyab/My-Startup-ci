@@ -164,10 +164,20 @@ def case_memory_line(url, incident):
     return f"  {station} · Case memory: {found}. Inferred from earlier episodes, not a confirmed cause."
 
 
+def deviation_ahead(board):
+    """The deviation from the healthy baseline to announce before the first stop, from the live board alone
+    (`machines(url)`, decision time): the earliest banded deviation on any station still reporting Running, or
+    None. It never looks at which station the playback will stop, so the story does not pick a true positive."""
+    found = [(d["since"], machine["name"], {"machine": machine, "deviation": d}) for machine in board.values()
+             if machine.get("reported_state") == "Running"
+             for d in machine.get("deviations", ()) if d["model"]["id"] == "healthy-bands"]
+    return min(found, key=lambda item: item[:2])[2] if found else None
+
+
 async def narrate(url, events, until, wait, likely_causes=False, case_memory=False):
     """Announce each stop and fault reset only after the dashboard shows it. `wait(index)` is how long until
-    playback reaches a sample. Before the first stop, a deviation from the healthy baseline on a station about to
-    stop is announced if the live board shows it first."""
+    playback reaches a sample. Before the first stop, the first deviation from the healthy baseline the live board
+    shows on any Running station is announced (`deviation_ahead`), if it shows one before the stop."""
     total = sum(len(stations) for kind, _, stations in events if kind == "stop")
     expected, opened, step, first_episode = {}, 0, 1, True
     for kind, index, stations in events:
@@ -191,11 +201,7 @@ async def narrate(url, events, until, wait, likely_causes=False, case_memory=Fal
             ahead = {}
 
             def warned_or_stopped():
-                board = machines(url)
-                banded = {s: [d for d in board[s]["deviations"] if d["model"]["id"] == "healthy-bands"]
-                          for s in sources}
-                ahead.update(next(({"machine": board[s], "deviation": banded[s][0]} for s in sources
-                                   if banded[s] and board[s]["reported_state"] == "Running"), {}))
+                ahead.update(deviation_ahead(machines(url)) or {})
                 return ahead or all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources)
             await until(warned_or_stopped, f"{label} Faulted with fault 104", seconds)
             if ahead:
