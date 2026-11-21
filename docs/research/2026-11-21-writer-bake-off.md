@@ -125,6 +125,8 @@ Every run that started and missed its deadline or time-out now shows a labelled 
 
 ## Reproduce
 
+Summary numbers of both runs: [`2026-11-21-writer-bake-off-analysis.json`](2026-11-21-writer-bake-off-analysis.json). Raw runs and logs are not kept in the repo.
+
 ```
 uv run python scripts/writer-bakeoff.py --workflow DIR/workflow.sqlite [...] --out run1.json
 uv run python scripts/writer-bakeoff.py --workflow ... --report run1.json
