@@ -156,6 +156,10 @@ _Avoid_: Diagnosis, AI answer
 **Evidence pack**:
 Everything an incident explanation may say about one incident episode, fixed when it is built: key observations with their evidence IDs, deviations, likely causes, where to fix, and the incident checklist. It holds only what was known when the fault was reported. An explanation that states anything not in it is rejected.
 
+**Template fallback**:
+The fixed template's incident explanation, shown when the local model's text fails the check against the evidence pack or the model gives no answer. It is labelled as a fallback and says why; the rejected text is never shown. The template is also the yardstick the model's text is scored against.
+_Avoid_: Default answer, error message
+
 **Machine map**:
 Static configuration that names each component a known cause can hit and where to find it on the machine, such as "fitting P1-F2, behind guard door 2". It is the same whatever fault occurs.
 

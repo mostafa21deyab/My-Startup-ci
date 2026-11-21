@@ -66,7 +66,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     inference_path = inference_path or str(path) + ".inferences.sqlite"
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
-    investigations = Investigations(workflow, investigation_config)
+    investigations = Investigations(workflow, investigation_config, explanations=explanations)
     from .watch import Watch
     watch = Watch(workflow, investigations)
     from .baseline import Monitor, deviations_at

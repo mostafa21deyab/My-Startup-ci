@@ -223,7 +223,14 @@ function explanationSection(item) {
   const lang = pack.procedure?.language;
   const steps = list => list.length ? `<ol class="sop-steps"${lang ? ` lang="${escape(lang)}"` : ''}>${list.map(s => `<li class="${s.safety ? 'safety' : ''}" data-step="${escape(s.id)}">${s.safety ? `<span class="badge red" lang="en">Safety step</span>` : ''}<p>${escape(s.instruction)}</p><small lang="en">${escape(s.section)}</small></li>`).join('')}</ol>` : '';
   const sections = explained.sections.map(section => `<section data-section="${escape(section.id)}"><h4>${escape(section.heading)}</h4><ul>${section.lines.map(line => `<li><p>${escape(line.text)}</p>${cite(line.evidence)}</li>`).join('')}</ul>${steps(section.steps || [])}</section>`).join('');
-  return `<section class="explanation" id="incident-explanation" aria-label="Incident explanation"><div class="section-label"><h3>Incident explanation</h3>${badge('Template · from the evidence pack','gray')}</div>${sections}<p class="muted">${escape(explained.notice)} Evidence pack ${escape(explained.pack_id)}.</p></section>`;
+  // Which path wrote it is always shown (#54): the local model's checked text, the template as a fallback with the
+  // reason the model's text is not shown, or the template alone while the model has not written.
+  const writing = (item.investigation?.runs || []).some(run => ['queued','running'].includes(run.status));
+  const label = explained.writer === 'model' ? badge('Local model · checked against the evidence pack')
+    : explained.fallback ? badge('Template fallback · model text not shown', 'amber')
+    : badge(writing ? 'Template · local model writing' : 'Template · from the evidence pack', 'gray');
+  const reason = explained.fallback ? `<p class="writer-fallback source-warning" role="status">${escape(explained.fallback.reason)}</p>` : '';
+  return `<section class="explanation" id="incident-explanation" aria-label="Incident explanation" data-writer="${escape(explained.writer)}${explained.fallback ? '-fallback' : ''}"><div class="section-label"><h3>Incident explanation</h3>${label}</div>${reason}${sections}<p class="muted">${escape(explained.notice)} Evidence pack ${escape(explained.pack_id)}.</p></section>`;
 }
 function caseMemorySection(item) {
   const view = item.case_memory;
@@ -267,6 +274,10 @@ function renderInvestigation(item, full) {
 }
 function investigationReport(run) {
   const result = run.result;
+  if (result?.kind === 'explanation') {
+    const shown = result.writer === 'model' ? 'The local model\'s text passed the check and is shown.' : `The template is shown. ${result.fallback ? result.fallback.reason : ''}`;
+    return `<article class="agent-report explanation-run"><div class="section-label"><h3>Incident explanation written</h3>${badge(result.writer === 'model' ? 'Local model' : 'Template fallback', result.writer === 'model' ? '' : 'amber')}</div><p>${escape(shown)}</p><small>Evidence pack ${escape(result.pack_id)} · checks passed: local model ${escape(result.model_score || '–')}, template ${escape(result.template_score)} · ${escape(result.seconds)} s</small></article>`;
+  }
   const entries = values => values.map(entry => `<li><p>${escape(entry.text)}</p><div class="evidence-links">${entry.evidence_ids.map(id => `<button type="button" data-reference="/api/references/${id}">Scoped evidence #${id}</button>`).join('')}</div></li>`).join('');
   return `<p class="source-warning"><strong>Physical cause remains unresolved.</strong> Model text is an unverified interpretation. Citations verify the source reference, not a claimed physical cause.</p>
     ${result ? `<article class="agent-report"><div class="section-label"><h3>Model report</h3>${badge('Interpretation','amber')}</div><p class="summary">${escape(result.summary)}</p>
@@ -287,7 +298,11 @@ setInterval(async () => {
     const selected = state();
     if (['incidents','agents'].includes(selected.view) && selected.event) {
       const item = await readJSON('/api/incidents/' + selected.event);
-      if (state().event === selected.event && state().view === selected.view) renderInvestigation(item, selected.view === 'agents');
+      if (state().event === selected.event && state().view === selected.view) {
+        renderInvestigation(item, selected.view === 'agents');
+        const panel = $('incident-explanation'), fresh = explanationSection(item);
+        if (panel && fresh) panel.outerHTML = fresh;  // the run may have written the incident explanation
+      }
     }
   } catch (error) { showError('Investigation progress unavailable. ' + error.message); }
   finally { investigationPolling = false; }
