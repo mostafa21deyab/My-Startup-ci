@@ -332,7 +332,11 @@ def written_line(url, incident, timings=None):
         elif choice["id"] != listing["site"]:
             line = f"{label}: template; the local model words this language on request."
         else:
-            line = f"{label}: template; the local model was not asked."
+            # No run at all: say why, from the automatic attempt (ADR 0003: a refused start spends it).
+            attempt = next((a for a in request(url, "/api/agents")["watch"]["attempts"]
+                            if a["incident_id"] == incident["id"]), None)
+            why = f" Its automatic attempt was spent: {attempt['error']}." if attempt and attempt["error"] else ""
+            line = f"{label}: template; the local model was not asked.{why}"
         run = runs[0] if runs else None
         if choice["id"] == listing["site"] and run and run.get("started_at") and run.get("finished_at"):
             total, queued = _seconds(run["created_at"], run["finished_at"]), _seconds(run["created_at"],
