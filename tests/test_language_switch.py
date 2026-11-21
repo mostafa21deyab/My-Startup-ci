@@ -159,6 +159,20 @@ def test_a_german_answer_that_fails_the_check_shows_the_german_template_and_says
     assert "wird nicht gezeigt" in shown["notice"]
 
 
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_quoting_the_incident_location_from_the_pack_is_allowed(air_leak, language):
+    """Found on the real-model bench: Gemma quoted the incident's location ("Verpackungszelle 1 (fiktiv)"), which the
+    prompt shows; its digit was wrongly flagged as an unsupported number."""
+    from test_model_explanation import worded
+
+    def located(view):
+        result = (worded_de if language == "de" else worded)(view)
+        result["what_happened"][0]["text"] += f" {view['machine']}, {view['incident']['location']}."
+        return result
+    record = writer.write(air_leak, Fake(located), timeout=5, language=language)
+    assert record["check"] == {"passes": True, "failures": []}, record["check"]
+
+
 def test_a_model_runtime_failure_in_german_says_so_in_german(air_leak):
     from embodiq.local_model import LocalModelError
 

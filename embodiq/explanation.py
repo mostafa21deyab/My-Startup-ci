@@ -327,6 +327,7 @@ def allowed(pack, language=DEFAULT_LANGUAGE):
     units = {e["unit"] for e in pack["evidence"] if e["unit"]} | {d["unit"] for d in pack["deviations"]}
     units |= {"packs/min" for d in pack["deviations"] if d["line_speed_text"]}
     literals = {pack["machine"], *(e["machine"] for e in pack["evidence"]), *(e["signal"] for e in pack["evidence"]),
+                *(pack["incident"].get(key) for key in ("title", "asset_name", "location") if pack["incident"].get(key)),
                 *(c["name"] for c in likely.get("causes", [])),
                 *(s for c in likely.get("causes", []) for s in c["stations"]),
                 *(w[key] for w in pack["where_to_fix"] for key in ("id", "name", "location", "machine")),
