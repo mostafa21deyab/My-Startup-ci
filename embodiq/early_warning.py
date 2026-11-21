@@ -18,8 +18,8 @@ Two methods, side by side on the same series:
 
 Warnings are for gradual known causes only (A fitting leak, C guide friction, a slow D compressor pressure drop):
 those slow strokes down for hours before fault 104. A sudden one (B, a fast D) or a random one (E) gives no trend
-to forecast. When a likely-causes model is set, a warning whose likely causes are named and none is gradual is not
-shown.
+to forecast. When a likely-causes model is set, a warning is not shown when its likely causes are named and none is
+gradual, or when the evidence is an unfamiliar pattern (no known cause fits, so no gradual one does).
 
 The forecaster seam: any object with `id`, `version`, `title` and `forecast(context, steps)`, which takes the stroke
 times on the step grid (most recent last) and returns `steps` rows of quantiles at LEVELS. Tests use a fake.
@@ -171,7 +171,8 @@ class Watcher:
 
     `forecaster`: the Chronos seam, or None for the straight-line trend alone. `threshold`: the chance within the
     horizon a Chronos warning needs. `likely_causes`: a likely-causes model (`name(history, source)`) to name the
-    likely cause of a warning; a warning whose named causes are all sudden or random is not shown. `sop`:
+    likely cause of a warning; a warning whose named causes are all sudden or random, or whose pattern is unfamiliar,
+    is not shown. `sop`:
     `sop(cause letter, station) -> {id, version, title} | None`, the approved SOP to plan for a likely cause."""
 
     def __init__(self, evidence_path, inference_path, forecaster=None, threshold=DEFAULT_THRESHOLD,
@@ -258,7 +259,7 @@ class Watcher:
                 payload = track["payload"] | {"closed_by": reason, "fault_machine_at": key,
                                               "fault_observation_id": observation_id if reason == "fault" else None}
                 self.store.update(track["open"], observation_id, payload, ended_at=at)
-        machine["points"], machine["tracks"], machine["causes"] = [], {}, None
+        machine["points"], machine["tracks"], machine["causes"], machine["unfamiliar"] = [], {}, None, False
 
     def _complete(self, source, machine):
         from .store import instant
@@ -286,9 +287,12 @@ class Watcher:
         tracks = machine["tracks"]
         if any(warns.values()) and self.likely_causes is not None:
             if not any(track["open"] is not None for track in tracks.values()):
-                machine["causes"] = self._likely_causes(source, pending["last"][0])
-            if machine["causes"] and not any(gradual(c["cause"]) for c in machine["causes"]):
-                warns = dict.fromkeys(warns, False)  # a sudden or random cause: no advance warning possible
+                machine["causes"], machine["unfamiliar"] = self._likely_causes(source, pending["last"][0])
+            if machine.get("unfamiliar") or machine["causes"] and not any(gradual(c["cause"])
+                                                                          for c in machine["causes"]):
+                # Unfamiliar (no known cause fits) or a sudden or random cause: no gradual known cause, so no
+                # advance warning is possible.
+                warns = dict.fromkeys(warns, False)
         causes = machine["causes"]
         named = next((c for c in causes or () if gradual(c["cause"])), None)
         payload = {"signal": SIGNAL, "unit": UNIT, "limit": TIMEOUT_MS, "value": machine["stroke"],
@@ -323,8 +327,12 @@ class Watcher:
 
     def _likely_causes(self, source, observation_id):
         from .likely_causes import history_from_evidence
+        """(likely causes, unfamiliar?) named from the evidence up to this observation; (None, False) without any."""
         history = history_from_evidence(self.db, source, observation_id)
-        return self.likely_causes.name(history, source)["causes"] if history else None
+        if not history:
+            return None, False
+        named = self.likely_causes.name(history, source)
+        return named["causes"], bool((named.get("unfamiliar") or {}).get("flag"))
 
 
 def monitor(evidence_path, inference_path, options, interval=0.25):
