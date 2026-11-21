@@ -383,15 +383,15 @@ def calibrate(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MA
 
 
 def failed_text(card, name="TSPulse"):
-    """Why a backend failed calibration, in one phrase, with its numbers."""
+    """Why a backend did not calibrate, in one phrase, with its numbers."""
     found = card["calibration"]
     best = (f"best {found['best_wrong_share']:g}% wrong over ≥{found['least']} pairs"
             if found["best_wrong_share"] is not None else f"fewer than {found['least']} calibration pairs")
-    return f"{name} similarity failed calibration ({best} vs {card['level']:.0%} target)"
+    return f"{name} similarity did not calibrate ({best} vs the {card['level']:.0%} wrong-match level)"
 
 
 def remember(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MATCH_LEVEL, fallback=FeatureBackend):
-    """Calibrate `chosen`; if it fails calibration (threshold 0: it would show no case match), calibrate the
+    """Calibrate `chosen`; if it does not calibrate (threshold 0: it would show no case match), calibrate the
     evidence-features fallback instead and record the failure on its card. The level is never relaxed."""
     memory = calibrate(chosen, incidents, seed, level)
     if isinstance(chosen, FeatureBackend) or memory.threshold > 0:
