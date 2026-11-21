@@ -30,6 +30,8 @@ LIMITS = {"lines": 12, "evidence": 8, "text": 600, "steps": 20}
 UNITS = r"packs/min|ms|bar|%"
 MEASURE = re.compile(rf"(\d+(?:\.\d+)?)\s*({UNITS})(?![A-Za-z])")
 FAILURES = {letter: cause.failure.lower() for letter, cause in KNOWN_CAUSES.items()}
+INFERENCE = "not a confirmed cause"
+INFERENCE_LINE = "An inference from the evidence, not a confirmed cause."
 CHECKS = {"sections": "sections", "evidence_ids": "citations", "numbers_units_ids": "numbers, units and IDs",
           "components": "components", "known_causes": "causes", "confidence_labelled": "confidence level",
           "no_causal_wording": "wording", "sop": "SOP", "steps": "steps", "safety_steps": "safety steps"}
@@ -173,6 +175,10 @@ def assemble(answer, pack, model):
         mine = {"id": section["id"], "heading": section["heading"],
                 "lines": [{"text": line["text"], "evidence": list(line["evidence"])}
                           for line in answer[KEYS[section["id"]]]]}
+        if section["id"] == "likely-causes" and not any(INFERENCE in line["text"] for line in mine["lines"]):
+            # Code owns this line like the headings (ADR 0001): likely causes are always marked as an inference,
+            # whether or not the model said so (Gemma often leaves it out).
+            mine["lines"].append({"text": INFERENCE_LINE, "evidence": section["lines"][-1]["evidence"]})
         if section["id"] == "checklist":
             mine["steps"] = [{"id": s["id"], "section": sop.get(s["id"], {}).get("section"),
                               "instruction": s["instruction"], "safety": sop.get(s["id"], {}).get("safety", False)}

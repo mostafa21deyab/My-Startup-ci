@@ -117,6 +117,17 @@ def test_a_correct_model_answer_is_shown_labelled_as_model_written(air_leak):
     assert record["score"]["passes"], record["score"]
 
 
+def test_likely_causes_are_always_marked_as_an_inference(air_leak):
+    def terse(result, view):
+        result["likely_causes"] = [{"text": f"{view['likely_causes']['configured_text']}", "evidence": [1]},
+                                   {"text": view["likely_causes"]["measured"]["text"], "evidence": [1]},
+                                   {"text": "Pusher P1 · fitting leak", "evidence": [1]}]
+    shown = writer.write(air_leak, Fake(tampered(terse)), timeout=5)["explanation"]
+    [likely] = [s for s in shown["sections"] if s["id"] == "likely-causes"]
+    assert shown["writer"] == "model"
+    assert [line["text"] for line in likely["lines"]][-1] == "An inference from the evidence, not a confirmed cause."
+
+
 def tampered(change):
     def answer(view):
         result = worded(view)
