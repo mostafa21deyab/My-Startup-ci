@@ -138,7 +138,7 @@ The short list of physical causes the evidence supports for one incident episode
 _Avoid_: Diagnosis, root cause
 
 **Confidence level**:
-The stated chance that the true known cause is in the likely causes, such as 90%, held on incidents like the training ones. A higher level lists more causes. It is a setting, not how sure Embodiq is about one episode.
+The stated chance that the true known cause is in the likely causes, such as 90%, held on incidents like the training ones. A higher level lists more causes. It is a setting, not how sure Embodiq is about one episode. The measured confidence level is how often the list held the true cause on held-out incidents, stated with its count and interval. Always say which one is meant.
 _Avoid_: Coverage (for this setting; coverage is about collection), accuracy, certainty
 
 **Unfamiliar pattern**:
@@ -152,6 +152,12 @@ _Avoid_: Alarm, prediction
 **Incident explanation**:
 A plain-language account of one incident episode, in the team's chosen language, written only from its evidence, likely causes and incident checklist. Every statement cites evidence; it adds no facts of its own.
 _Avoid_: Diagnosis, AI answer
+
+**Evidence pack**:
+Everything an incident explanation may say about one incident episode, fixed when it is built: key observations with their evidence IDs, deviations, likely causes, where to fix, and the incident checklist. It holds only what was known when the fault was reported. An explanation that states anything not in it is rejected.
+
+**Machine map**:
+Static configuration that names each component a known cause can hit and where to find it on the machine, such as "fitting P1-F2, behind guard door 2". It is the same whatever fault occurs.
 
 **Confirmed cause**:
 The physical cause or causes, and the fix, that a named member of the response team recorded after the machine was checked or fixed. It is a human record and may differ from the likely causes; incident resolution does not require one. A mistaken one is corrected by a new linked record, never overwritten.

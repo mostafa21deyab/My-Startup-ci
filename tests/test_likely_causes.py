@@ -340,7 +340,8 @@ ENDPOINTS = {station: f"opc.tcp://127.0.0.1:4851/embodiq/{station}/" for station
 
 
 def catalog(path, status):
-    """The demo's fictional generic first-checks SOPs on the recorded endpoints, every one with `status`."""
+    """The demo's fictional SOPs (the generic first-checks one among them) on the recorded endpoints, every one with
+    `status`."""
     data = procedure_catalog(ENDPOINTS)
     for item in data["procedures"]:
         item["status"] = status
@@ -374,9 +375,10 @@ def test_an_unfamiliar_pattern_shows_generic_first_checks_from_the_approved_sop_
         named = get(url, f"/api/incidents/{incident['id']}")["likely_causes"]
     assert named["unfamiliar"]["flag"] is True and named["causes"] == []
     sop = named["unfamiliar"]["first_checks"]
-    assert sop["id"] == "generic-first-checks-sealer"
-    assert sop["title"] == "Generic first checks for a pneumatic transfer timeout"
-    assert [step["id"] for step in sop["steps"]][:2] == ["lockout", "air-supply"]
+    # The one generic first-checks SOP: tagged {"first_checks": true}, the evidence pack's fallback too.
+    assert (sop["id"], sop["version"], sop["language"]) == ("fiktiv-erstpruefung", "1.0", "de")
+    assert sop["title"] == "FIKTIV: Erstprüfung nach Störung an einer Pneumatikstation"
+    assert [step["id"] for step in sop["steps"]][:2] == ["sicher-stillsetzen", "meldung"]
     with board(tmp_path / "withdrawn", model_dir, valve_sticking(), "withdrawn") as (url, incident):
         named = get(url, f"/api/incidents/{incident['id']}")["likely_causes"]
     assert named["unfamiliar"]["flag"] is True and named["unfamiliar"]["first_checks"] is None

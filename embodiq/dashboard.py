@@ -46,7 +46,7 @@ def evidence_id(identifier):
 
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
                 investigation_config=None, live_areas=None, truth_path=None, baseline=None, inference_path=None,
-                likely_causes=None, health=None, early_warning=None):
+                likely_causes=None, health=None, early_warning=None, explanations=False):
     """`truth_path`: the packaging demo's injected-fault truth store. Only the scorecard reads it, and only after
     the run ended; until then /scorecard and /api/scorecard answer like an unknown route.
     `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
@@ -55,9 +55,12 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     `likely_causes`: {"model": trained model directory, "confidence_level": 0.9} names the likely causes of each
     fault incident episode on a server thread (`embodiq.likely_causes`), stored in the same inference store. An
     unfamiliar pattern shows the approved generic first-checks SOP from the procedure catalog, when one applies.
-    `early_warning`: {"forecaster": Chronos or None (straight-line trend only), "threshold": 0.5, "sop": callable}
+    `early_warning`: {"forecaster": Chronos or None (straight-line trend only), "threshold": 0.5, "sop": callable
+    (default: the procedure catalog's SOP-by-tag lookup, `explanation.planned_sop`)}
     forecasts fault 104 on the pneumatic stations on a server thread (`embodiq.early_warning`); it names the likely
-    cause with the likely-causes model when that is set."""
+    cause with the likely-causes model when that is set.
+    `explanations`: build each fault incident episode's evidence pack on a server thread (`embodiq.explanation`);
+    the incident detail then carries it and its template explanation."""
     inference_path = inference_path or str(path) + ".inferences.sqlite"
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
@@ -78,7 +81,15 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     from . import early_warning as warning
     if early_warning is not None:
         options = {key: early_warning[key] for key in ("forecaster", "threshold", "sop") if key in early_warning}
+        if "sop" not in options and procedure_catalog is not None:
+            from .explanation import planned_sop
+            options["sop"] = planned_sop(procedure_catalog)  # the SOP-by-tag lookup of the incident explanation
         monitors.append(warning.monitor(path, inference_path, options | {"likely_causes": namer and model}))
+    explainer = None
+    if explanations:
+        from .explanation import Explainer, Worker as ExplainerWorker
+        explainer = ExplainerWorker(Explainer(workflow, path, inference_path, likely_causes=bool(likely_causes),
+                                              baseline=bool(baseline), early_warning=early_warning is not None))
     write_token = secrets.token_urlsafe(32)
 
     def live(params, areas):
@@ -329,6 +340,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                 monitor.close()
             if namer:
                 namer.close()
+            if explainer:
+                explainer.close()
             watch.close()
             investigations.close()
             super().server_close()
@@ -343,6 +356,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
         monitor.thread.start()
     if namer:
         namer.thread.start()
+    if explainer:
+        explainer.thread.start()
     return server
 
 

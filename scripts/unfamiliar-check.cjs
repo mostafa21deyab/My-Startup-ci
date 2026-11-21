@@ -17,9 +17,9 @@ run(async (browser, [approved, first, withdrawn, second, known, third]) => {
     let text = await section.innerText();
     assert.match(text, /^Unfamiliar pattern/);
     assert.match(text, /The evidence fits no known cause/);
-    assert.match(text, /Generic first checks · Generic first checks for a pneumatic transfer timeout/);
-    assert.match(text, /Approved SOP generic-first-checks-sealer v1\.0/);
-    assert.match(text, /FICTIONAL DEMO: make the station safe first/);
+    assert.match(text, /Generic first checks · FIKTIV: Erstprüfung nach Störung an einer Pneumatikstation/);
+    assert.match(text, /Approved SOP fiktiv-erstpruefung v1\.0/);
+    assert.match(text, /SICHERHEIT: Zelle am Hauptschalter stillsetzen/);
     assert.doesNotMatch(text, /Likely causes · confidence level/, 'no known cause is listed');
     assert.equal(await section.locator('.first-checks li').count(), 6);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no horizontal scroll');

@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from embodiq import machine_map
+from embodiq.explanation import score
 from embodiq.fault_scenarios import load_scenario
 from embodiq.likely_causes import train
 from embodiq.truth import read_run
@@ -44,7 +46,11 @@ MACHINE_IDS = re.compile(r"(conveyor C1|Pusher P1|sealer S1|robot R1)")  # machi
 
 
 def truth_shown(text, scenario):
-    """The pieces of the injected-fault truth found in `text`."""
+    """The pieces of the injected-fault truth found in `text`. The machine map's component names and locations are
+    left out: like each station's known-cause list, the map is static config naming every component a known cause
+    can hit, the same whatever was injected. Where to fix is checked separately to follow the shown likely causes."""
+    for entry in machine_map.all_text():
+        text = re.sub(re.escape(entry), "", text, flags=re.IGNORECASE)
     words = {scenario["name"], scenario["title"].lower(), *TRUTH_KEYS,
              *(fault["component"].lower() for fault in scenario["faults"]),
              *(fault["component"].split()[-1].lower() for fault in scenario["faults"])}
@@ -241,6 +247,22 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     assert re.search(r"^Chronos early warning (on: Chronos-Bolt tiny|off, straight-line trend only: )", log, re.M)
     assert "likelyCausesSection" in shown["/workspace.js"]
 
+    # The incident explanation (template) words the episode's evidence pack: where to fix is the machine map's
+    # component for each shown likely cause, and the checklist is the approved SOP found by its tags, steps verbatim.
+    pack = detail["evidence_pack"]
+    assert [w["id"] for w in pack["where_to_fix"]] == [
+        machine_map.component(c["station"], c["cause"])["id"] for c in pack["likely_causes"]["causes"]
+        if machine_map.component(c["station"], c["cause"])]
+    assert "P1-F2" in [w["id"] for w in pack["where_to_fix"]]
+    top, procedure = pack["where_to_fix"][0], pack["procedure"]
+    assert procedure["match"] == "tag" and procedure["tag"] == {"known_cause": top["cause"], "component": top["id"]}
+    assert procedure["id"].startswith("fiktiv-p-") and procedure["id"] != "fiktiv-p-verschraubung" or (
+        procedure["version"] == "1.1")  # never the withdrawn 1.0
+    assert detail["explanation"]["writer"] == "template" and detail["explanation"]["pack_id"] == pack["id"]
+    assert f"  Incident explanation (template): where to fix: {top['name']}, {top['location']}" in log
+    safety = sum(step["safety"] for step in procedure["steps"])
+    assert f"Checklist: approved SOP {procedure['id']} {procedure['version']}, {safety} safety steps verbatim." in log
+
     # The injected-fault truth is never shown while the run is live, and never stored with evidence, workflow or
     # inference data.
     assert live_while_checked, "the checks must run while the run is still live"
@@ -340,7 +362,8 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
             live_while_checked = "Run ended" not in output.read_text()
             wait_for(output, process, "Run ended", 120)
             incidents, card = get(url, "/api/incidents")["incidents"], get(url, "/api/scorecard")
-            named = {i["id"]: get(url, f"/api/incidents/{i['id']}")["likely_causes"] for i in incidents}
+            details = {i["id"]: get(url, f"/api/incidents/{i['id']}") for i in incidents}
+            named = {key: detail["likely_causes"] for key, detail in details.items()}
             wait_for(output, process, "Demo stopped", 60)
             _, errors = process.communicate(timeout=30)
         finally:
@@ -378,6 +401,10 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
     assert all(named[i["id"]] for i in faults)
     pusher = [[c["cause"] for c in named[i["id"]]["causes"]] for i in faults if i["source"] == "pusher-sim"]
     assert pusher[0] != pusher[1], pusher
+
+    # Every episode's template explanation passes the checks #54's local-model wording is scored on.
+    scores = [score(details[i["id"]]["explanation"], details[i["id"]]["evidence_pack"]) for i in faults]
+    assert [s["passed"] for s in scores] == [s["total"] for s in scores], scores
     assert log.count("An inference from the evidence, not a confirmed cause.") == 6
 
     # The truth: all five causes, the unfamiliar one (E) twice, each repaired by maintenance after its stop.
@@ -401,10 +428,10 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
     assert len(unfamiliar) == 2 and all(n["causes"] == [] for n in unfamiliar)
     for check in (n["unfamiliar"] for n in unfamiliar):
         assert check["label"] == "Unfamiliar pattern"
-        assert check["first_checks"]["title"] == "Generic first checks for a pneumatic transfer timeout"
-        assert check["first_checks"]["id"].startswith("generic-first-checks") and check["first_checks"]["steps"]
+        assert check["first_checks"]["title"] == "FIKTIV: Erstprüfung nach Störung an einer Pneumatikstation"
+        assert check["first_checks"]["id"] == "fiktiv-erstpruefung" and check["first_checks"]["steps"]
     assert log.count("Unfamiliar pattern: the evidence fits no known cause, so none is named. Generic first "
-                     "checks: Generic first checks for a pneumatic transfer timeout.") == 2
+                     "checks: FIKTIV: Erstprüfung nach Störung an einer Pneumatikstation.") == 2
     [causes] = [s for s in card["sections"] if s["id"] == "likely-causes"]
     rows = {row["fault"]: row for row in causes["rows"]}
     assert [rows[f]["result"] for f in ("E1", "E2")] == ["Unfamiliar pattern caught"] * 2

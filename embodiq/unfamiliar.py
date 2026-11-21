@@ -33,7 +33,6 @@ ALPHA = 0.01  # at most 1% of incidents of known causes flagged unfamiliar by mi
 QUANTILES = 101  # quantile grid kept per number
 WEIGHT = 10.0  # distance per station-state difference: above the most all the numbers can add (about 5)
 FILE = "unfamiliar.npz"
-GENERIC_SOP = "generic-first-checks"  # id prefix of the approved generic first-checks SOP in the procedure catalog
 
 
 def extra(history, source, at):
@@ -158,12 +157,12 @@ def view(payload):
 
 
 def first_checks(procedures):
-    """The approved generic first-checks SOP among an incident's applicable procedures, with its steps, or None."""
-    for item in procedures or ():
-        if item.get("status") == "approved" and str(item.get("id", "")).startswith(GENERIC_SOP):
-            return {"id": item["id"], "version": item["version"], "title": item["title"],
-                    "source": item["source"], "steps": item["steps"]}
-    return None
+    """The approved generic first-checks SOP (tagged `{"first_checks": true}`, the same one the incident explanation's
+    tag lookup falls back to) among an incident's applicable procedures, with its steps, or None."""
+    from .procedures import FIRST_CHECKS, tagged
+    item = tagged(procedures or (), FIRST_CHECKS)
+    return item and {"id": item["id"], "version": item["version"], "title": item["title"],
+                     "language": item.get("language"), "source": item["source"], "steps": item["steps"]}
 
 
 def card(check, measures, baseline=None):

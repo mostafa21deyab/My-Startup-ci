@@ -4,7 +4,12 @@
 const assert = require('node:assert/strict');
 
 // Causal wording and arrows, then the glossary's Avoid words (docs/GLOSSARY.md), as case-insensitive whole words.
-const AVOID = ['down', 'broken', 'offline', 'backfill', 'recovered data', 'explanation', 'diagnosis',
+// "explanation" stays banned here on purpose: Live and Investigate show observations only, and the glossary's
+// Observation entry avoids calling them an explanation. The incident explanation (#53) is an inference built from
+// an evidence pack; it is shown only in the incident workspace, which this guard does not run on. That panel is
+// held to the causal-wording rule alone (`causal` below, used by scripts/explanation-check.cjs).
+const CAUSAL = [/caused/i, /because/i, /root cause/i, /\bdiagnos[ei]s\b/i, /→/, /←/, /⇒/, /->/];
+const AVOID =['down', 'broken', 'offline', 'backfill', 'recovered data', 'explanation', 'diagnosis',
                'machine control', 'generated sop', 'new sop', 'observed fact', 'guaranteed outcome', 'resolution'];
 const BANNED = [/caused/i, /because/i, /root cause/i, /→/, /←/, /⇒/,
                 ...AVOID.map(word => new RegExp('\\b' + word.replace(/ /g, '\\s+') + '\\b', 'i'))];
@@ -78,4 +83,9 @@ async function guard(page) {
   assert.equal(problems.join('\n'), '', where);
 }
 
-module.exports = {guard};
+// The causal-wording rule alone, for text an inference shows: the words in `text` that read as a cause.
+function causal(text) {
+  return CAUSAL.filter(word => word.test(text)).map(String);
+}
+
+module.exports = {guard, causal};

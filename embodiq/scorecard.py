@@ -223,7 +223,7 @@ def likely_causes_section(run):
                      "trained": "Yes" if trained else "No (unfamiliar)",
                      "incident_episode": incident["id"] if incident else None,
                      "likely_causes": None if not view else "Unfamiliar pattern" if flagged else
-                     "; ".join(c["name"] for c in view["causes"]),
+                     "; ".join(c["name"] for c in view["causes"]) or "None reach the confidence level",
                      "set_size": len(letters) if view else None,
                      "unfamiliar": None if not view else "Yes" if flagged else "No",
                      "baseline": None if not view else "Yes" if baseline_flag(view) else "No",

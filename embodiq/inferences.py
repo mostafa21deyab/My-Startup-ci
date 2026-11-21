@@ -170,3 +170,14 @@ def evaluated_up_to(path, consumer_id):
             return 0
         row = db.execute("SELECT observation_id FROM consumers WHERE id=?", (consumer_id,)).fetchone()
     return row[0] if row else 0
+
+
+def consumer_state(path, consumer_id):
+    """(last observation id judged, state) of a consumer, read-only; (0, {}) before it judged any."""
+    if path is None or not Path(path).exists():
+        return 0, {}
+    with closing(connect_readonly(path)) as db:
+        if not has_table(db, "consumers"):
+            return 0, {}
+        row = db.execute("SELECT observation_id, state_json FROM consumers WHERE id=?", (consumer_id,)).fetchone()
+    return (row[0], json.loads(row[1])) if row else (0, {})

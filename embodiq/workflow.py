@@ -150,6 +150,10 @@ class Workflow:
                         recipient TEXT NOT NULL, payload TEXT NOT NULL, version INTEGER NOT NULL,
                         UNIQUE(incident_id,recipient)
                     );
+                    CREATE TABLE IF NOT EXISTS evidence_packs (
+                        incident_id TEXT PRIMARY KEY REFERENCES incidents(id), pack_id TEXT NOT NULL,
+                        payload TEXT NOT NULL, built_at TEXT NOT NULL
+                    );
                 """ + confirmed_causes.SCHEMA)
                 db.execute("BEGIN IMMEDIATE")
             try:
@@ -199,7 +203,28 @@ class Workflow:
             records = confirmed_causes.history(db, identifier)
             result["confirmed_cause"] = confirmed_causes.current(records)
             result["confirmed_cause_history"] = records
+            result["evidence_pack"] = self.evidence_pack(db, identifier)
+            # The incident explanation: a fixed template's wording of the evidence pack (#53).
+            from .explanation import template
+            result["explanation"] = template(result["evidence_pack"]) if result["evidence_pack"] else None
             return result
+
+    @staticmethod
+    def evidence_pack(db, identifier):
+        """The incident episode's evidence pack, or None (not built yet, or an older workflow file)."""
+        if not db.execute("SELECT name FROM sqlite_master WHERE name='evidence_packs'").fetchone():
+            return None
+        row = db.execute("SELECT payload FROM evidence_packs WHERE incident_id=?", (identifier,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def evidence_pack_ids(self):
+        """The incident ids that have an evidence pack."""
+        if not self.path.exists():
+            return set()
+        with self.connection() as db:
+            if not db.execute("SELECT name FROM sqlite_master WHERE name='evidence_packs'").fetchone():
+                return set()
+            return {row[0] for row in db.execute("SELECT incident_id FROM evidence_packs")}
 
     def confirmed_cause_history(self, identifier):
         """Every confirmed-cause record of an incident, oldest first (corrections link to what they correct)."""

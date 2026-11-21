@@ -12,9 +12,9 @@ the run ends (when playback ends, or on Ctrl-C).
 """
 
 import asyncio
+import json
 from contextlib import AsyncExitStack, ExitStack
 from datetime import datetime, timedelta, timezone
-import json
 from pathlib import Path
 import tempfile
 from threading import Event, Thread
@@ -55,14 +55,16 @@ def workspace(endpoints):
                        for station, endpoint in endpoints.items()]}
 
 
+CATALOG = Path(__file__).resolve().parent.parent / "examples" / "procedures.packaging.json"
+
+
 def procedure_catalog(endpoints):
-    """The demo's fictional approved procedures (the generic first checks per pneumatic station), on this run's
-    endpoints."""
-    catalog = json.loads((Path(__file__).resolve().parent.parent / "examples" / "procedures.packaging.json")
-                         .read_text())
-    by_source = {STATIONS[station]["source"]: endpoint for station, endpoint in endpoints.items()}
+    """The fictional demo SOP catalog (German, tagged by known cause and component), with each station's endpoint
+    for this run filled in: `{pusher}` in an applicability endpoint becomes the pusher's."""
+    catalog = json.loads(CATALOG.read_text())
     for item in catalog["procedures"]:
-        item["applicability"]["endpoint"] = by_source[item["applicability"]["source"]]
+        for asset in item["applicability"].get("assets", [item["applicability"]]):
+            asset["endpoint"] = asset["endpoint"].format(**endpoints)
     return catalog
 
 
@@ -121,13 +123,27 @@ def likely_causes_line(url, incident):
         steps = f" Generic first checks: {sop['title']}." if sop else " No generic first-checks SOP applies."
         return (f"  {station} · {check['label']}: the evidence fits no known cause, so none is named.{steps} "
                 "An inference from the evidence, not a confirmed cause.")
-    causes = "; ".join(cause["name"] for cause in named["causes"])
+    causes = "; ".join(cause["name"] for cause in named["causes"]) or "no known cause reaches this confidence level"
     hint = "".join(f" {sensor['text']}" for sensor in named.get("separating_sensors", ()))
     measured = named.get("measured")
     held = (f" Measured {measured['covered']:g}% on {measured['incidents']} held-out generated incidents."
             if measured else "")
     return (f"  {station} · {named['label']}: {causes}.{hint}{held} "
             "An inference from the evidence, not a confirmed cause.")
+
+
+def explanation_line(url, incident):
+    """Where to fix and the incident checklist the incident explanation shows, as one line, or None while its
+    evidence pack is not built yet."""
+    pack = request(url, f"/api/incidents/{incident['id']}").get("evidence_pack")
+    if not pack:
+        return None
+    where = "; ".join(f"{w['name']}, {w['location']}" for w in pack["where_to_fix"]) or "no component named"
+    procedure = pack["procedure"]
+    checklist = (f"approved SOP {procedure['id']} {procedure['version']}, "
+                 f"{sum(step['safety'] for step in procedure['steps'])} safety steps verbatim" if procedure
+                 else "procedure needed")
+    return f"  Incident explanation (template): where to fix: {where}. Checklist: {checklist}."
 
 
 async def narrate(url, events, until, wait, likely_causes=False):
@@ -196,6 +212,12 @@ async def narrate(url, events, until, wait, likely_causes=False):
                 await until(lambda: lines.append(likely_causes_line(url, incident)) or lines[-1],
                             f"likely causes for {label}", 20)
                 print(lines[-1], flush=True)
+        for source in sources:
+            incident = fault_episodes(url)[source][expected[source] - 1]
+            lines = []
+            await until(lambda: lines.append(explanation_line(url, incident)) or lines[-1],
+                        f"the incident explanation for {label}", 30)
+            print(lines[-1], flush=True)
 
 
 def stops(samples):
@@ -261,8 +283,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
     broker_port = free_port()
     broker = f"127.0.0.1:{broker_port}"
     endpoints = {station: f"opc.tcp://127.0.0.1:{free_port()}/embodiq/{station}/" for station in STATIONS}
-    catalog = procedure_catalog(endpoints)
-    (directory / "procedures.json").write_text(json.dumps(catalog, indent=2))
+    catalog = directory / "procedures.json"  # the fictional demo SOPs, bound to this run's endpoints
+    catalog.write_text(json.dumps(procedure_catalog(endpoints), ensure_ascii=False, indent=1))
     with ExitStack() as sync_stack:
         broker_log = sync_stack.enter_context((directory / "mosquitto.log").open("w"))
         recorder_log = sync_stack.enter_context((directory / "recorder.log").open("w"))
@@ -278,9 +300,9 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                                  investigation_config={}, live_areas=areas(),
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(),
                                  inference_path=directory / "inferences.sqlite", likely_causes=named,
-                                 procedure_catalog=directory / "procedures.json",
-                                 health=health_model(),
-                                 early_warning={"forecaster": forecaster(), "threshold": warning_threshold})
+                                 procedure_catalog=catalog, health=health_model(),
+                                 early_warning={"forecaster": forecaster(), "threshold": warning_threshold},
+                                 explanations=True)
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}"
