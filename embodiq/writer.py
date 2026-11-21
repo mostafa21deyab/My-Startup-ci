@@ -39,6 +39,7 @@ MEASURES = {"en": re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(packs/min|ms|bar|%)(
             "de": re.compile(r"(?<![\d.,])(\d+(?:,\d+)?)\s*(Packungen/min|packs/min|ms|bar|%)(?![^\W\d_])")}
 INFERENCE = {"en": "not a confirmed cause", "de": "keine bestätigte Ursache"}
 INFERENCE_LINE = "An inference from the evidence, not a confirmed cause."
+PLAIN_WORD = re.compile(r"[a-zäöüß]+(?:-[a-zäöüß]+)+")
 
 MESSAGES = {
     "en": {
@@ -135,8 +136,8 @@ CAUSAL_WORDS = {"en": '"because", "caused", "due to", "root cause" or "diagnosis
                       '"caused", "due to", "root cause" or "diagnosis")'}
 
 
-def _say(language, key, **parts):
-    return MESSAGES[language][key].format(**parts)
+def _say(language, message, **parts):
+    return MESSAGES[language][message].format(**parts)
 
 
 def _across(pack, language):
@@ -229,9 +230,9 @@ def schema(pack):
 # ---- From the answer to an explanation ----------------------------------------------------------------------------
 
 class Rejected(ValueError):
-    def __init__(self, failed, key, **parts):
-        super().__init__(key)
-        self.failed, self.key, self.parts = failed, key, parts
+    def __init__(self, failed, message, **parts):
+        super().__init__(message)
+        self.failed, self.key, self.parts = failed, message, parts
 
     def reason(self, language):
         return _say(language, self.key, **self.parts)
@@ -369,7 +370,9 @@ def check(explanation, pack, language=DEFAULT_LANGUAGE):
         original = convert(approved["instruction"], procedure.get("language"), language)
         numbers = {t for t in TOKENS[language].findall(original) if t[0].isdigit()}
         own = known | {"numbers": known["numbers"] | numbers}
-        found += [t for t in unsupported(step["instruction"], pack, language, own) if t not in found]
+        # A plain hyphenated word in a phrased step ("hand-tight") is a word, not an ID: only lower-case letters.
+        found += [t for t in unsupported(step["instruction"], pack, language, own)
+                  if t not in found and not PLAIN_WORD.fullmatch(t)]
         pairs += sorted(_pairs(step["instruction"], language) - _pairs(original, language) - _pack_pairs(
             pack, language) - set(pairs))
         if not (numbers <= set(TOKENS[language].findall(step["instruction"]))

@@ -173,6 +173,19 @@ def test_quoting_the_incident_location_from_the_pack_is_allowed(air_leak, langua
     assert record["check"] == {"passes": True, "failures": []}, record["check"]
 
 
+@pytest.mark.parametrize("language, reason", [("en", "section likely_causes is not a list of cited lines"),
+                                              ("de", "Abschnitt likely_causes ist keine Liste belegter Zeilen")])
+def test_an_empty_section_falls_back_to_the_template_and_says_which(air_leak, language, reason):
+    """Found on the real-model bench (Qwen): a section that is not a list of cited lines crashed the writer."""
+    def empty(view):
+        result = (worded_de if language == "de" else __import__("test_model_explanation").worded)(view)
+        result["likely_causes"] = []
+        return result
+    shown = writer.write(air_leak, Fake(empty), timeout=5, language=language)["explanation"]
+    assert shown["writer"] == "template" and shown["fallback"]["failed"] == ["schema"]
+    assert reason in shown["fallback"]["reason"]
+
+
 def test_a_model_runtime_failure_in_german_says_so_in_german(air_leak):
     from embodiq.local_model import LocalModelError
 
@@ -310,3 +323,24 @@ def test_a_translated_safety_step_must_keep_the_approved_numbers_and_units(air_l
         return result
     shown = writer.write(air_leak, Fake(invented_step), timeout=5)["explanation"]
     assert shown["writer"] == "template" and "12" in shown["fallback"]["reason"]
+
+    def other_part(view):
+        result = translated(view)
+        result["steps"][2]["instruction"] += " Then check guide P1-G1."
+        return result
+    shown = writer.write(air_leak, Fake(other_part), timeout=5)["explanation"]
+    assert shown["writer"] == "template" and "P1-G1" in shown["fallback"]["reason"]
+
+
+def test_a_phrased_step_may_use_plain_hyphenated_words(air_leak):
+    """Found on the real-model bench (Gemma, English steps from the German SOP): "hand-tight" and "re-switching"
+    are plain English words, not IDs. In a phrased step only lower-case letter words pass this way; IDs with digits
+    or capitals are still checked, and the explanation's own lines keep the stricter rule."""
+    def hyphenated(view):
+        result = translated(view)
+        result["steps"][0]["instruction"] = result["steps"][0]["instruction"].replace(
+            "lock it against restart", "secure it against re-switching")
+        result["steps"][2]["instruction"] = result["steps"][2]["instruction"].replace("by hand", "hand-tight")
+        return result
+    record = writer.write(air_leak, Fake(hyphenated), timeout=5)
+    assert record["check"] == {"passes": True, "failures": []}, record["check"]

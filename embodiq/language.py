@@ -127,8 +127,14 @@ PATTERNS = [
     (r"Chronos median (?P<median>~[\d.]+ h|> [\d.]+ h) \(10–90%: (?P<low>.+?) to (?P<high>.+?)\)(?P<rest>.*)",
      "Chronos-Median {median} (10–90 %: {low} bis {high}){rest}"),
     (r", chance within (?P<n1>[\d.]+) h (?P<n2>\d+)%", ", Wahrscheinlichkeit innerhalb von {n1} h {n2} %"),
+    (r"The evidence fits no known cause \(outlier p-value (?P<n1>[\d.]+), not a probability: the share of "
+     r"known-cause calibration incidents at least this far out, below (?P<n2>[\d.]+)\)\. Embodiq has no basis to "
+     r"name a cause; it does not mean the cause is new\.",
+     "Die Evidenz passt zu keiner bekannten Ursache (Ausreißer p-Wert {n1}, keine Wahrscheinlichkeit: der Anteil "
+     "der Kalibrierstörungen mit bekannter Ursache, die mindestens so weit außen liegen, unter {n2}). Embodiq hat "
+     "keine Grundlage, eine Ursache zu nennen; das heißt nicht, dass die Ursache neu ist."),
     (r"The evidence fits no known cause \(outlier p-value (?P<n1>[\d.]+), below (?P<n2>[\d.]+)\)\. Embodiq has no "
-     r"basis to name a cause; it does not mean the cause is new\.",
+     r"basis to name a cause; it does not mean the cause is new\.",  # packs built before the p-value gloss
      "Die Evidenz passt zu keiner bekannten Ursache (Ausreißer p-Wert {n1}, unter {n2}). Embodiq hat keine "
      "Grundlage, eine Ursache zu nennen; das heißt nicht, dass die Ursache neu ist."),
     (r"Same pattern returned (?P<n1>[\d.]+) machine hours after case #(?P<n2>\d+)'s fix: the fix may not have "
