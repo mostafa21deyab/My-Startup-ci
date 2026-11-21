@@ -301,6 +301,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                 elif route.startswith("/api/incidents/") and route.endswith("/confirmed-cause"):
                     payload = workflow.correct_confirmed_cause(
                         route.removeprefix("/api/incidents/").removesuffix("/confirmed-cause"), body)
+                elif route.startswith("/api/incidents/") and route.endswith("/questions"):
+                    payload = investigations.ask(route.removeprefix("/api/incidents/").removesuffix("/questions"), body)
                 elif route.startswith("/api/incidents/") and route.endswith("/investigations"):
                     payload = investigations.start(route.removeprefix("/api/incidents/").removesuffix("/investigations"), body)
                 elif route.startswith("/api/notifications/") and route.endswith("/read"):

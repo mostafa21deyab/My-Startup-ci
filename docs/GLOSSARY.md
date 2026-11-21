@@ -168,6 +168,13 @@ Everything an incident explanation may say about one incident episode, fixed whe
 The fixed template's incident explanation, shown when the local model's text fails the check against the evidence pack or the model gives no answer. It is labelled as a fallback and says why; the rejected text is never shown. The template is also the yardstick the model's text is scored against.
 _Avoid_: Default answer, error message
 
+**Follow-up answer**:
+The answer to one question a person asks about an incident episode under its incident explanation. It draws only on the episode's evidence pack, cites evidence like the explanation, and passes the same check. With no support in the pack it says "not in the evidence".
+
+**Retrieval fallback**:
+The evidence pack's own lines and SOP steps that share words with a follow-up question, shown when the local model's answer fails the check or the model gives no answer. It is labelled as a fallback and says why; the rejected answer is never shown. It is also the yardstick model answers are scored against.
+_Avoid_: Search result, default answer
+
 **Machine map**:
 Static configuration that names each component a known cause can hit and where to find it on the machine, such as "fitting P1-F2, behind guard door 2". It is the same whatever fault occurs.
 
