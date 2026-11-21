@@ -140,6 +140,18 @@ def test_a_number_only_the_question_holds_is_rejected(air_leak):
     assert shown["answerer"] == "retrieval" and "900" in shown["fallback"]["reason"]
 
 
+def test_bracketed_citations_in_the_text_become_citations(air_leak):
+    """Gemma writes "[14]" in its lines. A bracket of pack evidence IDs is a citation, not a stated number: code
+    moves it to the line's citations. A bracket with an ID outside the pack stays in the text and is rejected."""
+    cited = [{"text": "Pusher P1 reported fault code 104 [1, 3].", "evidence": [1]}]
+    shown = follow_up.answer(air_leak, "What fault code?", Fake(answering(cited)), timeout=5)["shown"]
+    assert shown["answerer"] == "model"
+    assert shown["lines"] == [{"text": "Pusher P1 reported fault code 104.", "evidence": [1, 3]}]
+    outside = [{"text": "Pusher P1 reported fault code 104 [42].", "evidence": [1]}]
+    shown = follow_up.answer(air_leak, "What fault code?", Fake(answering(outside)), timeout=5)["shown"]
+    assert shown["answerer"] == "retrieval" and "42" in shown["fallback"]["reason"]
+
+
 @pytest.mark.parametrize("reply, reason", [
     ("not json", "not JSON"),
     ({"status": "answered", "lines": [], "steps": []}, "at least one cited line"),

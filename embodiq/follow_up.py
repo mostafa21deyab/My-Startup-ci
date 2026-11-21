@@ -313,6 +313,28 @@ def check(answer, pack, question):
 
 # ---- Answering ----------------------------------------------------------------------------------------------------
 
+BRACKET = re.compile(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]")
+
+
+def cited(lines, pack):
+    """The model's lines with bracketed evidence IDs in the text ("... 1004.5 ms [14].", a habit of Gemma's) moved
+    to the line's citations, when every ID in the bracket is the pack's. Any other bracket stays in the text, where
+    the check rejects its numbers."""
+    ids = {e["id"] for e in pack["evidence"]}
+    result = []
+    for line in lines:
+        evidence = list(line["evidence"])
+
+        def move(match):
+            found = [int(i) for i in re.split(r"\s*,\s*", match.group(1))]
+            if not set(found) <= ids:
+                return match.group(0)
+            evidence.extend(i for i in found if i not in evidence)
+            return ""
+        result.append({"text": BRACKET.sub(move, line["text"]).strip(), "evidence": evidence})
+    return result
+
+
 def answer(pack, question, model=None, *, timeout, max_tokens=MAX_TOKENS, unavailable=None):
     """Answer one follow-up question from the evidence pack. `model`: the local model seam, or None (off).
     `unavailable`: why the model was not asked although on (for example busy), shown as a fallback reason.
@@ -349,7 +371,8 @@ def answer(pack, question, model=None, *, timeout, max_tokens=MAX_TOKENS, unavai
         parsed = parse(reply["content"])
     except Rejected as rejected:
         return fallback([rejected.failed], f"The local model's answer was rejected by the check: {rejected}")
-    mine = shown(pack, question, parsed["status"], parsed["lines"], _steps(pack, parsed["steps"]), "model", who,
+    lines, steps = cited(parsed["lines"], pack), _steps(pack, parsed["steps"])
+    mine = shown(pack, question, parsed["status"], lines, steps, "model", who,
                  notice=(f"Answered by the local model {who['title']} from the evidence pack. Code checked every "
                          "number, unit, component, cause, step and evidence ID against the pack."
                          if parsed["status"] == "answered" else
