@@ -503,16 +503,16 @@ def case_memory_section(run):
     count = lambda values, key: sum(v == key for v in values)  # noqa: E731
     failed = params.get("failed")
     fallback = [measure("Backend fallback", view["fallback_reason"])] if view.get("fallback_reason") else []
-    if failed:  # the backend that failed calibration: its numbers stay, as a measured failure
+    if failed:  # the backend that did not calibrate: its measured numbers stay
         mine = (failed.get("measured") or {}).get("model") or {}
-        fallback += [measure(f"Failed backend: {failed['backend']['title']}", "failed calibration"),
-                     measure("Failed backend best calibration wrong share", failed["calibration"]["best_wrong_share"],
+        fallback += [measure(f"Uncalibrated backend: {failed['backend']['title']}", "did not calibrate"),
+                     measure("Uncalibrated backend best calibration wrong share", failed["calibration"]["best_wrong_share"],
                              "%"),
-                     measure("Failed backend calibration pairs", failed["calibration"]["pairs"]),
-                     measure("Failed backend distance threshold", failed["threshold"]),
-                     measure("Failed backend held-out case matches shown (measured)", mine.get("shown")),
-                     measure("Failed backend held-out wrong among shown (measured)", mine.get("wrong_share"), "%"),
-                     measure("Failed backend held-out findable cases found (measured)", mine.get("found_share"),
+                     measure("Uncalibrated backend calibration pairs", failed["calibration"]["pairs"]),
+                     measure("Uncalibrated backend distance threshold", failed["threshold"]),
+                     measure("Uncalibrated backend held-out case matches shown (measured)", mine.get("shown")),
+                     measure("Uncalibrated backend held-out wrong among shown (measured)", mine.get("wrong_share"), "%"),
+                     measure("Uncalibrated backend held-out findable cases found (measured)", mine.get("found_share"),
                              "%")]
     return {"id": "case-memory", "title": "Case memory: case match for each incident episode",
             "note": "The distance threshold, its wrong-match level and the recurrence window are settings "

@@ -460,10 +460,10 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
     assert log.count(" · Case memory: ") == 6 and f"matches case #{confirmed['id']}" in log
     assert re.search(r"^Case memory on: (Evidence features|TSPulse fingerprint) · ", log, re.M)
     if "TSPulse health score on:" in log and last["backend"]["id"] == "evidence-features":
-        # TSPulse loaded but its similarity failed calibration: the fallback runs, and says why, everywhere.
-        assert re.search(r"^Case memory: TSPulse similarity failed calibration \(best [\d.]+% wrong over ≥20 pairs "
-                         r"vs 10% target\) → evidence-feature fallback\. TSPulse held-out", log, re.M)
-        assert last["fallback_reason"].startswith("TSPulse similarity failed calibration (best ")
+        # TSPulse loaded but its similarity did not calibrate: the fallback runs, and says why, everywhere.
+        assert re.search(r"^Case memory: TSPulse similarity did not calibrate \(best [\d.]+% wrong over ≥20 pairs "
+                         r"vs the 10% wrong-match level\) → evidence-feature fallback\. TSPulse held-out", log, re.M)
+        assert last["fallback_reason"].startswith("TSPulse similarity did not calibrate (best ")
     [memory] = [s for s in card["sections"] if s["id"] == "case-memory"]
     rows = {row["fault"]: row for row in memory["rows"]}
     assert (rows["E2"]["result"], rows["E2"]["matched_fault"]) == ("Hit", "E1")
@@ -471,7 +471,7 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
     shown_measures = {m["label"]: m["value"] for m in memory["measures"]}
     if "TSPulse health score on:" in log and last["backend"]["id"] == "evidence-features":
         assert shown_measures["Backend fallback"] == last["fallback_reason"]
-        assert shown_measures["Failed backend held-out case matches shown (measured)"] is not None
+        assert shown_measures["Uncalibrated backend held-out case matches shown (measured)"] is not None
     assert (shown_measures["Hits"], shown_measures["Wrong matches"], shown_measures["Missed"]) == (1, 0, 0)
 
 

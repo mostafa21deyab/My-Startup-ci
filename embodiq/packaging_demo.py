@@ -277,8 +277,8 @@ def case_memory_model(health):
     memory = remember(backend(health))
     card = memory.card
     if card.get("failed"):
-        print(f"Case memory: {card['failed']['text']} → evidence-feature fallback. TSPulse held-out (a measured "
-              f"failure, threshold {card['failed']['threshold']:g}): {measured_text(card['failed']['measured'])}",
+        print(f"Case memory: {card['failed']['text']} → evidence-feature fallback. TSPulse held-out (measured, "
+              f"threshold {card['failed']['threshold']:g}): {measured_text(card['failed']['measured'])}",
               flush=True)
     print(f"Case memory on: {card['backend']['title']}. Distance threshold {card['threshold']:g} (calibrated "
           f"setting: at most {card['level']:.0%} wrong case matches). {measured_text(card['measured'])}", flush=True)

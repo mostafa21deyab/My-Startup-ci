@@ -251,7 +251,7 @@ class Unseparating:
         return 0.5
 
 
-def test_a_backend_that_fails_calibration_falls_back_visibly_to_the_evidence_features(tmp_path):
+def test_a_backend_that_does_not_calibrate_falls_back_visibly_to_the_evidence_features(tmp_path):
     memory = case_memory.remember(Unseparating(), 200)
     card = memory.card
     assert card["backend"]["id"] == "evidence-features" and memory.threshold > 0
@@ -259,7 +259,8 @@ def test_a_backend_that_fails_calibration_falls_back_visibly_to_the_evidence_fea
     assert failed["backend"]["id"] == "fake-similarity" and failed["threshold"] == 0 and failed["level"] == 0.1
     best = failed["calibration"]["best_wrong_share"]
     assert best > 10 and failed["calibration"]["least"] == 20
-    assert failed["text"] == f"Fake similarity failed calibration (best {best:g}% wrong over ≥20 pairs vs 10% target)"
+    assert failed["text"] == (f"Fake similarity did not calibrate (best {best:g}% wrong over ≥20 pairs vs the 10% "
+                              "wrong-match level)")
     assert failed["measured"]["model"]["shown"] == 0  # its measured failure is kept, not hidden
     assert card["fallback_reason"] == failed["text"]
     # A backend that passes calibration is kept: no fallback, no reason.
