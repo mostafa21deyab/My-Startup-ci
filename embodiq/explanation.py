@@ -307,13 +307,19 @@ def allowed(pack):
             "safety": [s["instruction"] for s in steps if s["safety"]], "literals": literals}
 
 
+def strip_literals(text, literals):
+    """`text` with each pack literal it quotes taken out, longest first. Only whole quotes count: a literal inside a
+    longer word or number ("de" in "Guide", "1.1" in "11.15") stays."""
+    for literal in sorted(literals, key=len, reverse=True):
+        text = re.sub(rf"(?<![A-Za-z0-9.]){re.escape(literal)}(?![A-Za-z0-9]|\.\d)", " ", text)
+    return text
+
+
 def unsupported(text, pack):
     """The numbers, units and IDs in `text` that the pack does not hold, in order. Quoted pack literals (names,
     locations, SOP steps) are taken out first, so their own digits count as quoted, not stated."""
     known = allowed(pack)
-    rest = text
-    for literal in sorted(known["literals"], key=len, reverse=True):
-        rest = rest.replace(literal, " ")
+    rest = strip_literals(text, known["literals"])
     found = []
     for token in TOKEN.findall(rest):
         if token[0].isdigit():

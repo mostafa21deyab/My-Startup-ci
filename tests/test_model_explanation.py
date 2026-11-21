@@ -1,0 +1,277 @@
+"""The local model words the evidence pack into the incident explanation (#54). Code checks every number, unit,
+component, SOP, step and evidence ID against the pack, and the safety steps word for word. Any failure shows the
+fixed template instead, labelled as a template fallback with the reason. Tested at the model seam: a fake local
+model stands in for Gemma or Qwen."""
+
+import ast
+import json
+from pathlib import Path
+
+import pytest
+
+from embodiq import writer
+from embodiq.explanation import score, template
+from embodiq.fault_scenarios import load_scenario
+from embodiq.likely_causes import train
+from embodiq.local_model import LocalModelError
+from test_incident_explanation import explained
+from test_likely_causes import single
+
+
+@pytest.fixture(scope="module")
+def model_dir(tmp_path_factory):
+    out = tmp_path_factory.mktemp("likely-causes")
+    train(1200, seed=3, out=out)
+    return out
+
+
+@pytest.fixture(scope="module")
+def air_leak(tmp_path_factory, model_dir):
+    """The air-leak episode's evidence pack: one likely cause (fitting leak), the tagged SOP with 2 safety steps."""
+    _, [detail] = explained(tmp_path_factory.mktemp("air-leak"), load_scenario("air-leak"), model_dir)
+    return detail["evidence_pack"]
+
+
+def worded(view):
+    """A correct answer, worded from the prompt's view of the pack the way a good local model would: other words
+    than the template's, every fact and citation from the pack."""
+    fault = [e["id"] for e in view["evidence"] if e["role"] == "fault"]
+    what = []
+    for fact in view["what_happened"]:
+        if fact["kind"] == "fault":
+            what.append({"text": f"The {fact['machine']} reported fault code {fact['value_text']}.",
+                         "evidence": fact["evidence"]})
+        elif fact["from"]:
+            what.append({"text": f"On the {fact['machine']}, {fact['signal']} moved from {fact['from']['text']} "
+                                 f"to {fact['to']['text']}.", "evidence": fact["evidence"]})
+    for d in view["deviations"]:
+        what.append({"text": f"{d['signal']} on the {d['machine']} was {d['value_text']}, {d['direction']} its "
+                             f"healthy band of {d['band_text']}.", "evidence": d["evidence"]})
+    likely = view["likely_causes"]
+    causes = [{"text": f"Confidence level {likely['configured_text']}; {likely['measured']['text']}.",
+               "evidence": fault}]
+    causes += [{"text": f"Likely cause: {c['name']}. This is an inference, not a confirmed cause.",
+                "evidence": fault} for c in likely["causes"]]
+    where = [{"text": f"Check {w['name']} on the {w['machine']}: {w['location']}.", "evidence": fault}
+             for w in view["where_to_fix"]]
+    procedure = view["procedure"]
+    return {"what_happened": what, "likely_causes": causes, "where_to_fix": where,
+            "checklist": [{"text": f"Follow approved SOP {procedure['id']} version {procedure['version']}.",
+                           "evidence": fault}],
+            "steps": [{"id": s["id"], "instruction": s["instruction"]} for s in procedure["steps"]]}
+
+
+class Fake:
+    """A fake local model at the writer seam (the same `chat` a LocalModel offers): it answers each request with
+    `answer(view)`, the view being the evidence pack the prompt holds."""
+    served_name, title = "fake-writer", "Fake local model (tests)"
+
+    def __init__(self, answer=worded, error=None):
+        self.answer, self.error, self.requests = answer, error, []
+
+    def chat(self, messages, *, timeout, tools=None, schema=None, max_tokens=2400):
+        self.requests.append({"messages": messages, "tools": tools, "schema": schema, "max_tokens": max_tokens})
+        if self.error:
+            raise LocalModelError(self.error)
+        answer = self.answer(json.loads(messages[-1]["content"]))
+        return {"content": answer if isinstance(answer, str) else json.dumps(answer), "tool_calls": [],
+                "finish_reason": "stop"}
+
+
+def text(explanation):
+    return " ".join(line["text"] for s in explanation["sections"] for line in s["lines"])
+
+
+def test_a_correct_model_answer_is_shown_labelled_as_model_written(air_leak):
+    model = Fake()
+    record = writer.write(air_leak, model, timeout=5)
+    shown = record["explanation"]
+    assert record["writer"] == shown["writer"] == "model" and shown["fallback"] is None
+    assert shown["model"] == {"served_name": "fake-writer", "title": "Fake local model (tests)"}
+    assert "Worded by the local model Fake local model (tests)" in shown["notice"]
+    # The model's own words, in the template's four sections, every line citing pack evidence.
+    assert "Check fitting P1-F2 on the Pusher P1: behind guard door 2." in text(shown)
+    assert [s["id"] for s in shown["sections"]] == [s["id"] for s in template(air_leak)["sections"]]
+    assert [s["heading"] for s in shown["sections"]] == [s["heading"] for s in template(air_leak)["sections"]]
+    assert record["check"] == {"passes": True, "failures": []}
+    # Steps come with the SOP's sections and safety marks; safety steps exactly as approved.
+    [checklist] = [s for s in shown["sections"] if s["id"] == "checklist"]
+    assert [(s["id"], s["instruction"], s["safety"]) for s in checklist["steps"]] == [
+        (s["id"], s["instruction"], s["safety"]) for s in air_leak["procedure"]["steps"]]
+    # One schema-constrained request, no tools, thinking settings left to the client.
+    [request] = model.requests
+    assert request["tools"] is None and request["schema"]["name"] == "incident_explanation"
+    # #53's score: the model answer is scored like the template.
+    assert record["score"]["passes"], record["score"]
+
+
+def tampered(change):
+    def answer(view):
+        result = worded(view)
+        change(result, view)
+        return result
+    return answer
+
+
+def invented_number(result, view):
+    result["what_happened"][1]["text"] += " It peaked at 2345 ms."
+
+
+def number_around_a_literal(result, view):
+    result["what_happened"][1]["text"] += " Later it read 11.15 ms."  # holds the SOP version 1.1 inside it
+
+
+def wrong_component(result, view):
+    result["where_to_fix"][0]["text"] = "Check guide P1-G1 on the Pusher P1: behind guard door 2."
+
+
+def unknown_evidence(result, view):
+    result["likely_causes"][1]["evidence"] = [987654]
+
+
+def reworded_safety(result, view):
+    safety = next(i for i, s in enumerate(view["procedure"]["steps"]) if s["safety"])
+    result["steps"][safety]["instruction"] = "Switch the cell off first."
+
+
+def wrong_unit(result, view):
+    result["what_happened"][1]["text"] = result["what_happened"][1]["text"].replace(" ms", " bar")
+
+
+def unknown_sop(result, view):
+    result["checklist"][0]["text"] = "Follow approved SOP fiktiv-x-neu version 1.1."
+
+
+def other_cause(result, view):
+    result["likely_causes"].append({"text": "Guide friction is also possible.", "evidence": result[
+        "likely_causes"][0]["evidence"]})
+
+
+def causal(result, view):
+    result["what_happened"][0]["text"] += " The leak caused the stop."
+
+
+def confidence_unlabelled(result, view):
+    result["likely_causes"][0]["text"] = "Likely causes at 90% confidence."
+
+
+def dropped_step(result, view):
+    result["steps"].pop()
+
+
+@pytest.mark.parametrize("change, failed, detail", [
+    (invented_number, "numbers_units_ids", "2345"),
+    (number_around_a_literal, "numbers_units_ids", "11.15"),
+    (wrong_component, "components", "P1-G1"),
+    (unknown_evidence, "evidence_ids", "987654"),
+    (reworded_safety, "safety_steps", "sicher-stillsetzen"),
+    (wrong_unit, "numbers_units_ids", "431.4 bar"),
+    (unknown_sop, "numbers_units_ids", "fiktiv-x-neu"),
+    (other_cause, "known_causes", "guide friction"),
+    (causal, "no_causal_wording", "caused"),
+    (confidence_unlabelled, "confidence_labelled", "configured: 90%"),
+    (dropped_step, "steps", None),
+])
+def test_an_answer_that_fails_the_check_is_rejected_and_the_template_is_shown_labelled(air_leak, change, failed,
+                                                                                       detail):
+    record = writer.write(air_leak, Fake(tampered(change)), timeout=5)
+    shown = record["explanation"]
+    assert record["writer"] == shown["writer"] == "template"
+    # The template's own words, exactly, with the fallback and its reason on it.
+    assert {k: v for k, v in shown.items() if k not in ("fallback", "notice", "model")} == {
+        k: v for k, v in template(air_leak).items() if k != "notice"}
+    assert failed in shown["fallback"]["failed"], shown["fallback"]
+    assert shown["fallback"]["reason"].startswith("The local model's text failed the check")
+    if detail:
+        assert detail in shown["fallback"]["reason"], shown["fallback"]["reason"]
+    assert "not shown" in shown["notice"] and shown["model"]["served_name"] == "fake-writer"
+    # The rejected text is kept for scoring only, never shown.
+    assert record["model_explanation"]["writer"] == "model" and record["check"]["passes"] is False
+
+
+@pytest.mark.parametrize("answer, reason", [
+    (lambda view: "not json {", "malformed"),
+    (lambda view: {"what_happened": []}, "schema"),
+])
+def test_malformed_model_output_falls_back_to_the_template(air_leak, answer, reason):
+    record = writer.write(air_leak, Fake(answer), timeout=5)
+    assert record["writer"] == "template" and record["model_explanation"] is None
+    assert record["explanation"]["fallback"]["failed"] == [reason]
+
+
+def test_a_failed_model_run_falls_back_to_the_template_and_says_why(air_leak):
+    record = writer.write(air_leak, Fake(error="Local model request timed out"), timeout=5)
+    shown = record["explanation"]
+    assert record["writer"] == "template" and record["error"] == "Local model request timed out"
+    assert shown["fallback"] == {"reason": "The local model did not answer: Local model request timed out",
+                                 "failed": ["model_run"]}
+
+
+def test_the_template_passes_the_check_on_every_kind_of_pack(tmp_path, model_dir, air_leak):
+    """The fallback must itself pass: known cause, no likely causes, a shared air-line cause, unfamiliar."""
+    packs = [air_leak, explained(tmp_path / "none", load_scenario("air-leak"))[1][0]["evidence_pack"]]
+    packs += [d["evidence_pack"] for d in explained(tmp_path / "shared", single(
+        "D", "air-line", onset_hours=10, ramp_hours=0.1, severity=1.5), model_dir)[1]]
+    packs += [explained(tmp_path / "e", single("E", "sealer", onset_hours=10, ramp_hours=2), model_dir)[1][0][
+        "evidence_pack"]]
+    for pack in packs:
+        assert writer.check(template(pack), pack) == {"passes": True, "failures": []}, pack["id"]
+
+
+# ---- The prompt holds only the evidence pack -----------------------------------------------------------------------
+
+def leaves(value, path=()):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            yield from leaves(child, (*path, key))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from leaves(child, (*path, index))
+    else:
+        yield path, value
+
+
+def at(value, path):
+    for key in path:
+        value = value[key]
+    return value
+
+
+def test_the_prompt_holds_only_the_evidence_pack_and_no_injected_fault(air_leak):
+    model = Fake()
+    writer.write(air_leak, model, timeout=5)
+    [request] = model.requests
+    system, user = request["messages"]
+    # The instructions are fixed text, the same for every pack; the only data is the user message.
+    assert system == {"role": "system", "content": writer.INSTRUCTIONS}
+    view = json.loads(user["content"])
+    # Every value in the prompt is the pack's own value at the same place: nothing else reaches the model.
+    for path, value in leaves(view):
+        assert at(air_leak, path) == value, path
+    # No injected fault, scenario name or truth: not in the pack, so not in the prompt.
+    scenario = load_scenario("air-leak")
+    prompt = json.dumps(request["messages"])
+    assert scenario["name"] not in prompt and scenario["title"] not in prompt
+    assert not [f["id"] for f in scenario["faults"] if f'"{f["id"]}"' in prompt]
+    assert not {"onset", "severity", "truth", "injected"} & {key for path, _ in leaves(view) for key in path
+                                                              if isinstance(key, str)}
+    # The writer reads neither the truth store, the fault scenarios nor the scorecard.
+    imported = {node.module for node in ast.walk(ast.parse(Path(writer.__file__).read_text()))
+                if isinstance(node, ast.ImportFrom)}
+    assert not imported & {"truth", "fault_scenarios", "scorecard"}, imported
+    # The schema constrains citations and steps to this pack.
+    schema = request["schema"]["schema"]
+    line = schema["properties"]["what_happened"]["items"]
+    assert set(line["properties"]["evidence"]["items"]["enum"]) == {e["id"] for e in air_leak["evidence"]}
+    assert schema["properties"]["steps"]["items"]["properties"]["id"]["enum"] == [
+        s["id"] for s in air_leak["procedure"]["steps"]]
+
+
+def test_scored_against_the_template_on_the_same_pack(air_leak):
+    """`compare` scores the model's answer and the template with #53's `score` on the same packs."""
+    rows = writer.compare([air_leak], Fake(tampered(invented_number)), timeout=5)
+    [row] = rows["rows"]
+    assert row["pack_id"] == air_leak["id"] and row["writer"] == "template"
+    assert row["template_score"] == "10/10" and row["model_score"] == "9/10"
+    assert rows["summary"] == {"packs": 1, "model_written": 0, "fallbacks": 1, "model_failed": 0,
+                               "template_scored_higher": 1, "model_scored_higher": 0, "tied": 0}
