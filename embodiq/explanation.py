@@ -14,7 +14,9 @@ The evidence pack (`build_pack`) is the single source an incident explanation ma
   An unfamiliar episode names no likely cause, so its `procedure` is the generic first-checks SOP: the same one the
   likely-causes view shows (`unfamiliar.first_checks`, tag `{"first_checks": true}`).
 - `forecast` (#57): what the early warning said before the fault (`early_warning.for_incident`), when it runs.
-- Slots later layers fill: `case_matches`, `similar_episodes` (#58).
+- `case_matches`, `similar_episodes` (#58): what case memory showed when the episode was compared
+  (`case_memory.for_incident`): close earlier cases with the confirmed cause, fix and time taken on record before the
+  episode opened, and close earlier episodes resolved with no cause found. A case match is an inference.
 
 Every number in the pack is stored with the text it is shown as (a `text` or `*_text` field). `allowed(pack)` lists
 what an explanation may say: those numbers, the units, component, SOP, step and evidence IDs and the safety steps.
@@ -224,6 +226,26 @@ def _forecast(view):
                          for w in view["warnings"]]}
 
 
+def _case_memory(view, incident):
+    """Case memory's close earlier cases and similar episodes, as shown. Decision time only: a case confirmed, or an
+    episode opened, at or after this episode opened is left out."""
+    if view is None:
+        return [], []
+    opened = instant(incident["recorded_at"])
+    recurrence = view.get("recurrence")
+    cases = [{"incident_id": c["incident_id"], "case": c["case"], "causes": list(c["causes"]), "fix": c["fix"],
+              "time_taken_minutes": c["time_taken_minutes"],
+              "text": (f"Close to case #{c['case']} on this station (confirmed cause on record: "
+                       f"{' + '.join(c['causes'])}; fix: {c['fix']}; {c['time_taken_minutes']} min)."),
+              "recurrence_text": recurrence["text"] if recurrence and recurrence["case"] == c["case"] else None}
+             for c in view["cases"] if instant(c["confirmed_at"]) < opened and instant(c["opened_at"]) < opened]
+    similar = [{"incident_id": e["incident_id"],
+                "text": ("Similar to an earlier episode resolved with no cause found"
+                         + (f" ({e['resolution_note']})." if e.get("resolution_note") else "."))}
+               for e in view["similar_episodes"] if instant(e["opened_at"]) < opened]
+    return cases, similar
+
+
 def _procedure(catalog, incident, where):
     top = where[0] if where else None
     found = find_procedure(catalog, incident, top and top["cause"], top and top["id"])
@@ -238,9 +260,12 @@ def _procedure(catalog, incident, where):
                        "safety": s.get("safety", False)} for s in found["steps"]]}
 
 
-def build_pack(incident, evidence, deviations, named, catalog, catalog_error=None, measures=None, forecast=None):
+def build_pack(incident, evidence, deviations, named, catalog, catalog_error=None, measures=None, forecast=None,
+               cases=None):
     """The evidence pack of one incident episode (see the module docstring). Pure: the same inputs give the same
-    pack, and its `id` is a hash of its content. `forecast`: the early warning's view of the episode, if it runs."""
+    pack, and its `id` is a hash of its content. `forecast`: the early warning's view of the episode, if it runs.
+    `cases`: case memory's view of the episode (`case_memory.for_incident`), if it runs."""
+    case_matches, similar = _case_memory(cases, incident)
     machine = MACHINES.get(incident["source"], incident.get("asset_name") or incident["source"])
     fault = next((e for e in evidence if e["role"] == "fault"), None)
     likely = _likely_causes(named, measures)
@@ -258,8 +283,8 @@ def build_pack(incident, evidence, deviations, named, catalog, catalog_error=Non
                            if d],
             "likely_causes": likely, "where_to_fix": where,
             "procedure": _procedure(catalog, incident, where), "catalog_error": catalog_error,
-            "unfamiliar_pattern": _unfamiliar(named), "forecast": _forecast(forecast), "case_matches": [],
-            "similar_episodes": []}
+            "unfamiliar_pattern": _unfamiliar(named), "forecast": _forecast(forecast), "case_matches": case_matches,
+            "similar_episodes": similar}
     pack["id"] = sha256(encode(pack).encode()).hexdigest()[:16]
     return pack
 
@@ -298,6 +323,7 @@ def allowed(pack):
                 *(procedure.get(key) for key in ("id", "version", "title", "language") if procedure.get(key)),
                 *(s["id"] for s in steps), *(s["instruction"] for s in steps),
                 *(t for t in _texts(pack.get("forecast") or {}) if t),
+                *(t for t in _texts([pack.get("case_matches"), pack.get("similar_episodes")]) if t),
                 *((pack.get("unfamiliar_pattern") or {}).get(key) for key in ("label", "text") if pack.get(
                     "unfamiliar_pattern"))}
     return {"numbers": {n for text in _texts(pack) for n in NUMBER.findall(text)}, "units": units,
@@ -415,7 +441,7 @@ def _fault(pack):
 def _likely(pack):
     likely, cited = pack["likely_causes"], _fault(pack)
     if likely is None:
-        return "Likely causes", [_line("No likely causes were named for this incident episode.", cited)]
+        return "Likely causes", [_line("No likely causes were named for this incident episode.", cited), *_cases(pack)]
     level = likely["confidence_text"]
     measured = likely["measured"]["text"] if likely["measured"] else "not measured (no held-out measures)"
     lines = [_line(f"Confidence level {likely['configured_text']}; {measured}.", cited)]
@@ -429,8 +455,24 @@ def _likely(pack):
         lines.append(_line(f"No known cause reaches the {level} confidence level.", cited))
     for sensor in likely["missing_sensors"]:
         lines.append(_line(f"No {sensor} reports were available for this.", cited))
+    lines += _cases(pack)
     lines.append(_line("An inference from the evidence, not a confirmed cause.", cited))
     return f"Likely causes · confidence level {level} (setting)", lines
+
+
+def _cases(pack):
+    """Case memory's lines: each close earlier case and similar episode, as the pack holds them."""
+    cases, similar, cited = pack.get("case_matches") or [], pack.get("similar_episodes") or [], _fault(pack)
+    if not cases and not similar:
+        return []
+    lines = [_line(f"Case memory: {c['text']}", cited) for c in cases]
+    lines += [_line(c["recurrence_text"], cited) for c in cases if c["recurrence_text"]]
+    if len({name for c in cases for name in c["causes"]}) > 1:
+        lines.append(_line("The close cases disagree.", cited))
+    lines += [_line(f"Case memory: {e['text']}", cited) for e in similar]
+    lines.append(_line("A case match points to an earlier case's confirmed cause; it does not confirm this "
+                       "episode's cause.", cited))
+    return lines
 
 
 def _where(pack):
@@ -479,10 +521,10 @@ class Explainer:
     `patience` seconds, whichever comes first."""
 
     def __init__(self, workflow, evidence_path, inference_path, *, likely_causes=False, baseline=False,
-                 early_warning=False, settle=1.0, patience=20.0):
+                 early_warning=False, case_memory=False, settle=1.0, patience=20.0):
         self.workflow, self.evidence_path, self.inference_path = workflow, evidence_path, inference_path
         self.likely_causes, self.baseline, self.settle, self.patience = likely_causes, baseline, settle, patience
-        self.early_warning = early_warning
+        self.early_warning, self.case_memory = early_warning, case_memory
 
     def _ready(self, incident, now):
         age = (now - instant(incident["recorded_at"])).total_seconds()
@@ -493,6 +535,10 @@ class Explainer:
         if self.likely_causes and incident["id"] not in consumer_state(
                 self.inference_path, LIKELY_CAUSES)[1].get("incidents", []):
             return False
+        if self.case_memory and incident["source"] in SOURCES:
+            from .case_memory import MODEL_ID as CASE_MEMORY
+            if incident["id"] not in consumer_state(self.inference_path, CASE_MEMORY)[1].get("incidents", []):
+                return False  # case memory has not compared it yet
         fault = next((r for r in incident["references"] if r["kind"] == "observation"), None)
         if self.early_warning and fault and incident["source"] in SOURCES:
             from .early_warning import CONSUMER
@@ -524,16 +570,20 @@ class Explainer:
                 if self.early_warning and incident["source"] in SOURCES:
                     from . import early_warning
                     forecast = early_warning.for_incident(self.inference_path, incident, named)
+                cases = None
+                if self.case_memory and incident["source"] in SOURCES:
+                    from . import case_memory
+                    cases = case_memory.for_incident(self.inference_path, incident["id"])
                 chosen[incident["id"]] = (deviations, key_observations(db, incident, deviations), named,
-                                          ((card or {}).get("params") or {}).get("measures"), forecast)
+                                          ((card or {}).get("params") or {}).get("measures"), forecast, cases)
         with self.workflow.connection(True) as db:
             for incident in pending:
-                deviations, rows, named, measures, forecast = chosen[incident["id"]]
+                deviations, rows, named, measures, forecast, cases = chosen[incident["id"]]
                 evidence = []
                 for role, row in rows:
                     reference = self.workflow.reference(db, incident["dataset_id"], "observation", row)
                     evidence.append(evidence_item(role, row, reference))
-                pack = build_pack(incident, evidence, deviations, named, catalog, error, measures, forecast)
+                pack = build_pack(incident, evidence, deviations, named, catalog, error, measures, forecast, cases)
                 db.execute("INSERT OR IGNORE INTO evidence_packs(incident_id,pack_id,payload,built_at) "
                            "VALUES(?,?,?,?)", (incident["id"], pack["id"], encode(pack), utc_now()))
         return len(pending)

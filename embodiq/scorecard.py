@@ -451,9 +451,104 @@ def writer_section(run):
             "rows": rows}
 
 
+def case_memory_section(run):
+    """For each injected fault, the case match shown for its incident episode and whether the matched case's
+    injected fault had the same cause (Hit), another cause (Wrong match), no match although an earlier episode on
+    the station with the same cause had a confirmed cause before it opened (Missed), or no such case (No earlier
+    case); the baseline rule scored the same way on the same episodes. No section when case memory did not run."""
+    from .case_memory import MODEL_ID, as_of, for_incident
+    from .inferences import read_model
+    views = {f["id"]: run.matches[f["id"]] and for_incident(run.inference_path, run.matches[f["id"]]["id"])
+             for f in run.faults}
+    compared = [v for v in views.values() if v]
+    if not compared:
+        return None
+    fault_of = {incident["id"]: fault for fault in run.faults if (incident := run.matches[fault["id"]])}
+
+    def result(fault, incident, case):
+        if case:
+            return "Hit" if (fault_of.get(case["incident_id"]) or {}).get("cause") == fault["cause"] \
+                else "Wrong match"
+        for other in run.faults:
+            theirs = run.matches[other["id"]]
+            if theirs and theirs["id"] != incident["id"] and theirs["source"] == incident["source"] \
+                    and other["cause"] == fault["cause"] and at(theirs["recorded_at"]) < at(incident["recorded_at"]) \
+                    and as_of(run.workflow.detail(theirs["id"]), incident["recorded_at"])[0] is not None:
+                return "Missed"
+        return "No earlier case"
+
+    def named(case):
+        return case and f"Case #{case['case']} · " + "; ".join(case["causes"])
+
+    rows, results, rules = [], [], []
+    for fault in run.faults:
+        incident, view = run.matches[fault["id"]], views[fault["id"]]
+        case = view["cases"][0] if view and view["cases"] else None
+        rule = view["baseline"]["case"] if view else None
+        mine = result(fault, incident, case) if view else None
+        theirs = result(fault, incident, rule) if view else None
+        if view:
+            results.append(mine)
+            rules.append(theirs)
+        rows.append({"fault": fault["id"], "known_cause": fault["known_cause"],
+                     "incident_episode": incident["id"] if incident else None, "case_match": named(case),
+                     "matched_fault": case and (fault_of.get(case["incident_id"]) or {}).get("id"),
+                     "similar_episodes": len(view["similar_episodes"]) if view else None,
+                     "recurrence_hours": view["recurrence"]["hours"] if view and view["recurrence"] else None,
+                     "result": mine, "baseline_case": named(rule), "baseline_result": theirs})
+    view = compared[0]
+    params = (read_model(run.inference_path, MODEL_ID, view["model"]["version"]) or {}).get("params", {})
+    held = params.get("measured") or {}
+    model, rule = held.get("model") or {}, held.get("baseline") or {}
+    count = lambda values, key: sum(v == key for v in values)  # noqa: E731
+    failed = params.get("failed")
+    fallback = [measure("Backend fallback", view["fallback_reason"])] if view.get("fallback_reason") else []
+    if failed:  # the backend that failed calibration: its numbers stay, as a measured failure
+        mine = (failed.get("measured") or {}).get("model") or {}
+        fallback += [measure(f"Failed backend: {failed['backend']['title']}", "failed calibration"),
+                     measure("Failed backend best calibration wrong share", failed["calibration"]["best_wrong_share"],
+                             "%"),
+                     measure("Failed backend calibration pairs", failed["calibration"]["pairs"]),
+                     measure("Failed backend distance threshold", failed["threshold"]),
+                     measure("Failed backend held-out case matches shown (measured)", mine.get("shown")),
+                     measure("Failed backend held-out wrong among shown (measured)", mine.get("wrong_share"), "%"),
+                     measure("Failed backend held-out findable cases found (measured)", mine.get("found_share"),
+                             "%")]
+    return {"id": "case-memory", "title": "Case memory: case match for each incident episode",
+            "note": "The distance threshold, its wrong-match level and the recurrence window are settings "
+                    "(calibrated or configured). The held-out values are measured on the backend's own generated "
+                    "test incidents, not on this run, each against 8 random earlier episodes on its station. A Hit "
+                    "means the matched case's injected fault had the same cause; the case's confirmed cause is what "
+                    "the team recorded. The baseline rule is scored on the same episodes and is shown only.",
+            "measures": [measure("Backend", view["backend"]["title"]), *fallback,
+                         measure("Distance threshold (calibrated setting)", view["threshold"]),
+                         measure("Wrong-match level (setting)", round(view["level"] * 100), "%"),
+                         measure("Recurrence window (setting)", view["recurrence_hours"], "h"),
+                         measure("Incident episodes compared", len(results)),
+                         measure("Hits", count(results, "Hit")),
+                         measure("Wrong matches", count(results, "Wrong match")),
+                         measure("Missed", count(results, "Missed")),
+                         measure("Baseline hits", count(rules, "Hit")),
+                         measure("Baseline wrong matches", count(rules, "Wrong match")),
+                         measure("Baseline missed", count(rules, "Missed")),
+                         measure("Held-out incidents (measured)", model.get("incidents")),
+                         measure("Held-out case matches shown (measured)", model.get("shown")),
+                         measure("Held-out wrong among shown (measured)", model.get("wrong_share"), "%"),
+                         measure("Held-out findable cases found (measured)", model.get("found_share"), "%"),
+                         measure("Baseline held-out case matches shown", rule.get("shown")),
+                         measure("Baseline held-out wrong among shown", rule.get("wrong_share"), "%"),
+                         measure("Baseline held-out findable cases found", rule.get("found_share"), "%")],
+            "columns": [column("fault", "Injected fault"), column("known_cause", "Known cause"),
+                        column("case_match", "Case match"), column("matched_fault", "Matched case's fault"),
+                        column("similar_episodes", "Similar episodes"),
+                        column("recurrence_hours", "Recurrence", "h"), column("result", "Result"),
+                        column("baseline_case", "Baseline case"), column("baseline_result", "Baseline result")],
+            "rows": rows}
+
+
 # A section may return None when its layer did not run; the scorecard then leaves it out.
 SECTIONS = [incident_episodes, bands_section, tspulse_section, baseline_comparison,
-            likely_causes_section, early_warning_section, writer_section]
+            likely_causes_section, early_warning_section, case_memory_section, writer_section]
 
 
 def scorecard(truth_path, workflow, evidence_path, inference_path=None):

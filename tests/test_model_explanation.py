@@ -260,6 +260,17 @@ def test_the_prompt_holds_only_the_evidence_pack_and_no_injected_fault(air_leak)
     # Every value in the prompt is the pack's own value at the same place: nothing else reaches the model.
     for path, value in leaves(view):
         assert at(air_leak, path) == value, path
+    # Case memory's slots (#58) reach the model only as the texts they are shown as.
+    cased = json.loads(json.dumps(air_leak)) | {
+        "case_matches": [{"incident_id": "x-1", "case": 3, "causes": ["Pusher P1 · fitting leak"], "fix": "Replaced",
+                          "time_taken_minutes": 25, "text": "Close to case #3 on this station (...).",
+                          "recurrence_text": None}],
+        "similar_episodes": [{"incident_id": "x-2", "text": "Similar to an earlier episode resolved with no cause."}]}
+    shown = writer.view(cased)
+    assert shown["case_matches"] == [{"text": "Close to case #3 on this station (...)."}]
+    assert shown["similar_episodes"] == [{"text": "Similar to an earlier episode resolved with no cause."}]
+    for path, value in leaves(shown):
+        assert at(cased, path) == value, path
     # No injected fault, scenario name or truth: not in the pack, so not in the prompt.
     scenario = load_scenario("air-leak")
     prompt = json.dumps(request["messages"])

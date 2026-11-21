@@ -45,7 +45,8 @@ Rules:
    early warning if the pack has a forecast.
 4. likely_causes: the first line copies likely_causes.configured_text and likely_causes.measured.text word for
    word. Then one line per listed cause, its name word for word. Say these are inferences, not confirmed causes.
-   If unfamiliar_pattern is set, quote its label and text. Name no cause the pack does not list.
+   If unfamiliar_pattern is set, quote its label and text. If case_matches or similar_episodes hold entries, quote
+   each text word for word; a case match does not confirm this episode's cause. Name no other cause.
 5. where_to_fix: one line per where_to_fix entry with its name, location and machine word for word. If there is no
    entry, name the machine to start at.
 6. checklist: name the SOP id, version and title. If procedure is null, say no approved SOP applies.
@@ -62,18 +63,10 @@ def _pick(item, keys):
     return {key: item[key] for key in keys if key in item}
 
 
-def _texts_only(value, key=""):
-    """A later layer's slot (case matches, similar episodes): only its displayable texts and citations."""
-    if isinstance(value, dict):
-        kept = {k: _texts_only(v, k) for k, v in value.items()}
-        return {k: v for k, v in kept.items() if v not in (None, {}, [])}
-    if isinstance(value, list):
-        return [_texts_only(v, key) for v in value]
-    if isinstance(value, str) and (key in ("text", "name", "label", "cause") or key.endswith("_text")):
-        return value
-    if key == "evidence" and isinstance(value, int):
-        return value
-    return None
+def _shown_texts(item):
+    """A case-memory entry (#58): only the texts it is shown as (its case number, causes, fix and time are in them)."""
+    return {key: value for key, value in item.items()
+            if (key == "text" or key.endswith("_text")) and isinstance(value, str)}
 
 
 def view(pack):
@@ -101,8 +94,8 @@ def view(pack):
         "forecast": pack["forecast"] and (
             _pick(pack["forecast"], ("state", "label_text", "detail_text"))
             | {"warnings": [_pick(w, ("method", "label_text")) for w in pack["forecast"]["warnings"]]}),
-        "case_matches": _texts_only(pack.get("case_matches") or []),
-        "similar_episodes": _texts_only(pack.get("similar_episodes") or []),
+        "case_matches": [_shown_texts(c) for c in pack.get("case_matches") or []],
+        "similar_episodes": [_shown_texts(e) for e in pack.get("similar_episodes") or []],
     }
     if pack.get("catalog_error"):
         shown["catalog_error"] = pack["catalog_error"]
