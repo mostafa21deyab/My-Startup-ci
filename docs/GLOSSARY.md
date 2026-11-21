@@ -175,6 +175,13 @@ The language a viewer reads incident explanations in, English or German. The sit
 An SOP step's text exactly as the approved SOP states it, in the SOP's own language. When a viewer reads another language, a step may be phrased in that language, but a safety step also shows its approved wording word for word; the approved wording is what counts.
 _Avoid_: Translation, original text
 
+**Follow-up answer**:
+The answer to one question a person asks about an incident episode under its incident explanation. It draws only on the episode's evidence pack, cites evidence like the explanation, and passes the same check. With no support in the pack it says "not in the evidence".
+
+**Retrieval fallback**:
+The evidence pack's own lines and SOP steps that share words with a follow-up question, shown when the local model's answer fails the check or the model gives no answer. It is labelled as a fallback and says why; the rejected answer is never shown. It is also the yardstick model answers are scored against.
+_Avoid_: Search result, default answer
+
 **Machine map**:
 Static configuration that names each component a known cause can hit and where to find it on the machine, such as "fitting P1-F2, behind guard door 2". It is the same whatever fault occurs.
 

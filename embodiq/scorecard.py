@@ -5,7 +5,7 @@ The truth is read only through `truth.read_run`. Before any run (`LookupError`) 
 only, never compared with a pass target.
 
 The scorecard is a list of sections, one per layer. Each section is a function `section(run) -> dict` listed in
-`SECTIONS`. To add a layer (healthy baseline, likely causes, early warning, case memory, writer), write one
+`SECTIONS`. To add a layer (healthy baseline, likely causes, early warning, case memory, writer, follow-up), write one
 function and append it to `SECTIONS`. The page renders any section from this shape:
 
     {"id": "incident-episodes", "title": "...", "note": "..." or None,
@@ -496,6 +496,52 @@ def writer_section(run):
             "rows": rows}
 
 
+def follow_up_section(run):
+    """Each follow-up answer asked on a fault incident episode (#56): which path was shown (the local model's
+    checked answer, its "not in the evidence", or the retrieval baseline as a fallback or alone) and why. No
+    section when no question was asked."""
+    faults = {i["id"]: f["id"] for f in run.faults for i in run.incidents if run.explains(f, i)}
+    rows = []
+    for incident in run.incidents:
+        if incident["kind"] != "fault":
+            continue
+        for record in run.workflow.follow_up_answers(incident["id"]):
+            shown = record["shown"]
+            fallback = shown["fallback"]
+            path = ("Retrieval only · model off" if shown["answerer"] == "retrieval" and not fallback else
+                    "Retrieval fallback · model did not answer" if fallback and record["error"] else
+                    "Retrieval fallback · rejected by the check" if fallback else
+                    "Local model · not in the evidence" if shown["status"] == "not_in_evidence" else "Local model")
+            rows.append({"fault": faults.get(incident["id"]), "machine": incident["asset_name"],
+                         "asked_at": record["asked_at"], "question": shown["question"], "shown": path,
+                         "status": "Not in the evidence" if shown["status"] == "not_in_evidence" else "Answered",
+                         "reason": fallback and fallback["reason"], "seconds": record.get("seconds")})
+    if not rows:
+        return None
+
+    def count(path):
+        return sum(r["shown"] == path for r in rows)
+    return {"id": "follow-up", "title": "Follow-up answers: local model vs retrieval",
+            "note": "Each answer is checked like the incident explanation. A rejected model answer is never shown; "
+                    "the retrieval baseline (the evidence pack's own lines that share words with the question) is "
+                    "shown instead. Model vs retrieval on a fixed question set: scripts/follow-up-bench.py.",
+            "measures": [measure("Follow-up answers", len(rows)),
+                         measure("Answered by the local model", count("Local model")),
+                         measure("Local model: not in the evidence", count("Local model · not in the evidence")),
+                         measure("Retrieval fallbacks · rejected by the check",
+                                 count("Retrieval fallback · rejected by the check")),
+                         measure("Retrieval fallbacks · model did not answer",
+                                 count("Retrieval fallback · model did not answer")),
+                         measure("Retrieval only · model off", count("Retrieval only · model off")),
+                         measure("Shown as not in the evidence, any path",
+                                 sum(r["status"] == "Not in the evidence" for r in rows))],
+            "columns": [column("fault", "Injected fault"), column("machine", "Machine"),
+                        column("asked_at", "Asked", "time"), column("question", "Question"),
+                        column("shown", "Shown"), column("status", "Answer"), column("seconds", "Time", "s"),
+                        column("reason", "Fallback reason")],
+            "rows": rows}
+
+
 def case_memory_section(run):
     """For each injected fault, the case match shown for its incident episode and whether the matched case's
     injected fault had the same cause (Hit), another cause (Wrong match), no match although an earlier episode on
@@ -593,7 +639,8 @@ def case_memory_section(run):
 
 # A section may return None when its layer did not run; the scorecard then leaves it out.
 SECTIONS = [incident_episodes, bands_section, tspulse_section, baseline_comparison,
-            likely_causes_section, early_warning_section, case_memory_section, writer_section]
+            likely_causes_section, early_warning_section, case_memory_section, writer_section,
+            follow_up_section]
 
 
 def workers_section(workers):

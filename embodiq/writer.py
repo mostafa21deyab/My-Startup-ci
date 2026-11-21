@@ -319,6 +319,9 @@ def _failures(pack, language):
     return {letter: name(cause.failure, language).lower() for letter, cause in KNOWN_CAUSES.items()}
 
 
+FAILURES = _failures(None, DEFAULT_LANGUAGE)  # English, for follow-up answers (#56)
+
+
 def check(explanation, pack, language=DEFAULT_LANGUAGE):
     """The hard rules an incident explanation in `language` must pass to be shown. Returns {passes, failures:
     [{check, detail}]}. The same rules in English and German; numbers, names and texts are compared in that

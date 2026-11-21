@@ -160,6 +160,11 @@ class Workflow:
                         pack_id TEXT NOT NULL, run_id TEXT NOT NULL, writer TEXT NOT NULL, payload TEXT NOT NULL,
                         written_at TEXT NOT NULL, PRIMARY KEY(incident_id, language)
                     );
+                    CREATE TABLE IF NOT EXISTS follow_up_answers (
+                        id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES incidents(id),
+                        pack_id TEXT NOT NULL, answerer TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL,
+                        asked_at TEXT NOT NULL
+                    );
                 """ + confirmed_causes.SCHEMA)
                 if "language" not in {row[1] for row in db.execute("PRAGMA table_info(written_explanations)")}:
                     # A workflow file from before #55: one English record per incident. Keep them, as English.
@@ -236,7 +241,48 @@ class Workflow:
             else:
                 result["explanation"] = pack and template(pack, language)
             result["language"] = language
+            result["follow_up"] = pack and self.follow_up(db, identifier, pack)
             return result
+
+    FOLLOW_UPS_SHOWN = 20
+
+    @classmethod
+    def follow_up(cls, db, identifier, pack):
+        """Follow-up questions under the incident explanation (#56): the three suggested ones, and the answers
+        shown so far on this evidence pack, newest first."""
+        from .follow_up import suggest
+        answers = [record["shown"] | {"id": record["id"], "asked_at": record["asked_at"]}
+                   for record in cls.follow_up_records(db, identifier) if record["shown"]["pack_id"] == pack["id"]]
+        return {"suggested": suggest(pack), "answers": answers[::-1][:cls.FOLLOW_UPS_SHOWN]}
+
+    @staticmethod
+    def follow_up_records(db, identifier):
+        if not db.execute("SELECT name FROM sqlite_master WHERE name='follow_up_answers'").fetchone():
+            return []
+        return [json.loads(row[1]) | {"id": row[0], "asked_at": row[2]} for row in db.execute(
+            "SELECT id,payload,asked_at FROM follow_up_answers WHERE incident_id=? ORDER BY id", (identifier,))]
+
+    def record_follow_up(self, incident_id, record):
+        """Keep one follow-up answer record (`embodiq.follow_up.answer`): what was shown, and the checked text."""
+        shown = record["shown"]
+        with self.connection(True) as db:
+            return db.execute("INSERT INTO follow_up_answers(incident_id,pack_id,answerer,status,payload,asked_at) "
+                              "VALUES(?,?,?,?,?,?)", (incident_id, shown["pack_id"], shown["answerer"],
+                                                      shown["status"], encode(record), utc_now())).lastrowid
+
+    def follow_up_answers(self, identifier):
+        """Every follow-up answer record of an incident episode, oldest first."""
+        if not self.path.exists():
+            return []
+        with self.connection() as db:
+            return self.follow_up_records(db, identifier)
+
+    def follow_up_view(self, identifier):
+        if not self.path.exists():
+            return None
+        with self.connection() as db:
+            pack = self.evidence_pack(db, identifier)
+            return pack and self.follow_up(db, identifier, pack)
 
     @staticmethod
     def written_explanation(db, identifier, language=DEFAULT_LANGUAGE):

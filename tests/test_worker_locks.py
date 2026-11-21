@@ -1,0 +1,102 @@
+"""Model workers never hold the inference store's write lock while a model runs (smoke: "database is locked").
+
+Each test runs one worker with a slow fake model on its own thread while another worker writes to the same
+inference store, waiting at most 0.1 s for the lock. A worker that scored inside its write transaction would hold
+the lock for the whole batch of slow model calls, and the other worker's write would fail and be logged.
+"""
+
+import logging
+import time
+from threading import Event
+
+from embodiq import early_warning, tspulse
+from embodiq.inferences import InferenceStore, evaluated_up_to
+from embodiq.store import connect_readonly
+from embodiq.workers import Loop
+from test_early_warning import FakeForecaster, Named, slowing
+from test_tspulse import BANDS, Cell, FakeScorer
+
+SLOW = 0.05  # seconds per model call: a batch of them holds any surrounding lock well past 0.1 s
+
+
+class SlowScorer(FakeScorer):
+    def errors(self, windows):
+        time.sleep(SLOW)
+        return super().errors(windows)
+
+
+class SlowForecaster(FakeForecaster):
+    def forecast(self, context, steps):
+        time.sleep(SLOW)
+        return super().forecast(context, steps)
+
+
+class SlowNamed(Named):
+    def name(self, history, source):
+        time.sleep(SLOW)
+        return super().name(history, source)
+
+
+def last_observation(evidence):
+    db = connect_readonly(evidence)
+    try:
+        return db.execute("SELECT max(id) FROM observations").fetchone()[0]
+    finally:
+        db.close()
+
+
+def run_beside_a_writer(evidence, inferences, evaluator, consumer, caplog):
+    """Run `evaluator` on a worker loop until it has judged every observation, while another worker writes every
+    10 ms with a 0.1 s lock wait. Returns (the other worker's writes, both loops)."""
+    other = InferenceStore(inferences)
+    other.db.execute("PRAGMA busy_timeout=100")
+    writes = []
+
+    def write():
+        with other.transaction():
+            other.advance("other-worker", len(writes) + 1, {})
+        writes.append(1)
+
+    worker = Loop("Slow model", "slow-model", evaluator.step, 0.01, busy=bool)
+    writer = Loop("Other writer", "other-writer", write, 0.01)
+    done, last = Event(), last_observation(evidence)
+    with caplog.at_level(logging.ERROR, logger="embodiq.workers"):
+        writer.thread.start()
+        worker.thread.start()
+        deadline = time.monotonic() + 30
+        while evaluated_up_to(inferences, consumer) < last and time.monotonic() < deadline:
+            done.wait(0.05)
+        worker.stop(), writer.stop()
+    evaluator.close(), other.close()
+    assert evaluated_up_to(inferences, consumer) == last, "the slow worker judged every observation"
+    return writes, (worker, writer)
+
+
+def assert_no_lock_errors(writes, loops, caplog):
+    errors = [r.getMessage() for r in caplog.records if r.name == "embodiq.workers"]
+    assert errors == [], errors
+    assert not any("locked" in r.getMessage() for r in caplog.records)
+    assert all(loop.errors == 0 for loop in loops), [loop.status() for loop in loops]
+    assert len(writes) > 5  # the other worker kept writing while the model ran
+
+
+def test_tspulse_scores_outside_its_write_transaction(tmp_path, caplog):
+    evidence, inferences = tmp_path / "evidence.sqlite", tmp_path / "inferences.sqlite"
+    pusher = Cell(evidence)
+    for index in range(30):
+        pusher.healthy(index)
+    for _ in range(5):
+        pusher.slow()
+    pusher.healthy(0)
+    pusher.close()
+    evaluator = tspulse.HealthEvaluator(evidence, inferences, tspulse.Health(SlowScorer(), BANDS))
+    writes, loops = run_beside_a_writer(evidence, inferences, evaluator, tspulse.MODEL_ID, caplog)
+    assert_no_lock_errors(writes, loops, caplog)
+
+
+def test_the_early_warning_forecasts_and_names_causes_outside_its_write_transaction(tmp_path, caplog):
+    evidence, inferences = tmp_path / "evidence.sqlite", tmp_path / "inferences.sqlite"
+    slowing(evidence)
+    evaluator = early_warning.Watcher(evidence, inferences, SlowForecaster(), likely_causes=SlowNamed("A"))
+    writes, loops = run_beside_a_writer(evidence, inferences, evaluator, early_warning.CONSUMER, caplog)
+    assert_no_lock_errors(writes, loops, caplog)
