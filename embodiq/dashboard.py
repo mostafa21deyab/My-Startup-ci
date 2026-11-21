@@ -67,8 +67,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     `case_memory`: a calibrated `embodiq.case_memory.Memory` compares each fault incident episode on the pneumatic
     stations with the earlier ones on its station on a server thread: case matches, similar episodes, recurrence.
     `language`: the site's default language for the incident explanation ("en" or "de"; default "en", #55). Each
-    viewer may switch in the workspace header (`?lang=` on the incident detail); explanation runs word both
-    languages, this one first."""
+    viewer may switch in the workspace header (`?lang=` on the incident detail). An explanation run words this
+    language; another one only when a viewer asks (`language` in the run request, #59)."""
     from .language import DEFAULT_LANGUAGE, LANGUAGES, NAMES
     site_language = language or DEFAULT_LANGUAGE
     if site_language not in LANGUAGES:

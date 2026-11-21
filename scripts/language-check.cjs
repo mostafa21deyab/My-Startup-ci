@@ -1,7 +1,8 @@
 // Served Chromium check of the EN/DE language switch (#55), run by tests/test_language_switch.py.
 // Arguments: a dashboard whose site default language is German, and one fault 104 incident episode on Pusher P1 (air
-// leak) whose explanation the local model wrote in both languages (English non-safety steps phrased from the German
-// SOP; safety steps only in its approved German wording, spec story 33).
+// leak) whose explanation the local model wrote in German (the site language, live); English is worded on the
+// viewer's request (#59): English non-safety steps phrased from the German SOP; safety steps only in its approved
+// German wording, spec story 33.
 const assert = require('node:assert/strict');
 const {run} = require('./check-runner.cjs');
 const {causal} = require('./page-guard.cjs');
@@ -37,10 +38,23 @@ run(async (browser, [base, incident]) => {
     assert(german.labels.length > 0 && german.labels.every(label => label === 'Sicherheitsschritt'), german.labels.join());
     assert.match(german.text, /\d+,\d+ ms/, 'German decimal comma');
 
-    // Switch to English in the header: the same incident, the same facts, in English.
+    // Switch to English in the header: the same incident, the same facts, in English. The run worded only the
+    // site's language (#59); English is worded on request (first width only; then it is kept).
     await en.click();
     await page.locator('#incident-explanation[lang="en"]').waitFor();
     assert.equal(await en.getAttribute('aria-pressed'), 'true');
+    const ask = page.locator('#incident-explanation [data-word-language="en"]');
+    if (width === 1440) {
+      await ask.waitFor();
+      assert.equal(await page.locator('#incident-explanation').getAttribute('data-writer'), 'template');
+      assert((await page.locator('#incident-explanation .word-request').innerText()).includes(
+        'It words the site language live; other languages on request.'));
+      const box = await ask.boundingBox();
+      assert(box.height >= 44 && box.x + box.width <= width + 0.5, 'request target ' + JSON.stringify(box));
+      await ask.click();
+      await page.locator('#incident-explanation[lang="en"][data-writer="model"]').waitFor({timeout: 15000});
+    }
+    assert.equal(await ask.count(), 0, 'no request button once worded');
     const english = await panelFacts(page.locator('#incident-explanation'));
     for (const shown of ['Incident explanation', 'Check fitting P1-F2 on the Pusher P1: behind guard door 2.',
                          'configured: 90%', 'Check the fitting on the cylinder supply line'])

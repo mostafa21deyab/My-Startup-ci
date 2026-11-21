@@ -109,8 +109,10 @@ class Investigations:
         """config None reads EMBODIQ_MODEL_URL / EMBODIQ_MODEL (defaults: local Gemma 4 E4B); {} turns it off.
 
         `explanations`: a run on a fault incident episode words its evidence pack into the incident explanation
-        (`embodiq.writer`) instead of the tool-reading report, once per language in `languages` (#55; default
-        every language, the site's default language first). `provider`: the local model seam (any object with
+        (`embodiq.writer`) instead of the tool-reading report, in one language of `languages` (#55; default every
+        language, the site's default first): the site's, or the one a run request names (#59: one ~50 s request
+        per run keeps 6 episodes on 2 slots inside the run deadline). A run that ends before the model answered
+        records a labelled template fallback (`missed`). `provider`: the local model seam (any object with
         `served_name`, `title` and `chat`, like `LocalModel`); default the configured local runtime."""
         from .language import LANGUAGES
         self.workflow, self.explanations = workflow, explanations
@@ -185,7 +187,7 @@ class Investigations:
                     return self.public(row)
         raise WorkflowError('Investigation not found', 404)
 
-    def freeze(self, incident):
+    def freeze(self, incident, language=None):
         refs = incident['references']
         if len(refs) > 64:
             raise WorkflowError('Incident evidence exceeds the 64-reference investigation limit', 409)
@@ -206,7 +208,8 @@ class Investigations:
         context = {key: incident[key] for key in ('id', 'dataset_id', 'source', 'endpoint', 'kind', 'title',
             'summary', 'recorded_at', 'origin', 'recovery', 'recovered_at', 'status', 'asset_name', 'location',
             'response_team', 'demo_metadata', 'references')}
-        context.update(incident_version=incident['version'], frozen_at=utc_now(), evidence=evidence,
+        context.update(incident_version=incident['version'], frozen_at=utc_now(), language=language or self.languages[0],
+                       evidence=evidence,
                        procedures=procedures, procedure_review=plan['review_task'], catalog_error=plan['catalog_error'])
         context['version'] = sha256(encode(context).encode()).hexdigest()
         if len(encode(context).encode()) > 131072:
@@ -224,14 +227,19 @@ class Investigations:
         return result
 
     def start(self, identifier, body):
-        if set(body) != {'version'} or type(body['version']) is not int:
+        if not {'version'} <= set(body) <= {'version', 'language'} or type(body['version']) is not int:
             raise WorkflowError('Investigation requires the reviewed incident version')
+        # An explanation run words one language (#59): the site's by default (live, in automatic mode), another on
+        # the viewer's request. Two ~50 s requests per run did not fit the run deadline with 6 episodes on 2 slots.
+        language = body.get('language', self.languages[0])
+        if language not in self.languages:
+            raise WorkflowError('Unknown explanation language; choose one of: ' + ', '.join(self.languages))
         if not self.configured:
             raise WorkflowError('Investigator is off for this server. ' + SETUP, 503)
         incident = self.workflow.detail(identifier)
         if incident['version'] != body['version']:
             raise WorkflowError('Incident changed. Refresh and review before starting', 409)
-        context = self.freeze(incident)
+        context = self.freeze(incident, language)
         run_id = str(uuid4())
         with self.lock:
             if self.stopped.is_set():
@@ -366,41 +374,54 @@ class Investigations:
             if time.monotonic() >= deadline - self.limits['request_timeout'] / 3:
                 raise InvestigationFailure('No evidence pack was built for this incident episode in time')
             time.sleep(.25)
-        # One request per language (#55), the site's default language first: each is recorded as soon as it is
-        # checked, so the page shows it while the next language is being worded.
-        written, activity, error = {}, [], None
-        for language in self.languages:
-            remaining = deadline - time.monotonic()
-            if remaining < 1:
-                break  # no time left: this language keeps the template, with no model text asked for
-            record = writer.write(pack, self.provider, timeout=min(remaining, self.limits['request_timeout']),
-                                  max_tokens=min(writer.MAX_TOKENS, self.limits['max_output_tokens']),
-                                  language=language)
-            if self.stopped.is_set():
-                return
-            self.workflow.record_explanation(context['id'], run_id, record)
-            activity.append({'tool': 'read_evidence_pack', 'at': utc_now(),
-                             'outcome': f"Worded evidence pack {pack['id']} ({language}): "
-                                        + ('model text shown' if record['writer'] == 'model' else 'template shown')})
-            written[language] = {'writer': record['writer'], 'fallback': record['explanation']['fallback'],
-                                 'model_score': writer.scored(record['score']),
-                                 'template_score': writer.scored(score(template(pack, language), pack, language)),
-                                 'seconds': record['seconds']}
-            if record['error']:
-                error = record['error']
-                break  # the model did not answer: the other languages keep the template
-        first = written[self.languages[0]] if written else {}
-        summary = encode({'kind': 'explanation', 'pack_id': pack['id'], **first, 'languages': written})
-        if error or not written:
+        # One language per run (#59): the site's by default, or the one the viewer asked for.
+        language = context.get('language') or self.languages[0]
+        remaining = deadline - time.monotonic()
+        if remaining < 1:
+            raise InvestigationFailure('Investigation deadline exceeded before the explanation was worded')
+        record = writer.write(pack, self.provider, timeout=min(remaining, self.limits['request_timeout']),
+                              max_tokens=min(writer.MAX_TOKENS, self.limits['max_output_tokens']), language=language)
+        if self.stopped.is_set():
+            return
+        self.workflow.record_explanation(context['id'], run_id, record)
+        activity = [{'tool': 'read_evidence_pack', 'at': utc_now(),
+                     'outcome': f"Worded evidence pack {pack['id']} ({language}): "
+                                + ('model text shown' if record['writer'] == 'model' else 'template shown')}]
+        written = {'writer': record['writer'], 'fallback': record['explanation']['fallback'],
+                   'model_score': writer.scored(record['score']),
+                   'template_score': writer.scored(score(template(pack, language), pack, language)),
+                   'seconds': record['seconds']}
+        summary = encode({'kind': 'explanation', 'pack_id': pack['id'], **written, 'languages': {language: written}})
+        if record['error']:
             self.update(run_id, activity=encode(activity), result=summary)
-            raise InvestigationFailure(error or 'Investigation deadline exceeded before the explanation was worded')
+            raise InvestigationFailure(record['error'])
         self.update(run_id, deadline=deadline, status='completed', finished_at=utc_now(), activity=encode(activity),
                     result=summary)
 
+    def missed(self, run_id, context, error):
+        """An explanation run that failed before its language was worded (deadline in the queue or in the request,
+        no slot): the template is shown labelled as a fallback with the reason (#59), not as if the model had not
+        been asked. An earlier model-written text of the same evidence pack is kept."""
+        if not (self.explanations and context['kind'] == 'fault') or self.stopped.is_set():
+            return
+        from . import writer
+        pack = self.workflow.evidence_pack_of(context['id'])
+        if pack is None:
+            return
+        language = context.get('language') or self.languages[0]
+        record = self.workflow.explanation_record(context['id'], language)
+        if record and record['pack_id'] == pack['id'] and (record.get('run_id') == run_id or record['writer'] == 'model'):
+            return
+        self.workflow.record_explanation(context['id'], run_id, writer.missed(pack, self.provider, error, language))
+
+    def fail(self, run_id, context, error):
+        self.update(run_id, status='failed', finished_at=utc_now(), error=error)
+        self.missed(run_id, context, error)
+
     def execute(self, run_id, context):
         deadline = time.monotonic() + self.limits['deadline_seconds']
-        watchdog = Timer(self.limits['deadline_seconds'], lambda: self.update(
-            run_id, status='failed', finished_at=utc_now(), error='Investigation deadline exceeded'))
+        watchdog = Timer(self.limits['deadline_seconds'], lambda: self.fail(
+            run_id, context, 'Investigation deadline exceeded'))
         watchdog.daemon = True
         watchdog.start()
         rounds, tools, activity = 0, 0, []
@@ -496,10 +517,9 @@ class Investigations:
             finally:
                 self.slots.release()
         except InvestigationFailure as error:
-            self.update(run_id, status='failed', finished_at=utc_now(),
-                        error='Investigation deadline exceeded' if time.monotonic() >= deadline else str(error))
+            self.fail(run_id, context, 'Investigation deadline exceeded' if time.monotonic() >= deadline else str(error))
         except Exception:
             # Unexpected exception details can contain source text; never show them.
-            self.update(run_id, status='failed', finished_at=utc_now(), error='Investigation failed safely; no report accepted')
+            self.fail(run_id, context, 'Investigation failed safely; no report accepted')
         finally:
             watchdog.cancel()

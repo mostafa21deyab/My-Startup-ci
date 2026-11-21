@@ -41,11 +41,15 @@ const EXPLANATION_WORDS = {
   en: {model: 'Local model · checked against the evidence pack', fallback: 'Template fallback · model text not shown',
        writing: 'Template · local model writing', template: 'Template · from the evidence pack', safety: 'Safety step',
        pack: 'Evidence pack', approved: sop => `Safety step — approved wording (${{de: 'German', en: 'English'}[sop] || sop})`,
-       open: id => `Open evidence #${id}`},
+       open: id => `Open evidence #${id}`,
+       notYet: 'The local model has not worded this explanation in English. It words the site language live; other languages on request.',
+       ask: 'Word in English with the local model'},
   de: {model: 'Lokales Modell · gegen das Evidenzpaket geprüft', fallback: 'Vorlage als Ersatz · Modelltext nicht gezeigt',
        writing: 'Vorlage · lokales Modell schreibt', template: 'Vorlage · aus dem Evidenzpaket', safety: 'Sicherheitsschritt',
        pack: 'Evidenzpaket', approved: sop => `Sicherheitsschritt — freigegebener Wortlaut (${{de: 'Deutsch', en: 'Englisch'}[sop] || sop})`,
-       open: id => `Beleg #${id} öffnen`},
+       open: id => `Beleg #${id} öffnen`,
+       notYet: 'Das lokale Modell hat diese Erklärung noch nicht auf Deutsch formuliert. Es formuliert live die Sprache des Standorts, andere Sprachen auf Anfrage.',
+       ask: 'Mit dem lokalen Modell auf Deutsch formulieren'},
 };
 
 function state() {
@@ -274,7 +278,10 @@ function explanationSection(item) {
     : explained.fallback ? badge(words.fallback, 'amber')
     : badge(writing ? words.writing : words.template, 'gray');
   const reason = explained.fallback ? `<p class="writer-fallback source-warning" role="status">${escape(explained.fallback.reason)}</p>` : '';
-  return `<section class="explanation" id="incident-explanation" lang="${escape(language)}" aria-label="${escape(explained.title || 'Incident explanation')}" data-writer="${escape(explained.writer)}${explained.fallback ? '-fallback' : ''}"><div class="section-label"><h3>${escape(explained.title || 'Incident explanation')}</h3>${label}</div>${reason}${sections}<p class="muted">${escape(explained.notice)} ${escape(words.pack)} ${escape(explained.pack_id)}.</p></section>`;
+  // A run words only the site's language live (#59); another language is worded when the viewer asks for it.
+  const askable = explained.writer === 'template' && !explained.fallback && !writing && item.investigation?.availability === 'configured';
+  const ask = askable ? `<p class="word-request"><span class="muted">${escape(words.notYet)}</span><button type="button" data-word-language="${escape(language)}" data-incident="${escape(item.id)}" data-version="${item.version}">${escape(words.ask)}</button></p>` : '';
+  return `<section class="explanation" id="incident-explanation" lang="${escape(language)}" aria-label="${escape(explained.title || 'Incident explanation')}" data-writer="${escape(explained.writer)}${explained.fallback ? '-fallback' : ''}"><div class="section-label"><h3>${escape(explained.title || 'Incident explanation')}</h3>${label}</div>${reason}${ask}${sections}<p class="muted">${escape(explained.notice)} ${escape(words.pack)} ${escape(explained.pack_id)}.</p></section>`;
 }
 // Follow-up questions (#56): three suggested from the evidence pack, or the person's own. The local model answers from
 // the pack alone; code checks the answer. A rejected or missing model answer shows the retrieval baseline (the pack's
@@ -507,7 +514,12 @@ try { $('actor').value = localStorage.getItem('embodiq-actor') || ''; } catch {}
 $('actor').addEventListener('input', () => { try { localStorage.setItem('embodiq-actor', $('actor').value); } catch {} });
 document.addEventListener('click', async event => {
   const read = event.target.closest('[data-read]'), ref = event.target.closest('[data-reference],[data-source],[data-run-context]');
-  const start = event.target.closest('[data-investigate]');
+  const start = event.target.closest('[data-investigate]'), word = event.target.closest('[data-word-language]');
+  if (word) {
+    word.disabled = true;
+    await action('/api/incidents/' + word.dataset.incident + '/investigations', {version:Number(word.dataset.version), language:word.dataset.wordLanguage});
+    if (word.isConnected) word.disabled = false;
+  }
   if (start) {
     start.disabled = true;
     await action('/api/incidents/' + start.dataset.investigate + '/investigations', {version:Number(start.dataset.version)});

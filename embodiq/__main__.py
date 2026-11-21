@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import sqlite3
 from urllib.parse import urlparse
 
@@ -99,6 +100,9 @@ def main():
         site.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE,
                              help="Site default language of the incident explanation (default en). Each viewer can "
                                   "switch between English and German in the workspace header")
+        site.add_argument("--model", choices=MODELS, help="Local model profile that words explanations and "
+                          f"answers (default: EMBODIQ_MODEL, else {DEFAULT_MODEL}; see docs/research/"
+                          "2026-11-21-writer-bake-off.md)")
     walkthrough.add_argument("--warning-threshold", type=float, default=0.5,
                              help="With --packaging: chance of a timeout within 8 machine hours an early warning "
                                   "needs, 0.1 to 0.9 (default 0.5)")
@@ -163,6 +167,9 @@ def main():
         parser.error("--limit must be between 1 and 1000")
     if hasattr(args, "port") and not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
+    if args.command in ("demo", "dashboard") and args.model:
+        # The flag wins over EMBODIQ_MODEL for this process: every reader of `local_model.settings()` sees it.
+        os.environ["EMBODIQ_MODEL"] = args.model
     logging.basicConfig(level=logging.WARNING)
     try:
         if args.command == "train-likely-causes":

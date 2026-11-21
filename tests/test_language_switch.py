@@ -321,17 +321,20 @@ def test_the_viewer_switches_language_in_the_header_and_the_site_default_applies
         listing = get(url)
         run = post(url, f"/api/incidents/{fault['id']}/investigations", {"version": fault["version"]})
         run = wait_run(url, run["id"])
-        default, english = get(url, f"/api/incidents/{fault['id']}"), get(url, f"/api/incidents/{fault['id']}?lang=en")
+        before = get(url, f"/api/incidents/{fault['id']}?lang=en")
         with pytest.raises(Exception, match="400"):
             get(url, f"/api/incidents/{fault['id']}?lang=fr")
         playwright()
-        run_check("language-check.cjs", url, fault["id"])
+        run_check("language-check.cjs", url, fault["id"])  # asks for English in the page (#59)
+        default, english = get(url, f"/api/incidents/{fault['id']}"), get(url, f"/api/incidents/{fault['id']}?lang=en")
     assert listing["languages"] == {"site": "de", "choices": [{"id": "de", "name": "Deutsch"},
                                                               {"id": "en", "name": "English"}]}
-    # The site's default language is worded first, and shown when the viewer has not picked one.
+    # The run words the site's default language only (#59), shown when the viewer has not picked one; English
+    # was worded when the viewer asked for it in the page.
     asked = [r for r in requests if r["max_tokens"] != 1]
     assert ["German sentences" in r["messages"][0]["content"] for r in asked] == [True, False]
-    assert run["status"] == "completed" and set(run["result"]["languages"]) == {"de", "en"}
+    assert run["status"] == "completed" and set(run["result"]["languages"]) == {"de"}
+    assert (before["explanation"]["writer"], before["explanation"]["fallback"]) == ("template", None)
     assert (default["language"], default["explanation"]["language"], default["explanation"]["writer"]) == (
         "de", "de", "model")
     assert (english["language"], english["explanation"]["language"], english["explanation"]["writer"]) == (
