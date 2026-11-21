@@ -19,8 +19,11 @@ How it works:
    set up, `FeatureBackend` runs instead: evidence numbers of the likely-causes model plus how the station was
    left, each on a quantile scale (Euclidean distance). The view always names the backend that ran.
 2. Calibrate on generated incidents of the known causes (A-D), split by played run. Each calibration incident is
-   compared with a small case library (`LIBRARY` other incidents on its station); the threshold is the largest
-   distance at which at most `WRONG_MATCH_LEVEL` of the nearest cases closer than it had another cause (a setting).
+   compared with a small case library (`LIBRARY` other incidents on its station). The threshold method is chosen on
+   the calibration incidents alone (`select_method`, `SELECTION_RULE`): "precision", the largest distance at which
+   at most `WRONG_MATCH_LEVEL` of the nearest cases closer than it had another cause (a setting), or "wrong-rate",
+   the largest distance under which at most that share of wrong-cause nearest cases fall. The chosen method then
+   sets the threshold on all calibration incidents.
 3. Measure on held-out generated incidents, the unfamiliar fault E included, the same way: hits, wrong matches,
    misses, and the same for the simple baseline rule beside it (`BASELINE_RULE`), on the same incidents and
    libraries.
@@ -75,7 +78,9 @@ class FeatureBackend:
     stroke failed (jump over the recent strokes), how the strokes drifted before it (slowdown), the air supply
     (inlet and header pressure drop, the other station's stroke) and whether the rod was left at its retracted end.
     Each number is on its quantile among the fit incidents (a missing number sits mid-scale with an indicator);
-    Euclidean distance. The set was chosen by hand on simulated runs (see notes): a design choice, not fitted."""
+    Euclidean distance. The set was chosen by hand on simulated runs, with the unfamiliar fault E and the full-story
+    run in view (disclosed in notes/58 and the audit notes): a design choice, not fitted and not selected blind. The
+    threshold method, by contrast, is selected on calibration incidents only (`select_method`)."""
 
     id = "evidence-features"
     title = "Evidence features · likely-causes numbers on a quantile scale, Euclidean distance (TSPulse fallback)"
@@ -278,6 +283,51 @@ def threshold(nearest, level=WRONG_MATCH_LEVEL, least=MIN_MATCHES):
     return limit
 
 
+def wrong_rate(nearest, level=WRONG_MATCH_LEVEL, least=MIN_MATCHES):
+    """The other threshold method: the largest distance at which at most `level` of the nearest cases with another
+    cause are this close or closer. It caps how often a wrong-cause nearest case is shown, not the share of shown
+    matches that are wrong. 0 with fewer than `least` wrong-cause pairs."""
+    wrong = sorted(distance for distance, same in nearest if not same)
+    if len(wrong) < least:
+        return 0.0
+    from bisect import bisect_right
+    allowed = math.floor(level * len(wrong))
+    # Ties count together: a distance qualifies only if every wrong pair at or under it fits within `allowed`.
+    return max((d for d in wrong if bisect_right(wrong, d) <= allowed), default=0.0)
+
+
+METHODS = {"precision": threshold, "wrong-rate": wrong_rate}  # in order of preference on a tie
+SELECTION_RULE = ("Chosen on the calibration incidents only (known causes A-D; never E, never the test split), "
+                  "halved by played run: each method sets its threshold on one half and is scored on the other. "
+                  "Among methods at or under the wrong-match level there, the one with the highest found share; if "
+                  "none is, the one with the lowest wrong share.")
+
+
+def select_method(rows, fitted, seed=SEED, level=WRONG_MATCH_LEVEL):
+    """Pick the threshold method by SELECTION_RULE from calibration incidents `rows` alone."""
+    choose, _, score = split_by_run([row["run"] for row in rows], seed + 1, (0.5, 0.0))
+    choose, score = [rows[i] for i in choose], [rows[i] for i in score]
+    pairs = _calibration_pairs(choose, [fitted.vector(r["raw"]) for r in choose], fitted.distance, seed)
+    vectors = [fitted.vector(r["raw"]) for r in score]
+    candidates = {}
+    for name, method in METHODS.items():
+        limit = method(pairs, level)
+        found = measure(score, vectors, fitted.distance, limit, seed)["model"]
+        candidates[name] = {"threshold": round(limit, 6),
+                            "measured": {k: v for k, v in found.items() if k != "by_cause"}}
+    within = [n for n, c in candidates.items()
+              if c["measured"]["wrong_share"] is not None and c["measured"]["wrong_share"] <= 100 * level]
+    if within:
+        chosen = max(within, key=lambda n: (candidates[n]["measured"]["found_share"] or 0, -list(METHODS).index(n)))
+    else:
+        chosen = min(candidates, key=lambda n: (candidates[n]["measured"]["wrong_share"]
+                                                if candidates[n]["measured"]["wrong_share"] is not None
+                                                else math.inf, list(METHODS).index(n)))
+    return {"method": chosen, "rule": SELECTION_RULE, "candidates": candidates,
+            "causes": sorted({row["cause"] for row in rows}), "choose_incidents": len(choose),
+            "score_incidents": len(score)}
+
+
 def best_wrong(nearest, least=MIN_MATCHES):
     """The lowest wrong-match share (%) over the nearest cases up to some distance, counted over at least `least`
     of them, and how many: what calibration could reach. (None, 0) with fewer than `least` pairs."""
@@ -358,7 +408,8 @@ class Memory:
     def __init__(self, fitted, limit, card):
         self.backend, self.threshold, self.card = fitted, limit, card
         self.version = hashlib.sha256(json.dumps([fitted.id, fitted.version, limit, card["level"],
-                                                  RECURRENCE_HOURS]).encode()).hexdigest()[:12]
+                                                  card.get("threshold_method"), RECURRENCE_HOURS]
+                                                 ).encode()).hexdigest()[:12]
 
 
 def calibrate(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MATCH_LEVEL):
@@ -368,11 +419,13 @@ def calibrate(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MA
     fitted = chosen.fit([rows[i]["raw"] for i in fit if rows[i]["cause"] in KNOWN])
     calibration = [rows[i] for i in calibration if rows[i]["cause"] in KNOWN]
     test = [rows[i] for i in test]
+    selection = select_method(calibration, fitted, seed, level)  # blind: calibration incidents only
     pairs = _calibration_pairs(calibration, [fitted.vector(r["raw"]) for r in calibration], fitted.distance, seed)
-    limit, (best, best_count) = threshold(pairs, level), best_wrong(pairs)
+    limit, (best, best_count) = METHODS[selection["method"]](pairs, level), best_wrong(pairs)
     measured = measure(test, [fitted.vector(r["raw"]) for r in test], fitted.distance, limit, seed)
     card = {"backend": {"id": fitted.id, "version": fitted.version, "title": fitted.title},
-            "threshold": round(limit, 6), "level": level, "recurrence_hours": RECURRENCE_HOURS,
+            "threshold": round(limit, 6), "threshold_method": selection["method"], "selection": selection,
+            "level": level, "recurrence_hours": RECURRENCE_HOURS,
             "incidents": len(rows), "seed": seed, "fit_incidents": len(fit),
             "calibration_incidents": len(calibration), "test_incidents": len(test),
             "causes_calibrated": list(KNOWN), "causes_measured": list(ALL), "measured": measured,

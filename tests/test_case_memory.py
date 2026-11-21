@@ -203,6 +203,19 @@ def test_calibration_states_the_setting_and_measures_held_out_hits_and_misses_be
     assert card["baseline"]["rule"].startswith("Same station and the same first signal")
 
 
+def test_the_threshold_method_is_selected_on_the_calibration_incidents_only_blind_to_e_and_the_test_split(memory):
+    card = memory.card
+    selection = card["selection"]
+    assert set(selection["candidates"]) == {"precision", "wrong-rate"}
+    assert card["threshold_method"] == selection["method"] in selection["candidates"]
+    # Selection uses the calibration incidents only (known causes A-D), halved by played run: never E, never test.
+    assert set(selection["causes"]) <= {"A", "B", "C", "D"}
+    assert selection["choose_incidents"] + selection["score_incidents"] == card["calibration_incidents"]
+    for result in selection["candidates"].values():
+        assert result["measured"]["incidents"] == selection["score_incidents"]
+    assert "highest found share" in selection["rule"]
+
+
 def test_the_case_memory_model_is_registered_with_its_setting_and_measures(tmp_path, memory):
     recording = Recording(tmp_path, valve_sticking(4))
     recording.until()
