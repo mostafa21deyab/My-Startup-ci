@@ -316,6 +316,39 @@ class Investigations:
             raise InvestigationFailure('Final report limit exceeded after source instruction expansion')
         return result
 
+    QUESTION_WAIT = 20  # seconds a follow-up question waits for a free model slot before retrieval answers
+
+    def ask(self, identifier, body):
+        """Answer one follow-up question on a fault incident episode (#56) from its evidence pack alone
+        (`embodiq.follow_up`), with the local model when it is on and a slot frees up in time, else the retrieval
+        baseline, labelled. The model gets no tools: it can read, call or change nothing outside the pack. Code
+        keeps the answer record for the scorecard."""
+        from . import follow_up
+        if set(body) != {'question'}:
+            raise WorkflowError('A follow-up question needs only its question text')
+        try:
+            question = follow_up.clean(body['question'])
+        except ValueError as error:
+            raise WorkflowError(str(error))
+        pack = self.workflow.evidence_pack_of(identifier)
+        if pack is None:
+            self.workflow.detail(identifier)  # unknown incident: 404
+            raise WorkflowError('No evidence pack for this incident episode yet; follow-up questions need one', 409)
+        if self.stopped.is_set():
+            raise WorkflowError('Investigator is stopping', 503)
+        model = self.provider if self.configured else None
+        acquired = model is not None and self.slots.acquire(timeout=self.QUESTION_WAIT)
+        try:
+            record = follow_up.answer(pack, question, model, timeout=self.limits['request_timeout'],
+                                      max_tokens=min(follow_up.MAX_TOKENS, self.limits['max_output_tokens']),
+                                      unavailable=None if model is None or acquired
+                                      else 'the local model is busy with other runs')
+        finally:
+            if acquired:
+                self.slots.release()
+        self.workflow.record_follow_up(identifier, record)
+        return {'answer': record['shown'], 'follow_up': self.workflow.follow_up_view(identifier)}
+
     def explain(self, run_id, context, deadline):
         """A run on a fault incident episode words its evidence pack into the incident explanation (#54): one
         schema-constrained request holding only the pack, no tool rounds (the pack already holds every fact it may
