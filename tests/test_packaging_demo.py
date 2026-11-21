@@ -269,7 +269,9 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     played = load_scenario("air-leak")
     for route, text in shown.items():
         assert not truth_shown(text, played), (route, truth_shown(text, played))
-    assert not truth_shown(log[:log.index("Run ended")].replace("Fault scenario: air-leak", ""), played)
+    # The live log names no scenario: the name is printed only once the run has ended.
+    assert not truth_shown(log[:log.index("Run ended")], played)
+    assert "Fault scenario: air-leak" in log[log.index("Run ended"):]
     # No scorecard is reachable while the run is live: the routes answer like any unknown route.
     assert scorecard_while_live == {"/scorecard": (404, "Not found"), "/api/scorecard": (404, "Not found")}
     directory = Path(re.search(r"Owned demo data/config: (\S+)", log)[1])
@@ -319,6 +321,8 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     [bands] = [s for s in card["sections"] if s["id"] == "healthy-baseline"]
     [row] = bands["rows"]
     assert (row["fault"], row["deviation_source"], row["deviation_signal"]) == ("A1", "pusher-sim", "StrokeTime")
+    # Regression bound, not a quality claim: quality is measured and reported (scorecard, notes), never asserted.
+    # This only catches a broken pipeline (far below what the same seed gave when written).
     assert row["lead_hours"] > 0 and row["deviation_machine_hours"] < row["incident_machine_hours"]
     measures = {m["label"]: m["value"] for m in bands["measures"]}
     assert measures["Injected faults with a deviation before their incident episode"] == 1
@@ -397,7 +401,7 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
     played = load_scenario("full-story")
     for route, text in shown.items():
         assert not truth_shown(text, played), (route, truth_shown(text, played))
-    live_log = log[:log.index("Run ended")].replace("Fault scenario: full-story", "")
+    live_log = log[:log.index("Run ended")]  # names no scenario while the run is live
     assert not truth_shown(live_log, played)
     directory = Path(re.search(r"Owned demo data/config: (\S+)", log)[1])
     for name in ("evidence.sqlite", "workflow.sqlite", "inferences.sqlite"):
@@ -489,3 +493,26 @@ def test_the_presenter_picks_the_scenario_at_start_and_no_option_injects_a_fault
     text = " ".join(result.stdout.split()).replace("- ", "-")
     assert "default full-story; built in: air-leak, full-story, healthy" in text
     assert "inject" not in text.lower()
+
+
+def test_the_narration_picks_the_deviation_to_announce_from_the_live_board_alone():
+    """Decision time only: the announced deviation comes from what the board shows now, on any station, never from
+    the precomputed playback (which station stops next). Here the sealer deviates first while the pusher, a station
+    the playback would stop, shows nothing yet."""
+    from embodiq.packaging_demo import deviation_ahead
+
+    def band(since):
+        return {"model": {"id": "healthy-bands"}, "signal": "StrokeTime", "since": since, "label": "Deviation · x"}
+    board = {"pusher-sim": {"name": "Pusher P1", "reported_state": "Running", "deviations": []},
+             "sealer-sim": {"name": "Case sealer S1", "reported_state": "Running",
+                            "deviations": [band("2026-11-21T10:00:02+00:00")]},
+             "infeed-sim": {"name": "Infeed conveyor C1", "reported_state": "Running",
+                            "deviations": [band("2026-11-21T10:00:05+00:00")]},
+             "air-line-sim": {"name": "Air line", "reported_state": "Faulted",
+                              "deviations": [band("2026-11-21T10:00:00+00:00")]},  # not Running: not announced
+             "palletizer-sim": {"name": "Palletizer robot R1", "reported_state": "Running",
+                                "deviations": [{"model": {"id": "tspulse"}, "since": "2026-11-21T09:00:00+00:00"}]}}
+    found = deviation_ahead(board)
+    assert found["machine"]["name"] == "Case sealer S1"  # the earliest banded deviation on a Running station
+    assert found["deviation"]["since"] == "2026-11-21T10:00:02+00:00"
+    assert deviation_ahead({"pusher-sim": board["pusher-sim"]}) is None

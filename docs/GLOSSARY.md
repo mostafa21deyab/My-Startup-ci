@@ -129,9 +129,17 @@ _Avoid_: Normal (unqualified)
 How unusual a machine's recent signals are next to its healthy baseline, scaled so 1 is the most any known-healthy run reached. Above 1 for long enough is a deviation. It is an inference, not a reported state.
 _Avoid_: Anomaly score, health (unqualified)
 
+**Deviation**:
+A banded signal outside its healthy baseline, or a health score above 1, for several reports in a row while the machine reports running. It is declared at the report that makes it a deviation; from then on it can be shown. It is an inference, not a fault and not a cause.
+_Avoid_: Anomaly, alarm, fault
+
 **Known cause**:
 A physical cause named as a component and a failure, such as "pusher P1 · fitting leak", that Embodiq can list among likely causes and that people pick when recording a confirmed cause.
 _Avoid_: Failure code
+
+**Known cause list**:
+The fixed list of known causes a station can have, the same on every incident episode on that station whatever happened. People pick from it when recording a confirmed cause; it is static configuration, not an inference.
+_Avoid_: Likely causes
 
 **Likely causes**:
 The short list of physical causes the evidence supports for one incident episode, with a stated confidence that the true cause is in the list. It is an inference, never an observation or a confirmed cause.
@@ -180,9 +188,17 @@ A past incident episode whose evidence resembles the current one but that has no
 **Recurrence**:
 A new incident episode that resembles a case and starts soon after that case's fix. It suggests the fix did not hold; it does not establish that the confirmed cause was wrong.
 
+**Case memory**:
+The layer that compares a new incident episode with earlier ones on its station: it shows case matches, similar episodes and recurrences. It uses only what the team had recorded before the episode opened.
+_Avoid_: Diagnosis history, learned labels
+
 **Injected fault**:
 The fault the simulated packaging cell was scripted to produce. It is the experiment's ground truth, hidden while the incident is handled and used only to score Embodiq afterwards.
 _Avoid_: Confirmed cause
 
 **Fault scenario**:
 A scripted, repeatable sequence of injected faults that the simulated packaging cell plays, such as "air leak, then valve sticking twice". The presenter picks one before a run; no fault is injected by hand during it.
+
+**Scorecard**:
+The page shown only after a simulated run ends that scores each injected fault against what Embodiq showed: incident episodes, deviations, likely causes, early warnings and case matches, each beside its simple baseline. It holds measured values only, with no pass marks, and is not evidence about a real machine.
+_Avoid_: Report card, accuracy (unqualified)

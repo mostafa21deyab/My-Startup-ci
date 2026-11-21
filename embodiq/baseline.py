@@ -6,7 +6,8 @@ machine with no LineSpeed (the air line's HeaderPressure) has one band, at line 
 
 A deviation is an inference, never a fault and never an observation (ADR 0001): a banded signal reported outside
 its band `persist` times in a row while the machine reports Running with no fault code. It is stored in the
-inference store (`embodiq.inferences`, kind "deviation"), opened at its first report outside the band and
+inference store (`embodiq.inferences`, kind "deviation"), opened at its first report outside the band (its
+`started_at`) and declared at the `persist`-th (payload `declared_at`: from then on it can be shown), and
 closed at its first report back inside, once `persist` reports in a row are back inside. Reports are judged
 in receive order against the machine's latest LineSpeed; a report while the machine is stopped or faulted is not
 judged. `Monitor` judges new observations on a server thread; it resumes from its stored cursor after a restart.
@@ -19,9 +20,7 @@ from collections import defaultdict
 from functools import lru_cache
 import hashlib
 import json
-import sqlite3
 from statistics import median
-from threading import Event, Thread
 from contextlib import closing
 from pathlib import Path
 
@@ -163,6 +162,8 @@ class Evaluator:
             self.store.update(track["open"], row["id"], payload)
         elif track["out"] >= self.persist:
             first_id, first_at = track["first"]
+            # Declared here, at the persist-th report outside the band: from now on the board can show it.
+            payload |= {"declared_at": row["received_at"], "declared_observation_id": row["id"]}
             track["payload"] = payload
             track["open"] = self.store.open("deviation", self.model, source, row["endpoint"], signal, first_at,
                                             first_id, payload)
@@ -174,10 +175,11 @@ def _payload(signal, band, speed, value, previous, observation_id):
     excess = round(abs(value - edge), 3)
     peak = previous["peak"] if previous and abs(previous["peak"] - band["median"]) >= abs(value - band["median"]) \
         else value
+    declared = {key: previous[key] for key in ("declared_at", "declared_observation_id") if previous and key in previous}
     return {"signal": signal, "unit": band["unit"], "line_speed": speed,
             "band": {"low": band["low"], "median": band["median"], "high": band["high"]},
             "value": value, "peak": peak, "excess": excess, "direction": "above" if value > band["high"] else "below",
-            "last_observation_id": observation_id}
+            "last_observation_id": observation_id, **declared}
 
 
 class Monitor:
@@ -185,27 +187,24 @@ class Monitor:
     observations."""
 
     def __init__(self, evidence_path, inference_path, baseline, interval=0.25, evaluator=None,
-                 name="embodiq-baseline"):
+                 name="embodiq-baseline", label="Healthy baseline bands"):
+        from .workers import Loop
         # Open the inference store here, not on the thread: other server threads (likely causes, TSPulse) open it
         # too, and two first opens at once can find it locked.
         self.evaluator, self.interval = (evaluator or Evaluator)(evidence_path, inference_path, baseline), interval
-        self.stopped, self.error = Event(), None
-        self.thread = Thread(target=self.run, daemon=True, name=name)
+        # Any error in a step is logged and kept as this worker's status (`embodiq.workers`).
+        self.loop = Loop(label, name, self.evaluator.step, interval, busy=bool)
+        self.thread = self.loop.thread
 
-    def run(self):
-        while not self.stopped.is_set():
-            try:
-                read = self.evaluator.step()
-                self.error = None
-            except (sqlite3.Error, OSError) as error:
-                read, self.error = 0, str(error)
-            if not read:
-                self.stopped.wait(self.interval)
+    @property
+    def error(self):
+        return self.loop.error
+
+    def status(self):
+        return self.loop.status()
 
     def close(self):
-        self.stopped.set()
-        if self.thread.is_alive():
-            self.thread.join(timeout=10)
+        self.loop.stop()
         self.evaluator.close()
 
 
