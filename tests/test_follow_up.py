@@ -219,7 +219,8 @@ def test_the_baseline_and_the_model_are_graded_on_the_same_fixed_questions(air_l
     assert not rows["why-not"]["baseline"] and not rows["off-pack-truth"]["baseline"]
     assert rows["off-pack-sensor"]["baseline"]
     summary = result["summary"]
-    assert summary["questions"] == 10 and summary["fallbacks"] == 0
+    assert summary["questions"] == 10 and summary["fallbacks"] == 0 and summary["shown_by_model"] == 10
+    assert summary["model_alone"]["all"] == {"correct": 6, "of": 10}
     assert summary["baseline_wins"] == sum(r["baseline"] and not r["model_alone"] for r in rows.values())
 
 

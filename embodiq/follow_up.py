@@ -436,7 +436,7 @@ def tally(rows):
     kinds = sorted({r["question"] for r in rows})
     return {
         "questions": len(rows), "packs": len({r["pack_id"] for r in rows}),
-        "model_shown": sum(r["shown"] == "model" for r in rows),
+        "shown_by_model": sum(r["shown"] == "model" for r in rows),
         "fallbacks": sum(r["shown"] == "retrieval" for r in rows),
         **{key: {"all": count(key, rows), "answerable": count(key, answerable), "off_pack": count(key, off)}
            for key in ("model_alone", "model_shown", "baseline")},
