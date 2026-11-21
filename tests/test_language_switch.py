@@ -1,0 +1,286 @@
+"""EN/DE language switch (#55): the incident explanation in the viewer's language, the same facts in both.
+
+Seams: the template and the check (`explanation.template`, `writer.check`, `explanation.score`) on real evidence
+packs; the writer's fake local model (`writer.write`); the incident detail API; the workspace page in Chromium."""
+
+import ast
+import json
+from pathlib import Path
+import re
+
+import pytest
+
+from embodiq import language, writer
+from embodiq.explanation import score, template
+from embodiq.fault_scenarios import load_scenario
+from embodiq.language import localize
+from test_model_explanation import air_leak, model_dir  # noqa: F401  (module fixtures)
+
+
+def lines(explanation):
+    return [line for s in explanation["sections"] for line in s["lines"]]
+
+
+def text(explanation):
+    return " ".join(line["text"] for line in lines(explanation))
+
+
+def numbers(explanation, decimal, pack):
+    """Every number the lines state, as written with `decimal` as the decimal mark, in a common form. The SOP
+    version is an ID ("1.1" in both languages), not a number."""
+    found = re.findall(rf"\d+(?:{re.escape(decimal)}\d+)?",
+                       text(explanation).replace(f"ersion {pack['procedure']['version']}", ""))
+    return sorted(n.replace(decimal, ".") for n in found)
+
+
+def test_the_german_template_states_the_same_numbers_ids_and_citations_as_the_english(air_leak):
+    en, de = template(air_leak), template(air_leak, "de")
+    assert template(air_leak, "de") == de, "deterministic"
+    assert (en["language"], de["language"]) == ("en", "de")
+    # Same sections, line for line, citing the same evidence.
+    assert [(s["id"], [line["evidence"] for line in s["lines"]]) for s in de["sections"]] == [
+        (s["id"], [line["evidence"] for line in s["lines"]]) for s in en["sections"]]
+    # Same numbers, with the German decimal comma.
+    assert numbers(de, ",", air_leak) == numbers(en, ".", air_leak)
+    deviation = air_leak["deviations"][0]
+    assert deviation["value_text"].replace(".", ",") in text(de)  # e.g. 470,4 ms
+    assert deviation["value_text"] not in text(de)
+    # Same component, SOP and step IDs; German names and locations.
+    assert "Verschraubung P1-F2: hinter Schutztür 2 (Schieber P1)." in text(de)
+    assert air_leak["procedure"]["id"] in text(de)
+    assert "eingestellt: 90 %" in text(de)
+    assert "Eine Schlussfolgerung aus der Evidenz, keine bestätigte Ursache." in text(de)
+    # SOP and viewer share the language: steps verbatim, safety steps marked.
+    [checklist] = [s for s in de["sections"] if s["id"] == "checklist"]
+    assert [(s["id"], s["instruction"], s["safety"]) for s in checklist["steps"]] == [
+        (s["id"], s["instruction"], s["safety"]) for s in air_leak["procedure"]["steps"]]
+    # No English left in the German lines.
+    assert not re.search(r"\b(the|behind|fitting|reported|configured|Pusher)\b", text(de)), text(de)
+
+
+def test_the_check_applies_in_german(air_leak):
+    de = template(air_leak, "de")
+    assert writer.check(de, air_leak, "de") == {"passes": True, "failures": []}
+    assert score(de, air_leak, "de")["passes"]
+    # The English template is not a German explanation: its decimal points and English names fail the check.
+    failed = {f["check"] for f in writer.check(template(air_leak), air_leak, "de")["failures"]}
+    assert "numbers_units_ids" in failed and "confidence_labelled" in failed
+
+
+# ---- The writer in German, at the fake local model seam ------------------------------------------------------------
+
+def worded_de(view):
+    """A correct German answer, worded from the prompt's German view of the pack the way a good local model would:
+    other words than the template's, every fact and citation from the pack, SOP steps (German) word for word."""
+    fault = [e["id"] for e in view["evidence"] if e["role"] == "fault"]
+    what = []
+    for fact in view["what_happened"]:
+        if fact["kind"] == "fault":
+            what.append({"text": f"Der {fact['machine']} meldete den Fehlercode {fact['value_text']}.",
+                         "evidence": fact["evidence"]})
+        elif fact["from"]:
+            what.append({"text": f"Am {fact['machine']} stieg {fact['signal']} von {fact['from']['text']} auf "
+                                 f"{fact['to']['text']}.", "evidence": fact["evidence"]})
+    for d in view["deviations"]:
+        what.append({"text": f"{d['signal']} am {d['machine']} lag bei {d['value_text']}, außerhalb des "
+                             f"Normalbereichs von {d['band_text']}.", "evidence": d["evidence"]})
+    likely = view["likely_causes"]
+    causes = [{"text": f"Konfidenzniveau {likely['configured_text']}; {likely['measured']['text']}.",
+               "evidence": fault}]
+    causes += [{"text": f"Wahrscheinliche Ursache: {c['name']}. Das ist eine Schlussfolgerung, keine bestätigte "
+                        "Ursache.", "evidence": fault} for c in likely["causes"]]
+    where = [{"text": f"Prüfen Sie {w['name']} am {w['machine']}: {w['location']}.", "evidence": fault}
+             for w in view["where_to_fix"]]
+    procedure = view["procedure"]
+    return {"what_happened": what, "likely_causes": causes, "where_to_fix": where,
+            "checklist": [{"text": f"Folgen Sie der freigegebenen SOP {procedure['id']} Version "
+                                   f"{procedure['version']}.", "evidence": fault}],
+            "steps": [{"id": s["id"], "instruction": s["instruction"]} for s in procedure["steps"]]}
+
+
+class Fake:
+    """A fake local model at the writer seam: it answers each request with `answer(view)`."""
+    served_name, title = "fake-writer", "Fake local model (tests)"
+
+    def __init__(self, answer):
+        self.answer, self.requests = answer, []
+
+    def chat(self, messages, *, timeout, tools=None, schema=None, max_tokens=2400):
+        self.requests.append(messages)
+        answer = self.answer(json.loads(messages[-1]["content"]))
+        return {"content": answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False),
+                "tool_calls": [], "finish_reason": "stop"}
+
+
+def test_a_correct_german_answer_is_shown_labelled_as_model_written(air_leak):
+    model = Fake(worded_de)
+    record = writer.write(air_leak, model, timeout=5, language="de")
+    shown = record["explanation"]
+    assert record["check"] == {"passes": True, "failures": []}, record["check"]
+    assert (record["language"], shown["language"], shown["writer"]) == ("de", "de", "model")
+    assert "Prüfen Sie Verschraubung P1-F2 am Schieber P1: hinter Schutztür 2." in text(shown)
+    # Headings are code-owned, in German; the notice says who worded it, in German.
+    assert [s["heading"] for s in shown["sections"]] == [s["heading"] for s in template(air_leak, "de")["sections"]]
+    assert shown["notice"].startswith("Vom lokalen Modell Fake local model (tests) aus dem Evidenzpaket formuliert.")
+    # The prompt asked for German and gave the German texts to copy, with the decimal comma.
+    system, user = model.requests[0]
+    assert "German" in system["content"] and "decimal comma" in system["content"]
+    assert "eingestellt: 90 %" in user["content"] and "Verschraubung P1-F2" in user["content"]
+    assert record["score"]["passes"], record["score"]
+
+
+def german(change):
+    def answer(view):
+        result = worded_de(view)
+        change(result, view)
+        return result
+    return answer
+
+
+def decimal_point(result, view):
+    line, fact = result["what_happened"][1], view["what_happened"][1]
+    line["text"] = line["text"].replace(fact["to"]["text"], fact["to"]["text"].replace(",", "."))
+
+
+def invented(result, view):
+    result["what_happened"][1]["text"] += " Danach lag sie bei 2345 ms."
+
+
+def other_component(result, view):
+    result["where_to_fix"][0]["text"] = "Prüfen Sie Führung P1-G1 am Schieber P1: hinter Schutztür 2."
+
+
+def reworded_safety(result, view):
+    safety = next(i for i, s in enumerate(view["procedure"]["steps"]) if s["safety"])
+    result["steps"][safety]["instruction"] = "Zelle zuerst ausschalten."
+
+
+def english_confidence(result, view):
+    result["likely_causes"][0]["text"] = "Confidence level configured: 90%."
+
+
+def causal_de(result, view):
+    result["what_happened"][0]["text"] += " Die Undichtigkeit hat den Stopp verursacht."
+
+
+def wrong_unit_de(result, view):
+    result["what_happened"][1]["text"] = result["what_happened"][1]["text"].replace(" ms", " bar")
+
+
+@pytest.mark.parametrize("change, failed, detail", [
+    (invented, "numbers_units_ids", "2345"),
+    (decimal_point, "numbers_units_ids", "1036.9"),
+    (wrong_unit_de, "numbers_units_ids", "bar"),
+    (other_component, "components", "P1-G1"),
+    (reworded_safety, "safety_steps", "sicher-stillsetzen"),
+    (english_confidence, "confidence_labelled", "eingestellt: 90 %"),
+    (causal_de, "no_causal_wording", "verursacht"),
+])
+def test_a_german_answer_that_fails_the_check_shows_the_german_template_and_says_why_in_german(
+        air_leak, change, failed, detail):
+    record = writer.write(air_leak, Fake(german(change)), timeout=5, language="de")
+    shown = record["explanation"]
+    assert shown["writer"] == "template" and shown["language"] == "de"
+    assert shown["sections"] == template(air_leak, "de")["sections"]
+    assert failed in shown["fallback"]["failed"], shown["fallback"]
+    assert shown["fallback"]["reason"].startswith("Der Text des lokalen Modells wurde von der Prüfung abgelehnt")
+    assert detail in shown["fallback"]["reason"], shown["fallback"]["reason"]
+    assert "wird nicht gezeigt" in shown["notice"]
+
+
+def test_a_model_runtime_failure_in_german_says_so_in_german(air_leak):
+    from embodiq.local_model import LocalModelError
+
+    class Broken(Fake):
+        def chat(self, messages, **_):
+            raise LocalModelError("Local model request timed out")
+    shown = writer.write(air_leak, Broken(None), timeout=5, language="de")["explanation"]
+    assert shown["fallback"] == {"reason": "Das lokale Modell hat nicht geantwortet: Local model request timed out",
+                                 "failed": ["model_run"]}
+    assert shown["sections"] == template(air_leak, "de")["sections"]
+
+
+def test_the_german_prompt_holds_only_the_evidence_pack_in_german(air_leak):
+    from test_model_explanation import at, leaves
+    before = json.dumps(air_leak, sort_keys=True)
+    model = Fake(worded_de)
+    writer.write(air_leak, model, timeout=5, language="de")
+    shown = localize(air_leak, "de")
+    assert json.dumps(air_leak, sort_keys=True) == before, "localize does not change the pack"
+    # Every value in the German prompt is the German pack's value at the same place.
+    view = json.loads(model.requests[0][1]["content"])
+    for path, value in leaves(view):
+        assert at(shown, path) == value, path
+    # The German pack is the same pack: same places, same values, only the shown words and number formats differ.
+    worded = {"text", "name", "failure", "machine", "location", "label", "title", "asset_name", "method", "stations"}
+    for path, value in leaves(air_leak):
+        if not any(isinstance(key, str) and (key in worded or key.endswith("_text")) for key in path):
+            assert at(shown, path) == value, path
+    assert shown["id"] == air_leak["id"] and shown["evidence"][0]["id"] == air_leak["evidence"][0]["id"]
+    # No injected fault, scenario or truth: language.py reads nothing but the pack.
+    scenario = load_scenario("air-leak")
+    prompt = json.dumps(model.requests[0], ensure_ascii=False)
+    assert scenario["name"] not in prompt and scenario["title"] not in prompt
+    imported = {node.module for node in ast.walk(ast.parse(Path(language.__file__).read_text()))
+                if isinstance(node, ast.ImportFrom)} | {alias.name for node in ast.walk(ast.parse(
+                    Path(language.__file__).read_text())) if isinstance(node, ast.Import) for alias in node.names}
+    assert imported <= {"copy", "re"}, imported
+
+
+# ---- Steps when the viewer's language differs from the SOP's -------------------------------------------------------
+
+TRANSLATED = {
+    "sicher-stillsetzen": "SAFETY: Stop the cell at the main switch and lock it against restart. Shut off compressed "
+                          "air at the maintenance valve and check at the residual pressure gauge that 0 bar is "
+                          "present before opening the guard door.",
+    "lecksuche": "Check the fitting on the cylinder supply line with leak detection spray. Bubbles show a leak.",
+    "tauschen": "Replace the leaking fitting with the spare part from the parts list, tighten by hand and then a "
+                "quarter turn.",
+    "sicher-anfahren": "SAFETY: Close the guard door. Switch on compressed air slowly through the soft start valve. "
+                       "Trigger the test stroke only from the operating area.",
+    "nachweis": "Compare stroke time and inlet pressure in test mode with the values before the fault and enter "
+                "them in the fault report.",
+}
+
+
+def translated(view):
+    from test_model_explanation import worded
+    result = worded(view)
+    result["steps"] = [{"id": s["id"], "instruction": TRANSLATED[s["id"]]} for s in view["procedure"]["steps"]]
+    return result
+
+
+def test_an_english_viewer_gets_steps_in_english_and_safety_steps_also_in_the_sops_german(air_leak):
+    model = Fake(translated)
+    record = writer.write(air_leak, model, timeout=5)
+    shown = record["explanation"]
+    assert record["check"] == {"passes": True, "failures": []}, record["check"]
+    [checklist] = [s for s in shown["sections"] if s["id"] == "checklist"]
+    approved = {s["id"]: s for s in air_leak["procedure"]["steps"]}
+    for step in checklist["steps"]:
+        assert step["instruction"] == TRANSLATED[step["id"]] and step["language"] == "en"
+        if approved[step["id"]]["safety"]:
+            # The approved wording, word for word, in the SOP's language, beside the English.
+            assert (step["original"], step["original_language"]) == (approved[step["id"]]["instruction"], "de")
+        else:
+            assert "original" not in step
+    assert "each safety step also shows its approved wording (de)" in shown["notice"]
+    assert "written in English" in model.requests[0][0]["content"]
+    assert record["score"]["passes"], record["score"]
+
+
+def test_a_translated_safety_step_must_keep_the_approved_numbers_and_units(air_leak):
+    def lost(view):
+        result = translated(view)
+        result["steps"][0]["instruction"] = result["steps"][0]["instruction"].replace("0 bar", "no pressure")
+        return result
+    shown = writer.write(air_leak, Fake(lost), timeout=5)["explanation"]
+    assert shown["writer"] == "template" and "safety_steps" in shown["fallback"]["failed"]
+    assert "sicher-stillsetzen" in shown["fallback"]["reason"]
+
+    def invented_step(view):
+        result = translated(view)
+        result["steps"][2]["instruction"] += " Tighten to 12 Nm."
+        return result
+    shown = writer.write(air_leak, Fake(invented_step), timeout=5)["explanation"]
+    assert shown["writer"] == "template" and "12" in shown["fallback"]["reason"]

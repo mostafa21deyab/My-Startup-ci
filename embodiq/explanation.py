@@ -38,6 +38,7 @@ from threading import Event, Thread
 
 from .baseline import DECIMALS, deviations_at
 from .inferences import consumer_state, evaluated_up_to, read_model
+from .language import DEFAULT_LANGUAGE, localize, unit
 from .likely_causes import MODEL_ID as LIKELY_CAUSES, SOURCES, for_incident
 from .machine_map import component
 from .packaging import PNEUMATIC, STATIONS
@@ -291,9 +292,16 @@ def build_pack(incident, evidence, deviations, named, catalog, catalog_error=Non
 
 # ---- What an explanation may say ----------------------------------------------------------------------------------
 
-NUMBER = re.compile(r"\d+(?:\.\d+)?")
-WORDS = {"held-out", "first-checks", "end-of-stroke", "straight-line"}  # hyphenated plain words, not IDs
-TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+|\d+(?:\.\d+)?|packs/min|\bms\b|\bbar\b")
+# Per language (#55): how a number is written (German: decimal comma) and what counts as a token to check. A German
+# text that writes 504.5 states no number the German pack shows: the decimal point is the wrong format there.
+NUMBERS = {"en": re.compile(r"\d+(?:\.\d+)?"), "de": re.compile(r"\d+(?:[.,]\d+)*")}
+NUMBER = NUMBERS["en"]
+WORDS = {"held-out", "first-checks", "end-of-stroke", "straight-line", "p-wert"}  # hyphenated plain words, not IDs
+TOKENS = {"en": re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+|\d+(?:\.\d+)?|packs/min|\bms\b|\bbar\b"),
+          "de": re.compile(r"[^\W\d_]\w*(?:-[^\W_]+)+|\d+(?:[.,]\d+)*|Packungen/min|packs/min|\bms\b|\bbar\b")}
+TOKEN = TOKENS["en"]
+ALL_UNITS = {*UNITS, "Packungen/min"}
+CONFIGURED = {"en": "configured", "de": "eingestellt"}
 
 
 def _texts(value, key=""):
@@ -307,10 +315,12 @@ def _texts(value, key=""):
         yield value
 
 
-def allowed(pack):
-    """What an incident explanation may state, all from the pack: numbers (as shown), units, component IDs, SOP IDs,
-    step IDs, evidence IDs, the safety steps (verbatim, in SOP order), and the literal names and texts it may
-    quote (machines, components, locations, causes, the SOP's title and steps)."""
+def allowed(pack, language=DEFAULT_LANGUAGE):
+    """What an incident explanation in `language` may state, all from the pack: numbers (as shown in that
+    language), units, component IDs, SOP IDs, step IDs, evidence IDs, the safety steps (verbatim, in SOP order),
+    and the literal names and texts it may quote (machines, components, locations, causes, the SOP's title and
+    steps), each in that language."""
+    pack = localize(pack, language)
     procedure = pack["procedure"] or {}
     steps = procedure.get("steps", [])
     likely = pack["likely_causes"] or {}
@@ -326,7 +336,8 @@ def allowed(pack):
                 *(t for t in _texts([pack.get("case_matches"), pack.get("similar_episodes")]) if t),
                 *((pack.get("unfamiliar_pattern") or {}).get(key) for key in ("label", "text") if pack.get(
                     "unfamiliar_pattern"))}
-    return {"numbers": {n for text in _texts(pack) for n in NUMBER.findall(text)}, "units": units,
+    return {"numbers": {n for text in _texts(pack) for n in NUMBERS[language].findall(text)},
+            "units": {unit(u, language) for u in units},
             "components": {w["id"] for w in pack["where_to_fix"]},
             "procedures": {procedure["id"]} if procedure else set(), "steps": {s["id"] for s in steps},
             "evidence": {str(e["id"]) for e in pack["evidence"]},
@@ -337,20 +348,21 @@ def strip_literals(text, literals):
     """`text` with each pack literal it quotes taken out, longest first. Only whole quotes count: a literal inside a
     longer word or number ("de" in "Guide", "1.1" in "11.15") stays."""
     for literal in sorted(literals, key=len, reverse=True):
-        text = re.sub(rf"(?<![A-Za-z0-9.]){re.escape(literal)}(?![A-Za-z0-9]|\.\d)", " ", text)
+        text = re.sub(rf"(?<![^\W_.])(?<!\d,){re.escape(literal)}(?![^\W_]|[.,]\d)", " ", text)
     return text
 
 
-def unsupported(text, pack):
-    """The numbers, units and IDs in `text` that the pack does not hold, in order. Quoted pack literals (names,
-    locations, SOP steps) are taken out first, so their own digits count as quoted, not stated."""
-    known = allowed(pack)
+def unsupported(text, pack, language=DEFAULT_LANGUAGE, known=None):
+    """The numbers, units and IDs in `text` (written in `language`) that the pack does not hold, in order. Quoted
+    pack literals (names, locations, SOP steps) are taken out first, so their own digits count as quoted, not
+    stated."""
+    known = known or allowed(pack, language)
     rest = strip_literals(text, known["literals"])
     found = []
-    for token in TOKEN.findall(rest):
+    for token in TOKENS[language].findall(rest):
         if token[0].isdigit():
             ok = token in known["numbers"]
-        elif token in UNITS:
+        elif token in ALL_UNITS:
             ok = token in known["units"]
         else:
             ok = token.lower() in WORDS or token in known["components"] | known["procedures"] | known["steps"]
@@ -359,27 +371,45 @@ def unsupported(text, pack):
     return found
 
 
-CAUSAL = re.compile(r"\b(because|caused|causes? the|root cause|diagnos[ei]s|due to)\b|→|->|⇒", re.I)
+CAUSAL = re.compile(r"\b(because|caused|causes? the|root cause|diagnos[ei]s|due to"
+                    r"|weil|verursach\w*|aufgrund|wegen|grundursache|ursache ist|diagnose\w*|führt\w* zu)\b"
+                    r"|→|->|⇒", re.I)
 
 
-def score(explanation, pack):
-    """Score an incident explanation against its evidence pack, whoever wrote it (the template, or #54's local
-    model, which must use the same shape: {sections: [{id, heading, lines: [{text, evidence}], steps?}]}).
+def steps_as_approved(steps, procedure, language=DEFAULT_LANGUAGE):
+    """Whether an explanation's checklist steps are the SOP's: its steps in order with their safety marks, each
+    word for word. When the viewer's language differs from the SOP's (#55), a step may be phrased in the viewer's
+    language, and a safety step so phrased must carry its approved wording (`original`) word for word."""
+    sop = procedure.get("steps", [])
+    if [(s.get("id"), bool(s.get("safety"))) for s in steps] != [(s["id"], s["safety"]) for s in sop]:
+        return False
+    across = bool(procedure.get("language")) and procedure["language"] != language
+    for mine, approved in zip(steps, sop):
+        if mine.get("instruction") == approved["instruction"]:
+            continue
+        if not across or (approved["safety"] and mine.get("original") != approved["instruction"]):
+            return False
+    return True
+
+
+def score(explanation, pack, language=DEFAULT_LANGUAGE):
+    """Score an incident explanation in `language` against its evidence pack, whoever wrote it (the template, or
+    #54's local model, which must use the same shape: {sections: [{id, heading, lines: [{text, evidence}],
+    steps?}]}).
 
     Returns {checks: {name: bool}, passed, total, passes, unsupported, uncited}. The template passes every check
     by construction; it is the baseline a model-written explanation is scored against."""
+    shown = localize(pack, language)
     sections = {s.get("id"): s for s in explanation.get("sections", [])}
     every = [line for s in explanation.get("sections", []) for line in s.get("lines", [])]
     text = " ".join(line.get("text", "") for line in every)
     known = {e["id"] for e in pack["evidence"]}
     uncited = [line.get("text", "") for line in every if not line.get("evidence")
                or not set(line["evidence"]) <= known]
-    found = unsupported(text, pack)
+    found = unsupported(text, pack, language)
     procedure = pack["procedure"] or {}
-    steps = [(s.get("id"), s.get("instruction"), bool(s.get("safety")))
-             for s in sections.get("checklist", {}).get("steps", [])]
     section_text = {key: " ".join(line.get("text", "") for line in s.get("lines", [])) for key, s in sections.items()}
-    likely = pack["likely_causes"]
+    likely = shown["likely_causes"]
     checks = {
         "sections": [s.get("id") for s in explanation.get("sections", [])] == list(SECTIONS),
         "pack": explanation.get("pack_id") == pack["id"],
@@ -388,12 +418,12 @@ def score(explanation, pack):
         "no_causal_wording": not CAUSAL.search(text),
         "likely_causes_named": all(c["name"] in section_text.get("likely-causes", "")
                                    for c in (likely or {}).get("causes", [])),
-        "confidence_labelled": likely is None or "configured" in section_text.get("likely-causes", ""),
+        "confidence_labelled": likely is None or CONFIGURED[language] in section_text.get("likely-causes", ""),
         "where_to_fix_named": all(w["id"] in section_text.get("where-to-fix", "")
                                   and w["location"] in section_text.get("where-to-fix", "")
-                                  for w in pack["where_to_fix"]),
+                                  for w in shown["where_to_fix"]),
         "sop_cited": not procedure or procedure["id"] in section_text.get("checklist", ""),
-        "steps_verbatim": steps == [(s["id"], s["instruction"], s["safety"]) for s in procedure.get("steps", [])],
+        "steps_verbatim": steps_as_approved(sections.get("checklist", {}).get("steps", []), procedure, language),
     }
     passed = sum(checks.values())
     return {"checks": checks, "passed": passed, "total": len(checks), "passes": passed == len(checks),
@@ -402,35 +432,102 @@ def score(explanation, pack):
 
 # ---- The template -------------------------------------------------------------------------------------------------
 
+# The template's fixed words, per language (#55). The facts come from the pack, localized (`language.localize`).
+PHRASES = {
+    "en": {
+        "fault": "{machine} reported fault code {value}.",
+        "span_hours": " in the {hours} machine hours before the fault", "span": " before the fault",
+        "went": "{machine} {signal} went from {start} to {end}{span}.", "read": "{machine} {signal} read {end}{span}.",
+        "above": "above", "below": "below", "at": " at {speed}",
+        "deviation": "{machine} {signal} left its healthy baseline: {value}, {excess} {direction} the healthy band "
+                     "of {band}{speed}. A deviation is an inference from the healthy bands.",
+        "forecast": "An early warning is a forecast from the stroke times reported before the fault.",
+        "likely": "Likely causes", "likely_level": "Likely causes · confidence level {level} (setting)",
+        "no_likely": "No likely causes were named for this incident episode.",
+        "not_measured": "not measured (no held-out measures)",
+        "confidence": "Confidence level {configured}; {measured}.",
+        "shared": ", one shared cause for {stations}", "and": " and ",
+        "no_known": "No known cause reaches the {level} confidence level.",
+        "missing": "No {sensor} reports were available for this.",
+        "inference": "An inference from the evidence, not a confirmed cause.",
+        "case": "Case memory: {text}", "disagree": "The close cases disagree.",
+        "case_note": "A case match points to an earlier case's confirmed cause; it does not confirm this episode's "
+                     "cause.",
+        "where": "{name}: {location} ({machine}).", "no_component": "No component is named. Start at {machine}.",
+        "no_sop": "Procedure needed: no approved SOP applies. No steps have been generated.",
+        "sop": "From approved SOP {id} version {version}: {title}.",
+        "tag": "Found by tag: known cause {cause}, component {component}.",
+        "first_checks": "No SOP is tagged for a likely cause: these are the generic first checks.",
+        "sop_language": "Steps in the manufacturer's language ({language}), copied verbatim. Safety steps are marked.",
+        "what-happened": "What happened", "where-to-fix": "Where to fix", "checklist": "Incident checklist",
+        "title": "Incident explanation",
+        "notice": "Written by a fixed template from the evidence pack. It adds no facts.",
+    },
+    "de": {
+        "fault": "{machine} meldete Fehlercode {value}.",
+        "span_hours": " in den {hours} Maschinenstunden vor der Störung", "span": " vor der Störung",
+        "went": "{machine}, {signal}: von {start} auf {end}{span}.", "read": "{machine}, {signal}: {end}{span}.",
+        "above": "über", "below": "unter", "at": " bei {speed}",
+        "deviation": "{machine}, {signal} hat den Normalbereich verlassen: {value}, {excess} {direction} dem "
+                     "Normalbereich von {band}{speed}. Eine Abweichung ist eine Schlussfolgerung aus den "
+                     "Normalbereichen.",
+        "forecast": "Eine Frühwarnung ist eine Prognose aus den Hubzeiten, die vor der Störung gemeldet wurden.",
+        "likely": "Wahrscheinliche Ursachen",
+        "likely_level": "Wahrscheinliche Ursachen · Konfidenzniveau {level} (Einstellung)",
+        "no_likely": "Für diese Störungsepisode wurden keine wahrscheinlichen Ursachen genannt.",
+        "not_measured": "nicht gemessen (keine Messwerte auf zurückgehaltenen Störungen)",
+        "confidence": "Konfidenzniveau {configured}; {measured}.",
+        "shared": ", eine gemeinsame Ursache für {stations}", "and": " und ",
+        "no_known": "Keine bekannte Ursache erreicht das Konfidenzniveau von {level}.",
+        "missing": "Dafür lagen keine Meldungen von {sensor} vor.",
+        "inference": "Eine Schlussfolgerung aus der Evidenz, keine bestätigte Ursache.",
+        "case": "Fallgedächtnis: {text}", "disagree": "Die ähnlichen Fälle widersprechen sich.",
+        "case_note": "Ein Fallabgleich verweist auf die bestätigte Ursache eines früheren Falls; er bestätigt nicht "
+                     "die Ursache dieser Episode.",
+        "where": "{name}: {location} ({machine}).",
+        "no_component": "Kein Bauteil genannt. Beginnen Sie bei {machine}.",
+        "no_sop": "Verfahren benötigt: keine freigegebene SOP trifft zu. Es wurden keine Schritte erzeugt.",
+        "sop": "Aus der freigegebenen SOP {id} Version {version}: {title}.",
+        "tag": "Per Tag gefunden: bekannte Ursache {cause}, Bauteil {component}.",
+        "first_checks": "Keine SOP ist für eine wahrscheinliche Ursache getaggt: dies sind die allgemeinen "
+                        "Erstprüfungen.",
+        "sop_language": "Schritte in der Sprache der SOP ({language}), wörtlich übernommen. Sicherheitsschritte "
+                        "sind markiert.",
+        "what-happened": "Was geschah", "where-to-fix": "Wo beheben", "checklist": "Checkliste zur Störung",
+        "title": "Erklärung zur Störung",
+        "notice": "Von einer festen Vorlage aus dem Evidenzpaket geschrieben. Sie fügt keine Fakten hinzu.",
+    },
+}
+
+
 def _line(text, evidence):
     return {"text": text, "evidence": list(evidence)}
 
 
-def _what_happened(pack):
+def _what_happened(pack, say):
     lines = []
     for fact in pack["what_happened"]:
         if fact["kind"] == "fault":
-            lines.append(_line(f"{fact['machine']} reported fault code {fact['value_text']}.", fact["evidence"]))
+            lines.append(_line(say("fault", machine=fact["machine"], value=fact["value_text"]), fact["evidence"]))
             continue
-        span = f" in the {fact['machine_hours_text']} machine hours before the fault" if fact.get(
-            "machine_hours_text") else " before the fault"
+        span = say("span_hours", hours=fact["machine_hours_text"]) if fact.get("machine_hours_text") else say("span")
         if fact["from"] and fact["from"]["text"] != fact["to"]["text"]:
-            text = f"{fact['machine']} {fact['signal']} went from {fact['from']['text']} to {fact['to']['text']}{span}."
+            text = say("went", machine=fact["machine"], signal=fact["signal"], start=fact["from"]["text"],
+                       end=fact["to"]["text"], span=span)
         else:
-            text = f"{fact['machine']} {fact['signal']} read {fact['to']['text']}{span}."
+            text = say("read", machine=fact["machine"], signal=fact["signal"], end=fact["to"]["text"], span=span)
         lines.append(_line(text, fact["evidence"]))
     for d in pack["deviations"]:
-        speed = f" at {d['line_speed_text']}" if d["line_speed_text"] else ""
-        lines.append(_line(f"{d['machine']} {d['signal']} left its healthy baseline: {d['value_text']}, "
-                           f"{d['excess_text']} {d['direction']} the healthy band of {d['band_text']}{speed}. "
-                           "A deviation is an inference from the healthy bands.", d["evidence"] or _fault(pack)))
+        speed = say("at", speed=d["line_speed_text"]) if d["line_speed_text"] else ""
+        lines.append(_line(say("deviation", machine=d["machine"], signal=d["signal"], value=d["value_text"],
+                               excess=d["excess_text"], direction=say(d["direction"]), band=d["band_text"],
+                               speed=speed), d["evidence"] or _fault(pack)))
     forecast = pack.get("forecast")
     if forecast:
         lines.append(_line(f"{forecast['label_text']}.", _fault(pack)))
         if forecast["detail_text"]:
             lines.append(_line(forecast["detail_text"], _fault(pack)))
-        lines.append(_line("An early warning is a forecast from the stroke times reported before the fault.",
-                           _fault(pack)))
+        lines.append(_line(say("forecast"), _fault(pack)))
     return lines
 
 
@@ -438,79 +535,85 @@ def _fault(pack):
     return [e["id"] for e in pack["evidence"] if e["role"] == "fault"][:1]
 
 
-def _likely(pack):
+def _likely(pack, say):
     likely, cited = pack["likely_causes"], _fault(pack)
     if likely is None:
-        return "Likely causes", [_line("No likely causes were named for this incident episode.", cited), *_cases(pack)]
+        return say("likely"), [_line(say("no_likely"), cited), *_cases(pack, say)]
     level = likely["confidence_text"]
-    measured = likely["measured"]["text"] if likely["measured"] else "not measured (no held-out measures)"
-    lines = [_line(f"Confidence level {likely['configured_text']}; {measured}.", cited)]
+    measured = likely["measured"]["text"] if likely["measured"] else say("not_measured")
+    lines = [_line(say("confidence", configured=likely["configured_text"], measured=measured), cited)]
     for cause in likely["causes"]:
-        shared = f", one shared cause for {' and '.join(cause['stations'])}" if cause["shared"] else ""
+        shared = say("shared", stations=say("and").join(cause["stations"])) if cause["shared"] else ""
         lines.append(_line(f"{cause['name']}{shared}.", cited))
     check = pack.get("unfamiliar_pattern")
     if check:
         lines.append(_line(f"{check['label']}: {check['text']}", cited))
     elif not likely["causes"]:
-        lines.append(_line(f"No known cause reaches the {level} confidence level.", cited))
+        lines.append(_line(say("no_known", level=level), cited))
     for sensor in likely["missing_sensors"]:
-        lines.append(_line(f"No {sensor} reports were available for this.", cited))
-    lines += _cases(pack)
-    lines.append(_line("An inference from the evidence, not a confirmed cause.", cited))
-    return f"Likely causes · confidence level {level} (setting)", lines
+        lines.append(_line(say("missing", sensor=sensor), cited))
+    lines += _cases(pack, say)
+    lines.append(_line(say("inference"), cited))
+    return say("likely_level", level=level), lines
 
 
-def _cases(pack):
+def _cases(pack, say):
     """Case memory's lines: each close earlier case and similar episode, as the pack holds them."""
     cases, similar, cited = pack.get("case_matches") or [], pack.get("similar_episodes") or [], _fault(pack)
     if not cases and not similar:
         return []
-    lines = [_line(f"Case memory: {c['text']}", cited) for c in cases]
+    lines = [_line(say("case", text=c["text"]), cited) for c in cases]
     lines += [_line(c["recurrence_text"], cited) for c in cases if c["recurrence_text"]]
     if len({name for c in cases for name in c["causes"]}) > 1:
-        lines.append(_line("The close cases disagree.", cited))
-    lines += [_line(f"Case memory: {e['text']}", cited) for e in similar]
-    lines.append(_line("A case match points to an earlier case's confirmed cause; it does not confirm this "
-                       "episode's cause.", cited))
+        lines.append(_line(say("disagree"), cited))
+    lines += [_line(say("case", text=e["text"]), cited) for e in similar]
+    lines.append(_line(say("case_note"), cited))
     return lines
 
 
-def _where(pack):
+def _where(pack, say):
     cited = _fault(pack)
-    lines = [_line(f"{w['name']}: {w['location']} ({w['machine']}).", cited) for w in pack["where_to_fix"]]
+    lines = [_line(say("where", name=w["name"], location=w["location"], machine=w["machine"]), cited)
+             for w in pack["where_to_fix"]]
     if not lines:
-        lines.append(_line(f"No component is named. Start at {pack['machine']}.", cited))
+        lines.append(_line(say("no_component", machine=pack["machine"]), cited))
     return lines
 
 
-def _checklist(pack):
+def _checklist(pack, say):
     procedure, cited = pack["procedure"], _fault(pack)
     if procedure is None:
-        return [_line("Procedure needed: no approved SOP applies. No steps have been generated.", cited)], []
-    lines = [_line(f"From approved SOP {procedure['id']} version {procedure['version']}: {procedure['title']}.",
-                   cited)]
+        return [_line(say("no_sop"), cited)], []
+    lines = [_line(say("sop", id=procedure["id"], version=procedure["version"], title=procedure["title"]), cited)]
     if procedure["match"] == "tag":
-        lines.append(_line(f"Found by tag: known cause {procedure['tag']['known_cause']}, component "
-                           f"{procedure['tag']['component']}.", cited))
+        lines.append(_line(say("tag", cause=procedure["tag"]["known_cause"],
+                               component=procedure["tag"]["component"]), cited))
     else:
-        lines.append(_line("No SOP is tagged for a likely cause: these are the generic first checks.", cited))
+        lines.append(_line(say("first_checks"), cited))
     if procedure["language"]:
-        lines.append(_line(f"Steps in the manufacturer's language ({procedure['language']}), copied verbatim. "
-                           "Safety steps are marked.", cited))
+        lines.append(_line(say("sop_language", language=procedure["language"]), cited))
     return lines, [dict(step) for step in procedure["steps"]]
 
 
-def template(pack):
-    """The incident explanation a fixed template writes from the evidence pack alone. Deterministic."""
-    heading, likely = _likely(pack)
-    checklist, steps = _checklist(pack)
-    sections = [{"id": "what-happened", "heading": "What happened", "lines": _what_happened(pack)},
+def phrases(language):
+    """`say(key, **parts)`: the template's fixed words in `language`."""
+    words = PHRASES[language]
+    return lambda key, **parts: words[key].format(**parts)
+
+
+def template(pack, language=DEFAULT_LANGUAGE):
+    """The incident explanation a fixed template writes from the evidence pack alone, in `language` ("en", "de").
+    Deterministic. Both languages state the same facts, line for line, with the same citations; SOP steps are
+    copied verbatim in the SOP's own language whatever the viewer's language."""
+    say, shown = phrases(language), localize(pack, language)
+    heading, likely = _likely(shown, say)
+    checklist, steps = _checklist(shown, say)
+    sections = [{"id": "what-happened", "heading": say("what-happened"), "lines": _what_happened(shown, say)},
                 {"id": "likely-causes", "heading": heading, "lines": likely},
-                {"id": "where-to-fix", "heading": "Where to fix", "lines": _where(pack)},
-                {"id": "checklist", "heading": "Incident checklist", "lines": checklist, "steps": steps}]
-    return {"writer": "template", "pack_id": pack["id"], "title": "Incident explanation",
-            "notice": "Written by a fixed template from the evidence pack. It adds no facts.", "fallback": None,
-            "sections": sections}
+                {"id": "where-to-fix", "heading": say("where-to-fix"), "lines": _where(shown, say)},
+                {"id": "checklist", "heading": say("checklist"), "lines": checklist, "steps": steps}]
+    return {"writer": "template", "pack_id": pack["id"], "language": language, "title": say("title"),
+            "notice": say("notice"), "fallback": None, "sections": sections}
 
 
 # ---- Runtime: one pack per fault incident episode -----------------------------------------------------------------

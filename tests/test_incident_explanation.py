@@ -15,6 +15,7 @@ from embodiq import explanation
 from embodiq.baseline import Evaluator, healthy_bands
 from embodiq.early_warning import Watcher
 from embodiq.explanation import ARRIVAL, Explainer, allowed, planned_sop, score, template, unsupported
+from embodiq.language import localize
 from embodiq.store import instant
 from embodiq.fault_scenarios import load_scenario
 from embodiq.likely_causes import LikelyCauses, Namer, train
@@ -254,6 +255,11 @@ def test_the_pack_holds_the_early_warning_given_before_the_fault(tmp_path, model
     text = " ".join(line["text"] for line in lines(explanation))
     assert f"{forecast['label_text']}." in text
     assert unsupported(text, pack) == [] and score(explanation, pack)["passes"]
+    # In German (#55): the early warning's own texts too, the same lead time with the decimal comma.
+    german = " ".join(line["text"] for line in lines(template(pack, "de")))
+    lead = f"{forecast['warnings'][0]['lead_hours']:.1f}".removesuffix(".0").replace(".", ",")
+    assert f"Frühwarnung vor dieser Störung · Geradentrend {lead} h vorher." in german, german
+    assert localize(pack, "de")["untranslated"] == [] and score(template(pack, "de"), pack, "de")["passes"]
 
 
 def test_the_early_warning_plans_the_sop_found_by_the_same_tag_lookup(catalog):
@@ -363,6 +369,13 @@ def test_the_pack_holds_case_memory_as_known_when_the_episode_opened(tmp_path):
     assert [w for w in words if "Case memory" in w] == [w for w in lines_of(known) if "Case memory" in w]
     assert "guide" not in json.dumps(pack).lower()  # the later correction never reaches it
     assert score(full["explanation"], pack)["passes"]
+    # In German (#55): the same case number, minutes and fix (a person's words, kept as written), German names.
+    german = template(pack, "de")
+    words = [line["text"] for line in lines(german)]
+    assert (f"Fallgedächtnis: Nahe an Fall #{case['case']} an dieser Station (bestätigte Ursache laut Akte: "
+            f"Kartonverschließer S1 · klemmendes Ventil; Behebung: Cleaned and lubricated the valve; 25 min).") in words
+    assert any(w.startswith("Dasselbe Muster kam ") for w in words), words
+    assert score(german, pack, "de")["passes"] and localize(pack, "de")["untranslated"] == []
 
     # Pure: a case confirmed at or after the episode opened is left out of the pack, whatever the view holds.
     view = {"cases": [dict(case, opened_at=first["recorded_at"], confirmed_at=full["recorded_at"])],

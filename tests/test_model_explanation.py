@@ -14,7 +14,8 @@ import sys
 import pytest
 
 from embodiq import writer
-from embodiq.explanation import template
+from embodiq.explanation import score, template
+from embodiq.language import localize
 from embodiq.fault_scenarios import load_scenario
 from embodiq.likely_causes import train
 from embodiq.local_model import LocalModelError
@@ -238,7 +239,11 @@ def test_the_template_passes_the_check_on_every_kind_of_pack(tmp_path, model_dir
     packs += [explained(tmp_path / "e", single("E", "sealer", onset_hours=10, ramp_hours=2), model_dir)[1][0][
         "evidence_pack"]]
     for pack in packs:
-        assert writer.check(template(pack), pack) == {"passes": True, "failures": []}, pack["id"]
+        for language in ("en", "de"):  # the German template too, under the German check (#55)
+            shown = template(pack, language)
+            assert writer.check(shown, pack, language) == {"passes": True, "failures": []}, (pack["id"], language)
+            assert score(shown, pack, language)["passes"], (pack["id"], language)
+        assert localize(pack, "de")["untranslated"] == [], pack["id"]
 
 
 # ---- The prompt holds only the evidence pack -----------------------------------------------------------------------
@@ -266,7 +271,7 @@ def test_the_prompt_holds_only_the_evidence_pack_and_no_injected_fault(air_leak)
     [request] = model.requests
     system, user = request["messages"]
     # The instructions are fixed text, the same for every pack; the only data is the user message.
-    assert system == {"role": "system", "content": writer.INSTRUCTIONS}
+    assert system == {"role": "system", "content": writer.instructions(air_leak)}
     view = json.loads(user["content"])
     # Every value in the prompt is the pack's own value at the same place: nothing else reaches the model.
     for path, value in leaves(view):
@@ -308,7 +313,8 @@ def test_scored_against_the_template_on_the_same_pack(air_leak):
     assert row["pack_id"] == air_leak["id"] and row["writer"] == "template"
     assert row["template_score"] == "10/10" and row["model_score"] == "9/10"
     assert rows["summary"] == {"packs": 1, "model_written": 0, "fallbacks": 1, "model_failed": 0,
-                               "template_scored_higher": 1, "model_scored_higher": 0, "tied": 0}
+                               "template_scored_higher": 1, "model_scored_higher": 0, "tied": 0,
+                               "fallback_reasons": {"numbers_units_ids": 1}}
 
 
 # ---- Through the investigation flow, at the HTTP boundary ----------------------------------------------------------
