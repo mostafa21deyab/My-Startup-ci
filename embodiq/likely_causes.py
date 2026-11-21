@@ -301,6 +301,52 @@ def classifier(seed=0):
                                           l2_regularization=1.0, early_stopping=False, random_state=seed)
 
 
+class NearestCentroid:
+    """The simple baseline the classifier is scored against: each known cause's mean incident on the fit incidents,
+    the same FEATURES. Each feature is standardised on the fit incidents; a missing number counts as the fit mean.
+    p(cause) is a softmax of minus half the squared distance to each centroid (unit-variance Gaussian classes).
+    Nothing is tuned. It runs on the same split with the same conformal wrapper and is shown only; it never changes
+    what is listed."""
+
+    ID = "nearest-centroid"
+    RULE = ("Nearest centroid: the known cause whose mean fit incident is closest on the same standardised features "
+            "(missing = fit mean), with the same conformal wrapper")
+
+    def __init__(self, mean, scale, centroids):
+        import numpy as np
+        self.mean, self.scale, self.centroids = (np.asarray(v, dtype=float) for v in (mean, scale, centroids))
+
+    @classmethod
+    def fit(cls, X, y):
+        import numpy as np
+        import warnings
+        with warnings.catch_warnings():  # a feature no fit incident reported: all-NaN column
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mean = np.nan_to_num(np.nanmean(X, axis=0))
+            scale = np.nan_to_num(np.nanstd(X, axis=0))
+        scale[scale <= 0] = 1.0
+        z = cls(mean, scale, np.zeros((len(CAUSES), X.shape[1])))._z(X)
+        return cls(mean, scale, [z[y == i].mean(axis=0) if (y == i).any() else np.zeros(X.shape[1])
+                                 for i in range(len(CAUSES))])
+
+    def _z(self, X):
+        import numpy as np
+        X = np.asarray(X, dtype=float)
+        return np.where(np.isnan(X), 0.0, (X - self.mean) / self.scale)
+
+    def predict_proba(self, X):
+        import numpy as np
+        z = self._z(X)
+        logits = -0.5 * ((z[:, None, :] - self.centroids[None, :, :]) ** 2).sum(axis=2)
+        logits -= logits.max(axis=1, keepdims=True)
+        weights = np.exp(logits)
+        return weights / weights.sum(axis=1, keepdims=True)
+
+    def params(self):
+        return {"mean": [round(float(v), 6) for v in self.mean], "scale": [round(float(v), 6) for v in self.scale],
+                "centroids": [[round(float(v), 6) for v in row] for row in self.centroids]}
+
+
 def nonconformity(probabilities):
     """Hinge nonconformity, 1 - p(cause), rounded to 0.01: near-certain incidents tie at 0, so a clear one is never
     left with an empty list. Coarser scores keep conformal coverage valid (only more conservative)."""
@@ -392,6 +438,11 @@ def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
     test_probabilities = learner.predict_proba(X[calibrate_end:])
     test_p = _p_values(conformal, test_probabilities)
     test_y = y[calibrate_end:]
+    # The simple baseline: same features, same split, same conformal wrapper.
+    simple = NearestCentroid.fit(X[:fit_end], y[:fit_end])
+    simple_cal = simple.predict_proba(X[fit_end:calibrate_end])
+    simple_alphas = nonconformity(simple_cal[np.arange(len(simple_cal)), y[fit_end:calibrate_end]])
+    simple_test_p = _p_values(_conformal(simple_alphas, y[fit_end:calibrate_end]), simple.predict_proba(X[calibrate_end:]))
     check = unfamiliar.Check.fit(P[:fit_end], P[fit_end:calibrate_end])
     known_p, _ = check.p_values(P[calibrate_end:])
     count = max(20, incidents // 10)
@@ -416,11 +467,16 @@ def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
             "test": {"p_values": [[round(float(p), 6) for p in row] for row in test_p],
                      "labels": [int(v) for v in test_y], "outlier_p": [round(float(p), 6) for p in known_p]},
             "separation": separation(X[:fit_end], y[:fit_end]),
-            "unfamiliar": unfamiliar.card(check, unfamiliar.measure(known_p, unseen_p), compared)}
+            "unfamiliar": unfamiliar.card(check, unfamiliar.measure(known_p, unseen_p), compared),
+            "cause_baseline": {"id": NearestCentroid.ID, "rule": NearestCentroid.RULE, **simple.params(),
+                               "calibration": {"alphas": [round(float(a), 6) for a in simple_alphas]},
+                               "test": {"p_values": [[round(float(p), 6) for p in row] for row in simple_test_p]}}}
     blob = pickle.dumps(learner)
     card["version"] = hashlib.sha256(blob + json.dumps(card["calibration"]).encode()
                                      + check.version.encode()).hexdigest()[:12]
     card["measures"] = measure(test_p, test_y, DEFAULT_CONFIDENCE_LEVEL, known_p < check.alpha)
+    card["cause_baseline"]["measures"] = measure(simple_test_p, test_y, DEFAULT_CONFIDENCE_LEVEL,
+                                                 known_p < check.alpha)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "model.pkl").write_bytes(blob)
@@ -429,6 +485,7 @@ def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
     say(f"Held out at {DEFAULT_CONFIDENCE_LEVEL:.0%} confidence level: {card['measures']}")
     say(f"Unfamiliar-pattern check held out: {card['unfamiliar']['measures']}")
     say(f"Baseline ({baseline.RULE}) held out: {compared['measures']}")
+    say(f"Cause baseline ({NearestCentroid.RULE}) held out: {card['cause_baseline']['measures']}")
     say(f"Model {card['version']} written to {out}")
     return {key: value for key, value in card.items() if key not in ("calibration", "test")}
 
@@ -455,9 +512,15 @@ class LikelyCauses:
                                       f"{sklearn.__version__}")
         if "unfamiliar" not in card or not (directory / unfamiliar.FILE).is_file():
             raise _retrain(directory, "has no unfamiliar-pattern check (trained before it existed)")
+        if "cause_baseline" not in card:
+            raise _retrain(directory, "has no nearest-centroid baseline (trained before it existed)")
         self.card, self.confidence_level = card, check_confidence_level(confidence_level)
         self.learner = pickle.loads((directory / "model.pkl").read_bytes())
-        self.conformal = _conformal(np.array(card["calibration"]["alphas"]), np.array(card["calibration"]["labels"]))
+        labels = np.array(card["calibration"]["labels"])
+        self.conformal = _conformal(np.array(card["calibration"]["alphas"]), labels)
+        simple = card["cause_baseline"]
+        self.simple = NearestCentroid(simple["mean"], simple["scale"], simple["centroids"])
+        self.simple_conformal = _conformal(np.array(simple["calibration"]["alphas"]), labels)
         self.check = unfamiliar.Check.load(directory, card["unfamiliar"]["alpha"], card["unfamiliar"]["version"])
         self.baseline = unfamiliar.Baseline(card["unfamiliar"]["baseline"]["calibration_top"], self.check.alpha)
         self.version = card["version"]
@@ -470,6 +533,13 @@ class LikelyCauses:
         import numpy as np
         test = self.card["test"]
         return measure(np.array(test["p_values"]), np.array(test["labels"]),
+                       confidence_level or self.confidence_level, np.array(test["outlier_p"]) < self.check.alpha)
+
+    def held_out_baseline(self, confidence_level=None):
+        """The nearest-centroid baseline's held-out measures: the same incidents, the same unfamiliar flags."""
+        import numpy as np
+        test = self.card["test"]
+        return measure(np.array(self.card["cause_baseline"]["test"]["p_values"]), np.array(test["labels"]),
                        confidence_level or self.confidence_level, np.array(test["outlier_p"]) < self.check.alpha)
 
     def p_values(self, rows):
@@ -494,7 +564,13 @@ class LikelyCauses:
         listed = [] if flag else [i for i in order if p_values[i] >= threshold] or order[:1]
         causes = [cause_view(CAUSES[i], station, float(p_values[i])) | {"below_level": bool(p_values[i] < threshold)}
                   for i in listed]
+        # The nearest-centroid baseline's list, same wrapper and same unfamiliar flag: scored beside it, never shown
+        # as the likely causes.
+        simple_p = _p_values(self.simple_conformal, self.simple.predict_proba(np.array([values], dtype=float)))[0]
+        simple_order = sorted(range(len(CAUSES)), key=lambda i: -simple_p[i])
+        simple_listed = [] if flag else [i for i in simple_order if simple_p[i] >= threshold] or simple_order[:1]
         return {"confidence_level": self.confidence_level, "measured": self.measured, "causes": causes,
+                "baseline_causes": {"rule": NearestCentroid.RULE, "causes": [CAUSES[i] for i in simple_listed]},
                 "missing_sensors": missing,
                 "separating_sensors": self.separating(
                     [c["cause"] for c in causes], missing, station,
@@ -557,7 +633,9 @@ class Namer:
                                                    "counts", "sklearn", "learner")}
         # Held-out measures at the configured confidence level, not the training default.
         params["measures"] = model.held_out()
-        check = {key: value for key, value in model.card["unfamiliar"].items() if key != "test"}
+        params["cause_baseline"] = {"id": NearestCentroid.ID, "rule": NearestCentroid.RULE,
+                                    "measures": model.held_out_baseline()}
+        check ={key: value for key, value in model.card["unfamiliar"].items() if key != "test"}
         check["baseline"] = {k: v for k, v in check.get("baseline", {}).items() if k != "calibration_top"}
         self.store.register_model(MODEL_ID, model.version, KIND, TITLE,
                                   params | {"confidence_level": model.confidence_level, "unfamiliar": check})
@@ -670,6 +748,7 @@ def likely_causes_view(inference):
             "measured": measured_view(level, p.get("measured")), "causes": p["causes"],
             "set_size": len(p["causes"]), "missing_sensors": p["missing_sensors"], "separating_sensors": separating,
             "unfamiliar": unfamiliar.view(p), "shared_with": p["shared_with"],
+            "baseline_causes": p.get("baseline_causes"),
             "features": p["features"], "inference": inference["model"].get("title") or inference["model"]["id"],
             "model": inference["model"], "evidence": inference["evidence"], "recorded_at": inference["started_at"]}
 

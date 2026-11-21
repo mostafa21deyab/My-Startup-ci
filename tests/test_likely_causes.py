@@ -232,6 +232,17 @@ def test_the_scorecard_counts_listed_single_two_or_fewer_misses_and_unfamiliar_c
     # Top pick (the most supported cause, listed first) is computed on the same held-out incidents, with its N.
     assert measures["Held-out top pick (measured)"] == held["top_pick"]
     assert measures["Held-out top pick, 95% interval"] == "{:g}–{:g}%".format(*held["top_pick_ci"])
+    # The nearest-centroid baseline side by side: on this run's episodes and on the same held-out incidents.
+    simple_held = LikelyCauses(model_dir).held_out_baseline()
+    for label, key in (("listed", "covered"), ("single cause", "single"), ("top pick", "top_pick")):
+        assert measures[f"Nearest-centroid baseline held-out {label}"] == simple_held[key]
+        assert measures[f"Nearest-centroid baseline held-out {label}, 95% interval"] == "{:g}–{:g}%".format(
+            *simple_held[f"{key}_ci"])
+    assert all(rows[f]["centroid_result"] in ("Listed", "Missed") for f in trained)
+    centroid_listed = sum(rows[f]["centroid_result"] == "Listed" for f in trained)
+    assert measures["Nearest-centroid baseline known cause listed"] == round(100 * centroid_listed / len(trained), 1)
+    assert measures["Nearest-centroid baseline misses"] == len(trained) - centroid_listed
+    assert "Nearest-centroid baseline" in page
     assert measures["Incident episodes of the unfamiliar cause"] == 2 and measures["Unfamiliar catches"] == 2
     assert measures["False unfamiliar flags"] == 0
     assert measures["Held-out unfamiliar catches"] >= 80 and measures["Held-out false unfamiliar flags"] <= 5
@@ -405,3 +416,19 @@ def test_held_out_measures_include_top_pick_accuracy_with_its_count_and_interval
     assert held["incidents"] == 4 and held["top_pick"] == 50.0 and held["top_pick_count"] == 2
     assert held["top_pick_ci"] == [15.0, 85.0]
     assert held["single_ci"] is not None
+
+
+def test_a_nearest_centroid_baseline_is_scored_on_the_same_held_out_incidents_with_the_same_conformal_wrapper(
+        tmp_path, model_dir):
+    model = LikelyCauses(model_dir)
+    held, simple = model.held_out(), model.held_out_baseline()
+    assert "nearest" in model.card["cause_baseline"]["rule"].lower()
+    assert simple["incidents"] == held["incidents"]  # the same held-out incidents, the same played-run split
+    assert simple["confidence_level"] == held["confidence_level"] == 0.9
+    for key in ("covered", "covered_ci", "single", "single_ci", "top_pick", "top_pick_ci"):
+        assert key in simple
+    assert model.held_out_baseline(0.8)["confidence_level"] == 0.8
+    # Live, the baseline's list is computed beside the model's for the scorecard; it never changes what is listed.
+    found, _ = episodes(tmp_path, load_scenario("air-leak"), model_dir=model_dir)
+    baseline = found[0]["likely_causes"]["baseline_causes"]
+    assert set(baseline) == {"rule", "causes"} and all(c in "ABCD" for c in baseline["causes"])
