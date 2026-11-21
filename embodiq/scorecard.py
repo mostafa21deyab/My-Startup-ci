@@ -151,6 +151,11 @@ def acting(fault, iso):
     return at(fault["began_at"]) <= at(iso) and (fault["repaired_at"] is None or at(iso) <= at(fault["repaired_at"]))
 
 
+def shown_at(deviation):
+    """When a deviation could first be shown live: the receive time of the report that declared it."""
+    return deviation["payload"]["declared_at"]
+
+
 def baseline_section(model_id, section_id, title):
     """A section scoring one deviation model: for each injected fault, its first deviation on an affected source
     after the fault began, and the lead time to the fault's incident episode. A deviation no injected fault
@@ -160,23 +165,26 @@ def baseline_section(model_id, section_id, title):
         deviations, credited, rows = run.deviations(model_id), set(), []
         for fault in run.faults:
             sources = deviation_sources(fault)
-            mine = [d for d in deviations if d["source"] in sources and acting(fault, d["started_at"])]
+            mine = sorted((d for d in deviations if d["source"] in sources and acting(fault, d["started_at"])),
+                          key=lambda d: at(shown_at(d)))
             credited.update(d["id"] for d in mine)
             first, incident = (mine or [None])[0], run.matches[fault["id"]]
-            seen = run.machine_hours(fault, first["started_at"]) if first else None
+            seen = run.machine_hours(fault, shown_at(first)) if first else None
             opened = run.machine_hours(fault, incident["recorded_at"]) if incident else None
             rows.append({"fault": fault["id"], "known_cause": fault["known_cause"],
                          "began_machine_hours": fault["began_machine_hours"],
                          "deviation_source": first["source"] if first else None,
                          "deviation_signal": first["subject"] if first else None,
-                         "deviation_at": first["started_at"] if first else None,
+                         "deviation_at": shown_at(first) if first else None,
                          "deviation_machine_hours": round(seen, 2) if first else None,
                          "hours_to_deviation": round(seen - fault["began_machine_hours"], 2) if first else None,
                          "incident_machine_hours": round(opened, 2) if incident else None,
                          "lead_hours": round(opened - seen, 2) if first and incident else None})
         early = sum(row["lead_hours"] is not None and row["lead_hours"] > 0 for row in rows)
         return {"id": section_id, "title": title,
-                "note": "Lead time is machine hours from the first deviation to the incident episode. A false "
+                "note": "Lead time is machine hours from when the first deviation was declared (the report that "
+                        "made it a deviation, so from when it could be shown live, not its first report outside "
+                        "healthy) to the incident episode. A false "
                         "deviation is one no injected fault explains: not on the fault's station or its air line, "
                         "or not while the fault acted.",
                 "measures": [measure("Deviations", len(deviations)),

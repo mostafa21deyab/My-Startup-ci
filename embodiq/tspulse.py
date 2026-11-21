@@ -323,10 +323,13 @@ class HealthEvaluator:
         previous = track["payload"]
         payload = {**payload, "peak": max(payload["score"], previous["peak"] if previous else 0)}
         if track["open"] is not None:
+            payload |= {key: previous[key] for key in ("declared_at", "declared_observation_id") if key in previous}
             track["payload"] = payload
             self.store.update(track["open"], last_id, payload)
         elif track["out"] >= PERSIST:
             opened_id, opened_at, opened_signal = track["first"]
+            # Declared at the PERSIST-th high score: from then on the board can show it.
+            payload |= {"declared_at": last_at, "declared_observation_id": last_id}
             track["payload"] = payload
             track["open"] = self.store.open("deviation", self.model, source, sample["endpoint"], opened_signal,
                                             opened_at, opened_id, payload)
