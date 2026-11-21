@@ -4,18 +4,23 @@ fixed template instead, labelled as a template fallback with the reason. Tested 
 model stands in for Gemma or Qwen."""
 
 import ast
+from contextlib import ExitStack
 import json
 from pathlib import Path
 
 import pytest
 
 from embodiq import writer
+from embodiq.baseline import healthy_bands
 from embodiq.explanation import score, template
 from embodiq.fault_scenarios import load_scenario
 from embodiq.likely_causes import train
 from embodiq.local_model import LocalModelError
-from test_incident_explanation import explained
-from test_likely_causes import single
+from embodiq.packaging_demo import procedure_catalog, workspace
+from test_agent_runs import completion, provider, wait_run
+from test_incident_explanation import ENDPOINTS, explained
+from test_incidents import application, get, post
+from test_likely_causes import record, single, wait_for
 
 
 @pytest.fixture(scope="module")
@@ -48,8 +53,8 @@ def worded(view):
         what.append({"text": f"{d['signal']} on the {d['machine']} was {d['value_text']}, {d['direction']} its "
                              f"healthy band of {d['band_text']}.", "evidence": d["evidence"]})
     likely = view["likely_causes"]
-    causes = [{"text": f"Confidence level {likely['configured_text']}; {likely['measured']['text']}.",
-               "evidence": fault}]
+    measured = likely["measured"]["text"] if likely["measured"] else "not measured"
+    causes = [{"text": f"Confidence level {likely['configured_text']}; {measured}.", "evidence": fault}]
     causes += [{"text": f"Likely cause: {c['name']}. This is an inference, not a confirmed cause.",
                 "evidence": fault} for c in likely["causes"]]
     where = [{"text": f"Check {w['name']} on the {w['machine']}: {w['location']}.", "evidence": fault}
@@ -179,7 +184,7 @@ def test_an_answer_that_fails_the_check_is_rejected_and_the_template_is_shown_la
     assert record["writer"] == shown["writer"] == "template"
     # The template's own words, exactly, with the fallback and its reason on it.
     assert {k: v for k, v in shown.items() if k not in ("fallback", "notice", "model")} == {
-        k: v for k, v in template(air_leak).items() if k != "notice"}
+        k: v for k, v in template(air_leak).items() if k not in ("fallback", "notice")}
     assert failed in shown["fallback"]["failed"], shown["fallback"]
     assert shown["fallback"]["reason"].startswith("The local model's text failed the check")
     if detail:
@@ -275,3 +280,76 @@ def test_scored_against_the_template_on_the_same_pack(air_leak):
     assert row["template_score"] == "10/10" and row["model_score"] == "9/10"
     assert rows["summary"] == {"packs": 1, "model_written": 0, "fallbacks": 1, "model_failed": 0,
                                "template_scored_higher": 1, "model_scored_higher": 0, "tied": 0}
+
+
+# ---- Through the investigation flow, at the HTTP boundary ----------------------------------------------------------
+
+def http_answer(answer=worded):
+    """A fake local model runtime's reply: the warm-up gets OK, an explanation request gets `answer(view)`."""
+    def respond(body, number):
+        if body["max_tokens"] == 1:
+            return 200, completion({"content": "OK"})
+        assert "tools" not in body and body["response_format"]["json_schema"]["name"] == "incident_explanation"
+        result = answer(json.loads(body["messages"][-1]["content"]))
+        return 200, completion({"content": result if isinstance(result, str) else json.dumps(result)})
+    return respond
+
+
+def served(tmp_path, model_dir, respond):
+    """A dashboard over a recorded air-leak episode (its evidence pack built, with likely causes), explanations on,
+    and the investigator on a fake local model runtime."""
+    workflow, [fault] = explained(tmp_path, load_scenario("air-leak"), model_dir)
+    stack = ExitStack()
+    config, requests = stack.enter_context(provider(respond))
+    url = stack.enter_context(application(
+        workflow.evidence_path, workflow.path, workspace_config=workspace(ENDPOINTS),
+        procedure_catalog=tmp_path / "p.json", inference_path=tmp_path / "inferences.sqlite", explanations=True,
+        investigation_config=config))
+    return stack, url, fault, requests
+
+
+def explain(url, fault):
+    run = post(url, f"/api/incidents/{fault['id']}/investigations", {"version": fault["version"]})
+    return wait_run(url, run["id"]), get(url, f"/api/incidents/{fault['id']}")
+
+
+def test_an_investigation_run_on_a_fault_episode_writes_its_incident_explanation(tmp_path, model_dir):
+    stack, url, fault, requests = served(tmp_path, model_dir, http_answer())
+    with stack:
+        before = get(url, f"/api/incidents/{fault['id']}")
+        run, detail = explain(url, fault)
+        pack = detail["evidence_pack"]
+    # Until the model has written, the template is shown, labelled as the template with no fallback.
+    assert before["explanation"] is None or (before["explanation"]["writer"] == "template"
+                                             and before["explanation"]["fallback"] is None)
+    assert run["status"] == "completed" and run["tool_calls"] == 0 and run["rounds"] == 1
+    assert run["result"] == {"kind": "explanation", "pack_id": pack["id"], "writer": "model", "fallback": None,
+                             "model_score": "10/10", "template_score": "10/10", "seconds": run["result"]["seconds"]}
+    shown = detail["explanation"]
+    assert shown["writer"] == "model" and shown["pack_id"] == pack["id"] and shown["fallback"] is None
+    assert "Check fitting P1-F2 on the Pusher P1: behind guard door 2." in text(shown)
+    # One request, thinking off, no tools: the prompt holds the pack's view and nothing else.
+    [request] = [r for r in requests if r["max_tokens"] != 1]
+    assert request["reasoning_effort"] == "none" and request["chat_template_kwargs"] == {"enable_thinking": False}
+    assert json.loads(request["messages"][-1]["content"]) == writer.view(pack)
+
+
+def test_a_rejected_answer_shows_the_template_labelled_with_the_reason(tmp_path, model_dir):
+    stack, url, fault, _ = served(tmp_path, model_dir, http_answer(tampered(invented_number)))
+    with stack:
+        run, detail = explain(url, fault)
+    shown = detail["explanation"]
+    assert run["status"] == "completed" and run["result"]["writer"] == "template"
+    assert run["result"]["fallback"]["failed"] == ["numbers_units_ids"]
+    assert shown["writer"] == "template" and "2345" in shown["fallback"]["reason"]
+    assert "2345" not in text(shown)
+
+
+def test_a_model_runtime_failure_shows_the_template_and_fails_the_run_visibly(tmp_path, model_dir):
+    stack, url, fault, _ = served(tmp_path, model_dir, lambda body, n: (500, {"error": "boom"}))
+    with stack:
+        run, detail = explain(url, fault)
+    assert run["status"] == "failed" and run["error"] == "Local model HTTP request failed"
+    assert detail["explanation"]["writer"] == "template"
+    assert detail["explanation"]["fallback"] == {
+        "reason": "The local model did not answer: Local model HTTP request failed", "failed": ["model_run"]}

@@ -467,7 +467,8 @@ def template(pack):
                 {"id": "where-to-fix", "heading": "Where to fix", "lines": _where(pack)},
                 {"id": "checklist", "heading": "Incident checklist", "lines": checklist, "steps": steps}]
     return {"writer": "template", "pack_id": pack["id"], "title": "Incident explanation",
-            "notice": "Written by a fixed template from the evidence pack. It adds no facts.", "sections": sections}
+            "notice": "Written by a fixed template from the evidence pack. It adds no facts.", "fallback": None,
+            "sections": sections}
 
 
 # ---- Runtime: one pack per fault incident episode -----------------------------------------------------------------

@@ -83,6 +83,7 @@ class LocalModel:
         self.url = loopback_url(base_url)
         self.profile = model if isinstance(model, ModelProfile) else profile(model)
         self.served_name = self.profile.served_name
+        self.title = self.profile.title
 
     def chat(self, messages, *, timeout, tools=None, schema=None, max_tokens=2400):
         """Ask the model once. Returns {'content', 'tool_calls': [{'id','name','arguments'}], 'finish_reason'}.
