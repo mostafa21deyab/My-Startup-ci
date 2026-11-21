@@ -8,7 +8,9 @@ const assert = require('node:assert/strict');
 // Observation entry avoids calling them an explanation. The incident explanation (#53) is an inference built from
 // an evidence pack; it is shown only in the incident workspace, which this guard does not run on. That panel is
 // held to the causal-wording rule alone (`causal` below, used by scripts/explanation-check.cjs).
-const CAUSAL = [/caused/i, /because/i, /root cause/i, /\bdiagnos[ei]s\b/i, /→/, /←/, /⇒/, /->/];
+const CAUSAL = [/caused/i, /because/i, /root cause/i, /\bdiagnos[ei]s\b/i, /→/, /←/, /⇒/, /->/,
+                // German (#55), for the incident explanation in German
+                /\bweil\b/i, /verursach/i, /\baufgrund\b/i, /\bwegen\b/i, /grundursache/i, /\bdiagnose/i];
 const AVOID =['down', 'broken', 'offline', 'backfill', 'recovered data', 'explanation', 'diagnosis',
                'machine control', 'generated sop', 'new sop', 'observed fact', 'guaranteed outcome', 'resolution'];
 const BANNED = [/caused/i, /because/i, /root cause/i, /→/, /←/, /⇒/,

@@ -306,18 +306,24 @@ def forecaster():
 
 
 def written_line(url, incident):
-    """Who wrote an incident episode's explanation, once its explanation run finished, as one line; else None."""
+    """Who wrote an incident episode's explanation in each language (#55), once its explanation run finished, one
+    line per language (the site's default first); else None."""
     detail = request(url, f"/api/incidents/{incident['id']}")
     if any(run["status"] in ("queued", "running") for run in detail["investigation"]["runs"]):
         return None
-    explained = detail.get("explanation")
-    if not explained:
+    if not detail.get("explanation"):
         return None
-    if explained["writer"] == "model":
-        return (f"  Incident explanation ({incident['asset_name']}): written by the local model "
-                f"{explained['model']['title']}; it passed the check against the evidence pack.")
-    reason = (explained["fallback"] or {}).get("reason", "the local model did not write it")
-    return f"  Incident explanation ({incident['asset_name']}): template fallback. {reason}"
+    lines = []
+    for choice in request(url, "/api/incidents")["languages"]["choices"]:
+        explained = request(url, f"/api/incidents/{incident['id']}?lang={choice['id']}")["explanation"]
+        label = f"  Incident explanation ({incident['asset_name']}, {choice['name']})"
+        if explained["writer"] == "model":
+            lines.append(f"{label}: written by the local model {explained['model']['title']}; it passed the check "
+                         "against the evidence pack.")
+        else:
+            reason = (explained["fallback"] or {}).get("reason", "the local model did not write it")
+            lines.append(f"{label}: template fallback. {reason}")
+    return "\n".join(lines)
 
 
 async def report_writers(url, until):
@@ -331,7 +337,7 @@ async def report_writers(url, until):
 
 
 async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60,
-                         likely_causes=None, warning_threshold=0.5, live_explanation=False):
+                         likely_causes=None, warning_threshold=0.5, live_explanation=False, language=None):
     """`likely_causes`: {"model": trained model directory, "confidence_level": 0.9}. Without a trained model the
     demo runs without likely causes and says how to train one. `warning_threshold`: the chance an early warning
     needs. `live_explanation`: the local model (EMBODIQ_MODEL_URL, EMBODIQ_MODEL) words each fault episode's
@@ -378,7 +384,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                                  inference_path=directory / "inferences.sqlite", likely_causes=named,
                                  procedure_catalog=catalog, health=health,
                                  early_warning={"forecaster": forecaster(), "threshold": warning_threshold},
-                                 explanations=True, case_memory=case_memory_model(health))
+                                 explanations=True, case_memory=case_memory_model(health), language=language)
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}"

@@ -1,0 +1,76 @@
+// Served Chromium check of the EN/DE language switch (#55), run by tests/test_language_switch.py.
+// Arguments: a dashboard whose site default language is German, and one fault 104 incident episode on Pusher P1 (air
+// leak) whose explanation the local model wrote in both languages (English steps phrased from the German SOP).
+const assert = require('node:assert/strict');
+const {run} = require('./check-runner.cjs');
+const {causal} = require('./page-guard.cjs');
+
+async function panelFacts(panel) {
+  return {lang: await panel.getAttribute('lang'), text: await panel.innerText(),
+          citations: await panel.locator('.citations button').allInnerTexts(),
+          safety: await panel.locator('.sop-steps li.safety').count(),
+          originals: await panel.locator('.sop-original').count()};
+}
+
+run(async (browser, [base, incident]) => {
+  for (const width of [1440, 390]) {
+    // A new viewer (a fresh browser context): the site default, German, applies first.
+    const page = await browser.newPage({viewport: {width, height: 1000}});
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${base}/?view=incidents&event=${incident}`);
+    const panel = page.locator('#incident-explanation');
+    await panel.waitFor();
+    const de = page.locator('#language-switch [data-language="de"]'), en = page.locator('#language-switch [data-language="en"]');
+    assert.equal(await de.getAttribute('aria-pressed'), 'true');
+    assert.equal(await en.getAttribute('aria-pressed'), 'false');
+    const german = await panelFacts(panel);
+    assert.equal(german.lang, 'de');
+    for (const shown of ['Erklärung zur Störung', 'Lokales Modell · gegen das Evidenzpaket geprüft',
+                         'Prüfen Sie Verschraubung P1-F2 am Schieber P1: hinter Schutztür 2.', 'eingestellt: 90 %',
+                         'SICHERHEIT: Zelle am Hauptschalter'])
+      assert(german.text.includes(shown), shown + ' in ' + german.text);
+    assert.equal(german.originals, 0, 'SOP and viewer share the language: no second wording');
+    assert.match(german.text, /\d+,\d+ ms/, 'German decimal comma');
+
+    // Switch to English in the header: the same incident, the same facts, in English.
+    await en.click();
+    await page.locator('#incident-explanation[lang="en"]').waitFor();
+    assert.equal(await en.getAttribute('aria-pressed'), 'true');
+    const english = await panelFacts(page.locator('#incident-explanation'));
+    for (const shown of ['Incident explanation', 'Check fitting P1-F2 on the Pusher P1: behind guard door 2.',
+                         'configured: 90%', 'SAFETY: Stop the cell at the main switch'])
+      assert(english.text.includes(shown), shown + ' in ' + english.text);
+    assert(!english.text.includes('Prüfen Sie'), 'no German model text in English');
+    assert.match(english.text, /\d+\.\d+ ms/, 'English decimal point');
+    // Same citations in both languages; each safety step also shows the SOP's approved German wording.
+    assert.deepEqual(english.citations.slice().sort(), german.citations.slice().sort());
+    assert.equal(english.safety, german.safety);
+    assert.equal(english.originals, english.safety);
+    const original = page.locator('.sop-original').first();
+    assert.equal(await original.getAttribute('lang'), 'de');
+    assert.match(await original.innerText(), /Approved wording \(de\), word for word\s+SICHERHEIT: Zelle am Hauptschalter/);
+    assert.deepEqual(causal(english.text), []);
+    assert.deepEqual(causal(german.text), []);
+
+    // The pick is this viewer's: it survives a reload; another viewer still gets the site default.
+    await page.reload();
+    await page.locator('#incident-explanation[lang="en"]').waitFor();
+    const other = await browser.newPage({viewport: {width, height: 1000}});
+    await other.goto(`${base}/?view=incidents&event=${incident}`);
+    await other.locator('#incident-explanation[lang="de"]').waitFor();
+    await other.close();
+
+    // The switch fits the header at this width: 44 px targets, visible focus, no horizontal page scroll.
+    for (const button of [de, en]) {
+      const box = await button.boundingBox();
+      assert(box.width >= 44 && box.height >= 44, 'switch target ' + JSON.stringify(box));
+      assert(box.x >= 0 && box.x + box.width <= width + 0.5, 'switch inside the page at ' + width);
+    }
+    await de.focus();
+    assert.notEqual(await de.evaluate(node => getComputedStyle(node).outlineStyle), 'none', 'focus ring');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'no horizontal scroll');
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});

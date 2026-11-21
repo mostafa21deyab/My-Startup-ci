@@ -14,7 +14,8 @@ import sys
 import pytest
 
 from embodiq import writer
-from embodiq.explanation import template
+from embodiq.explanation import score, template
+from embodiq.language import localize
 from embodiq.fault_scenarios import load_scenario
 from embodiq.likely_causes import train
 from embodiq.local_model import LocalModelError
@@ -71,6 +72,41 @@ def worded(view):
             "checklist": [{"text": f"Follow approved SOP {procedure['id']} version {procedure['version']}.",
                            "evidence": fault}],
             "steps": [{"id": s["id"], "instruction": s["instruction"]} for s in procedure["steps"]]}
+
+
+def worded_de(view):
+    """A correct German answer (#55), worded from the prompt's German view of the pack the way a good local model
+    would: other words than the template's, every fact and citation from the pack, SOP steps (German) word for
+    word."""
+    fault = [e["id"] for e in view["evidence"] if e["role"] == "fault"]
+    what = []
+    for fact in view["what_happened"]:
+        if fact["kind"] == "fault":
+            what.append({"text": f"Der {fact['machine']} meldete den Fehlercode {fact['value_text']}.",
+                         "evidence": fact["evidence"]})
+        elif fact["from"]:
+            what.append({"text": f"Am {fact['machine']} stieg {fact['signal']} von {fact['from']['text']} auf "
+                                 f"{fact['to']['text']}.", "evidence": fact["evidence"]})
+    for d in view["deviations"]:
+        what.append({"text": f"{d['signal']} am {d['machine']} lag bei {d['value_text']}, außerhalb des "
+                             f"Normalbereichs von {d['band_text']}.", "evidence": d["evidence"]})
+    likely = view["likely_causes"]
+    measured = likely["measured"]["text"] if likely["measured"] else "nicht gemessen"
+    causes = [{"text": f"Konfidenzniveau {likely['configured_text']}; {measured}.", "evidence": fault}]
+    causes += [{"text": f"Wahrscheinliche Ursache: {c['name']}. Das ist eine Schlussfolgerung, keine bestätigte "
+                        "Ursache.", "evidence": fault} for c in likely["causes"]]
+    where = [{"text": f"Prüfen Sie {w['name']} am {w['machine']}: {w['location']}.", "evidence": fault}
+             for w in view["where_to_fix"]] or [{"text": f"Kein Bauteil genannt. Beginnen Sie am {view['machine']}.",
+                                                 "evidence": fault}]
+    procedure = view["procedure"]
+    return {"what_happened": what, "likely_causes": causes, "where_to_fix": where,
+            "checklist": [{"text": f"Folgen Sie der freigegebenen SOP {procedure['id']} Version "
+                                   f"{procedure['version']}.", "evidence": fault}],
+            "steps": [{"id": s["id"], "instruction": s["instruction"]} for s in procedure["steps"]]}
+
+
+def in_german(messages):
+    return "German sentences" in messages[0]["content"]
 
 
 class Fake:
@@ -238,7 +274,11 @@ def test_the_template_passes_the_check_on_every_kind_of_pack(tmp_path, model_dir
     packs += [explained(tmp_path / "e", single("E", "sealer", onset_hours=10, ramp_hours=2), model_dir)[1][0][
         "evidence_pack"]]
     for pack in packs:
-        assert writer.check(template(pack), pack) == {"passes": True, "failures": []}, pack["id"]
+        for language in ("en", "de"):  # the German template too, under the German check (#55)
+            shown = template(pack, language)
+            assert writer.check(shown, pack, language) == {"passes": True, "failures": []}, (pack["id"], language)
+            assert score(shown, pack, language)["passes"], (pack["id"], language)
+        assert localize(pack, "de")["untranslated"] == [], pack["id"]
 
 
 # ---- The prompt holds only the evidence pack -----------------------------------------------------------------------
@@ -266,7 +306,7 @@ def test_the_prompt_holds_only_the_evidence_pack_and_no_injected_fault(air_leak)
     [request] = model.requests
     system, user = request["messages"]
     # The instructions are fixed text, the same for every pack; the only data is the user message.
-    assert system == {"role": "system", "content": writer.INSTRUCTIONS}
+    assert system == {"role": "system", "content": writer.instructions(air_leak)}
     view = json.loads(user["content"])
     # Every value in the prompt is the pack's own value at the same place: nothing else reaches the model.
     for path, value in leaves(view):
@@ -308,18 +348,20 @@ def test_scored_against_the_template_on_the_same_pack(air_leak):
     assert row["pack_id"] == air_leak["id"] and row["writer"] == "template"
     assert row["template_score"] == "10/10" and row["model_score"] == "9/10"
     assert rows["summary"] == {"packs": 1, "model_written": 0, "fallbacks": 1, "model_failed": 0,
-                               "template_scored_higher": 1, "model_scored_higher": 0, "tied": 0}
+                               "template_scored_higher": 1, "model_scored_higher": 0, "tied": 0,
+                               "fallback_reasons": {"numbers_units_ids": 1}}
 
 
 # ---- Through the investigation flow, at the HTTP boundary ----------------------------------------------------------
 
-def http_answer(answer=worded):
-    """A fake local model runtime's reply: the warm-up gets OK, an explanation request gets `answer(view)`."""
+def http_answer(answer=worded, german=worded_de):
+    """A fake local model runtime's reply: the warm-up gets OK, an explanation request gets `answer(view)`, or
+    `german(view)` when it asks for German (#55)."""
     def respond(body, number):
         if body["max_tokens"] == 1:
             return 200, completion({"content": "OK"})
         assert "tools" not in body and body["response_format"]["json_schema"]["name"] == "incident_explanation"
-        result = answer(json.loads(body["messages"][-1]["content"]))
+        result = (german if in_german(body["messages"]) else answer)(json.loads(body["messages"][-1]["content"]))
         return 200, completion({"content": result if isinstance(result, str) else json.dumps(result)})
     return respond
 
@@ -347,20 +389,28 @@ def test_an_investigation_run_on_a_fault_episode_writes_its_incident_explanation
     with stack:
         before = get(url, f"/api/incidents/{fault['id']}")
         run, detail = explain(url, fault)
+        german = get(url, f"/api/incidents/{fault['id']}?lang=de")
         pack = detail["evidence_pack"]
     # Until the model has written, the template is shown, labelled as the template with no fallback.
     assert before["explanation"] is None or (before["explanation"]["writer"] == "template"
                                              and before["explanation"]["fallback"] is None)
     assert run["status"] == "completed" and run["tool_calls"] == 0 and run["rounds"] == 1
-    assert run["result"] == {"kind": "explanation", "pack_id": pack["id"], "writer": "model", "fallback": None,
-                             "model_score": "10/10", "template_score": "10/10", "seconds": run["result"]["seconds"]}
+    # The site's default language (English) first, then German (#55): each checked, each shown in its language.
+    result = {"writer": "model", "fallback": None, "model_score": "10/10", "template_score": "10/10"}
+    assert {k: v for k, v in run["result"].items() if k not in ("seconds", "languages")} == {
+        "kind": "explanation", "pack_id": pack["id"], **result}
+    assert {language: {k: v for k, v in r.items() if k != "seconds"}
+            for language, r in run["result"]["languages"].items()} == {"en": result, "de": result}
     shown = detail["explanation"]
     assert shown["writer"] == "model" and shown["pack_id"] == pack["id"] and shown["fallback"] is None
     assert "Check fitting P1-F2 on the Pusher P1: behind guard door 2." in text(shown)
-    # One request, thinking off, no tools: the prompt holds the pack's view and nothing else.
-    [request] = [r for r in requests if r["max_tokens"] != 1]
-    assert request["reasoning_effort"] == "none" and request["chat_template_kwargs"] == {"enable_thinking": False}
-    assert json.loads(request["messages"][-1]["content"]) == writer.view(pack)
+    assert "Prüfen Sie Verschraubung P1-F2 am Schieber P1: hinter Schutztür 2." in text(german["explanation"])
+    assert german["language"] == "de" and german["explanation"]["writer"] == "model"
+    # One request per language, thinking off, no tools: each prompt holds the pack's view and nothing else.
+    english, deutsch = [r for r in requests if r["max_tokens"] != 1]
+    assert english["reasoning_effort"] == "none" and english["chat_template_kwargs"] == {"enable_thinking": False}
+    assert json.loads(english["messages"][-1]["content"]) == writer.view(pack)
+    assert json.loads(deutsch["messages"][-1]["content"]) == writer.view(pack, "de")
 
 
 def test_a_rejected_answer_shows_the_template_labelled_with_the_reason(tmp_path, model_dir):
@@ -396,8 +446,9 @@ def test_the_incident_shows_which_path_wrote_its_explanation(tmp_path, model_dir
 # ---- The whole demo run: the automatic investigation flow, outbound network blocked --------------------------------
 
 def test_the_packaging_demo_words_each_episode_through_the_automatic_flow_offline(tmp_path, model_dir):
-    """Full story, 6 fault episodes, the investigator on a fake local model that invents a number in every second
-    answer: half are shown as model-written, half fall back to the template, and the scorecard counts both."""
+    """Full story, 6 fault episodes, German as the site's default language (#55), the investigator on a fake local
+    model that invents a number in every second answer in each language: half are shown as model-written, half fall
+    back to the template, in both languages, and the scorecard counts both."""
     asked = []
 
     def respond(body, number):
@@ -407,7 +458,10 @@ def test_the_packaging_demo_words_each_episode_through_the_automatic_flow_offlin
             return 500, {"error": "only explanations in this test"}
         asked.append(body)
         view = json.loads(body["messages"][-1]["content"])
-        answer = tampered(invented_number)(view) if len(asked) % 2 == 0 else worded(view)
+        german = in_german(body["messages"])
+        answer = (worded_de if german else worded)(view)
+        if sum(in_german(b["messages"]) == german for b in asked) % 2 == 0:
+            answer["what_happened"][1]["text"] += " It peaked at 2345 ms."
         return 200, completion({"content": json.dumps(answer)})
     with provider(respond) as (config, _):
         environment, blocked = offline(tmp_path, config)
@@ -415,13 +469,15 @@ def test_the_packaging_demo_words_each_episode_through_the_automatic_flow_offlin
         with output.open("w") as out:
             process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--run-seconds", "30",
                                         "--duration", "8", "--likely-causes-model", str(model_dir),
-                                        "--live-investigation"], env=environment, stdout=out,
+                                        "--live-investigation", "--language", "de"], env=environment, stdout=out,
                                        stderr=subprocess.PIPE, text=True)
             try:
                 wait_log(output, process, "Run ended", 400)
                 url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", output.read_text())[1]
                 incidents = get_json(url, "/api/incidents")["incidents"]
                 details = [get_json(url, f"/api/incidents/{i['id']}") for i in incidents if i["kind"] == "fault"]
+                english = [get_json(url, f"/api/incidents/{i['id']}?lang=en") for i in incidents
+                           if i["kind"] == "fault"]
                 card = get_json(url, "/api/scorecard")
                 wait_log(output, process, "Demo stopped", 60)
                 _, errors = process.communicate(timeout=30)
@@ -435,14 +491,20 @@ def test_the_packaging_demo_words_each_episode_through_the_automatic_flow_offlin
     assert blocked.read_text() == "", "no outbound connection at runtime"
     assert "Loading local model gemma-4-e4b-it-q4_0" in log
 
-    # Each fault episode was claimed once by the automatic flow and worded from its own evidence pack.
-    assert len(details) == 6 and len(asked) == 6
-    assert sorted(json.loads(b["messages"][-1]["content"])["machine"] for b in asked) == sorted(
-        d["evidence_pack"]["machine"] for d in details)
-    writers = sorted((d["explanation"]["writer"], bool(d["explanation"]["fallback"])) for d in details)
-    assert writers == [("model", False)] * 3 + [("template", True)] * 3
-    assert all("2345" in d["explanation"]["fallback"]["reason"] for d in details if d["explanation"]["fallback"])
-    assert log.count("written by the local model") == 3 and log.count("template fallback.") == 3
+    # Each fault episode was claimed once by the automatic flow and worded from its own evidence pack, once per
+    # language, German (the site's default) first.
+    assert len(details) == 6 and len(asked) == 12
+    assert [in_german(b["messages"]) for b in asked[:2]] == [True, False]
+    assert sorted(json.loads(b["messages"][-1]["content"])["machine"] for b in asked if not in_german(
+        b["messages"])) == sorted(d["evidence_pack"]["machine"] for d in details)
+    # The site default applies first: the detail without a language is German.
+    assert {d["language"] for d in details} == {"de"} and {d["language"] for d in english} == {"en"}
+    for shown, reason in ((details, "nicht im Evidenzpaket: 2345"), (english, "not in the pack: 2345")):
+        writers = sorted((d["explanation"]["writer"], bool(d["explanation"]["fallback"])) for d in shown)
+        assert writers == [("model", False)] * 3 + [("template", True)] * 3
+        assert all(reason in d["explanation"]["fallback"]["reason"] for d in shown if d["explanation"]["fallback"])
+    assert log.count("written by the local model") == 6 and log.count("template fallback.") == 6
+    assert log.count(", Deutsch): ") == 6 and log.count(", English): ") == 6
 
     # The injected faults never reached the model: no scenario name, fault id or truth field in any prompt.
     played = read_run(Path(re.search(r"Owned demo data/config: (\S+)", log)[1]) / "truth.sqlite")["scenario"]
@@ -453,8 +515,9 @@ def test_the_packaging_demo_words_each_episode_through_the_automatic_flow_offlin
     [section] = [s for s in card["sections"] if s["id"] == "writer"]
     measures = {m["label"]: m["value"] for m in section["measures"]}
     assert measures["Local model"] == "Gemma 4 E4B instruction-tuned, 4-bit QAT"
-    assert (measures["Incident explanations"], measures["Shown as written by the local model"],
+    assert (measures["Incident explanations · episodes × languages"], measures["Shown as written by the local model"],
             measures["Template fallbacks · rejected by the check"], measures["Template fallbacks · model did not answer"],
-            measures["Template only · model not asked"]) == (6, 3, 3, 0, 0)
-    assert measures["Episodes where the template scored higher"] == 3
-    assert sorted(r["fault"] for r in section["rows"]) == sorted(["A1", "B1", "E1", "C1", "D1", "E2"])
+            measures["Template only · model not asked"]) == (12, 6, 6, 0, 0)
+    assert measures["Explanations where the template scored higher"] == 6
+    assert sorted((r["fault"], r["language"]) for r in section["rows"]) == sorted(
+        (fault, language) for fault in ["A1", "B1", "E1", "C1", "D1", "E2"] for language in ("en", "de"))
