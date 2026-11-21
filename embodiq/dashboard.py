@@ -46,7 +46,8 @@ def evidence_id(identifier):
 
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
                 investigation_config=None, live_areas=None, truth_path=None, baseline=None, inference_path=None,
-                likely_causes=None, health=None, early_warning=None, explanations=False, case_memory=None):
+                likely_causes=None, health=None, early_warning=None, explanations=False, case_memory=None,
+                language=None):
     """`truth_path`: the packaging demo's injected-fault truth store. Only the scorecard reads it, and only after
     the run ended; until then /scorecard and /api/scorecard answer like an unknown route.
     `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
@@ -62,11 +63,19 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     `explanations`: build each fault incident episode's evidence pack on a server thread (`embodiq.explanation`);
     the incident detail then carries it and its template explanation.
     `case_memory`: a calibrated `embodiq.case_memory.Memory` compares each fault incident episode on the pneumatic
-    stations with the earlier ones on its station on a server thread: case matches, similar episodes, recurrence."""
+    stations with the earlier ones on its station on a server thread: case matches, similar episodes, recurrence.
+    `language`: the site's default language for the incident explanation ("en" or "de"; default "en", #55). Each
+    viewer may switch in the workspace header (`?lang=` on the incident detail); explanation runs word both
+    languages, this one first."""
+    from .language import DEFAULT_LANGUAGE, LANGUAGES, NAMES
+    site_language = language or DEFAULT_LANGUAGE
+    if site_language not in LANGUAGES:
+        raise ValueError(f"Unknown language {site_language!r}; choose one of {', '.join(LANGUAGES)}")
+    languages = (site_language, *(other for other in LANGUAGES if other != site_language))
     inference_path = inference_path or str(path) + ".inferences.sqlite"
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
-    investigations = Investigations(workflow, investigation_config, explanations=explanations)
+    investigations = Investigations(workflow, investigation_config, explanations=explanations, languages=languages)
     from .watch import Watch
     watch = Watch(workflow, investigations)
     from .baseline import Monitor, deviations_at
@@ -134,7 +143,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                         from .procedures import read_catalog
                         payload = {"procedures": read_catalog(procedure_catalog)}
                     elif parsed.path == "/api/incidents":
-                        payload = workflow.view() | {"write_token": write_token}
+                        payload = workflow.view() | {"write_token": write_token, "languages": {
+                            "site": site_language, "choices": [{"id": code, "name": NAMES[code]} for code in languages]}}
                     elif parsed.path.startswith("/api/references/"):
                         identifier = parsed.path.removeprefix("/api/references/")
                         if not identifier.isdecimal() or len(identifier) > 18:
@@ -145,7 +155,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                         if identifier.endswith("/checklist/source"):
                             payload = workflow.checklist_source(identifier.removesuffix("/checklist/source"))
                         else:
-                            payload = workflow.detail(identifier)
+                            chosen = parse_qs(parsed.query).get("lang", [site_language])[0]
+                            payload = workflow.detail(identifier, chosen)
                             payload['investigation'] = investigations.view(identifier)
                             payload['deviations'] = deviations_at(inference_path, payload.get('source'),
                                                                   payload.get('recorded_at'))

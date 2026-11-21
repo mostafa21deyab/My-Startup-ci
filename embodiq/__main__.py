@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 from .collector import collect
 from .dashboard import serve
+from .language import DEFAULT_LANGUAGE, LANGUAGES
 from .local_model import DEFAULT_MODEL, MODELS, profile, settings
 from .setup_model import MODELS_DIR, setup_model
 from .mqtt_recorder import HOST_ID, REORDER_TIMEOUT
@@ -94,6 +95,10 @@ def main():
                              help="With --packaging: likely-causes confidence level setting (default 0.9). It is a "
                                   "target, not a measurement; the share measured on held-out generated incidents "
                                   "is shown beside it")
+    for site in (dashboard, walkthrough):
+        site.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE,
+                             help="Site default language of the incident explanation (default en). Each viewer can "
+                                  "switch between English and German in the workspace header")
     walkthrough.add_argument("--warning-threshold", type=float, default=0.5,
                              help="With --packaging: chance of a timeout within 8 machine hours an early warning "
                                   "needs, 0.1 to 0.9 (default 0.5)")
@@ -190,7 +195,7 @@ def main():
                              "warning_threshold": args.warning_threshold,
                              # The local model words each fault episode's evidence pack (#54), through the
                              # automatic investigation flow; without it the template writes every explanation.
-                             "live_explanation": args.live_investigation}
+                             "live_explanation": args.live_investigation, "language": args.language}
             asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds, packaging))
         elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario))
@@ -220,7 +225,8 @@ def main():
             if args.workspace_config:
                 from pathlib import Path
                 config = json.loads(Path(args.workspace_config).read_text())
-            serve(args.db, args.port, workflow_path=args.workflow_db, workspace_config=config, procedure_catalog=args.procedure_catalog)
+            serve(args.db, args.port, workflow_path=args.workflow_db, workspace_config=config, procedure_catalog=args.procedure_catalog,
+                  language=args.language)
         else:
             table = "observations" if args.command == "recent" else "collection_diagnostics"
             print(json.dumps(read_rows(args.db, table, args.limit), indent=2))

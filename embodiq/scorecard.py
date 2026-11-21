@@ -393,25 +393,26 @@ def writer_section(run):
     template scored with the same checks (`explanation.score`) on the same evidence pack. No section when no
     evidence pack was built."""
     from .explanation import score, template
+    from .language import LANGUAGES
     from .writer import scored
     faults = {i["id"]: f["id"] for f in run.faults for i in run.incidents if run.explains(f, i)}
     rows, models = [], set()
-    for incident in run.incidents:
+    for incident, language in ((i, language) for i in run.incidents for language in LANGUAGES):
         if incident["kind"] != "fault":
             continue
         pack = run.workflow.evidence_pack_of(incident["id"])
         if pack is None:
             continue
-        record = run.workflow.explanation_record(incident["id"])
+        record = run.workflow.explanation_record(incident["id"], language)
         if record and record["pack_id"] != pack["id"]:
             record = None
-        base = score(template(pack), pack)
+        base = score(template(pack, language), pack, language)
         mine = record and record["score"]
         if record:
             models.add(record["model"]["title"])
         fallback = record and record["explanation"].get("fallback")
-        rows.append({"fault": faults.get(incident["id"]), "machine": pack["machine"], "recorded_at":
-                     incident["recorded_at"],
+        rows.append({"fault": faults.get(incident["id"]), "machine": pack["machine"], "language": language,
+                     "recorded_at": incident["recorded_at"],
                      "path": ("Local model" if record and record["writer"] == "model" else
                               "Template fallback · model did not answer" if record and record["error"] else
                               "Template fallback · rejected by the check" if record else "Template only · model not asked"),
@@ -423,7 +424,7 @@ def writer_section(run):
     answered = [r for r in rows if r["model_score"]]
     measures = [
         measure("Local model", ", ".join(sorted(models)) or "not run: the template wrote every explanation"),
-        measure("Incident explanations", len(rows)),
+        measure("Incident explanations · episodes × languages", len(rows)),
         measure("Shown as written by the local model", sum(r["path"] == "Local model" for r in rows)),
         measure("Template fallbacks · rejected by the check", sum(r["path"].endswith("rejected by the check") for r in rows)),
         measure("Template fallbacks · model did not answer", sum(r["path"].endswith("did not answer") for r in rows)),
@@ -434,7 +435,7 @@ def writer_section(run):
         measure("Checks met · template, same episodes",
                 f"{sum(r['_scores'][1] for r in answered)} of {sum(r['_scores'][2] for r in answered)}"
                 if answered else None),
-        measure("Episodes where the template scored higher",
+        measure("Explanations where the template scored higher",
                 sum(r["_scores"][0] < r["_scores"][1] for r in answered) if answered else None)]
     for row in rows:
         row.pop("_scores")
@@ -442,9 +443,11 @@ def writer_section(run):
             "note": "Same evidence packs, same checks (#53's score: sections, citations, nothing unsupported, no "
                     "causal wording, likely causes, confidence labelled, where to fix, SOP, steps verbatim). The "
                     "template meets them by construction; it is the yardstick. A model text rejected by the "
-                    "check is scored but never shown. A real model answering is not evidence of quality.",
+                    "check is scored but never shown. A real model answering is not evidence of quality. One row "
+                    "per episode and language (English, German): the same checks in each language. The checks "
+                    "are rules, not a reading: no person has rated the text in either language.",
             "measures": measures,
-            "columns": [column("fault", "Injected fault"), column("machine", "Machine"),
+            "columns": [column("fault", "Injected fault"), column("machine", "Machine"), column("language", "Language"),
                         column("recorded_at", "Incident episode", "time"), column("path", "Shown"),
                         column("model_score", "Checks · local model"), column("template_score", "Checks · template"),
                         column("seconds", "Model time", "s"), column("reason", "Fallback reason")],

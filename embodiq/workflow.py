@@ -11,6 +11,7 @@ from threading import RLock
 from uuid import uuid4
 
 from . import confirmed_causes
+from .language import DEFAULT_LANGUAGE, LANGUAGES
 from .store import utc_now
 from .rules import downstream_interlock, command_feedback_mismatch, usable_value
 
@@ -155,10 +156,24 @@ class Workflow:
                         payload TEXT NOT NULL, built_at TEXT NOT NULL
                     );
                     CREATE TABLE IF NOT EXISTS written_explanations (
-                        incident_id TEXT PRIMARY KEY REFERENCES incidents(id), pack_id TEXT NOT NULL,
-                        run_id TEXT NOT NULL, writer TEXT NOT NULL, payload TEXT NOT NULL, written_at TEXT NOT NULL
+                        incident_id TEXT NOT NULL REFERENCES incidents(id), language TEXT NOT NULL,
+                        pack_id TEXT NOT NULL, run_id TEXT NOT NULL, writer TEXT NOT NULL, payload TEXT NOT NULL,
+                        written_at TEXT NOT NULL, PRIMARY KEY(incident_id, language)
                     );
                 """ + confirmed_causes.SCHEMA)
+                if "language" not in {row[1] for row in db.execute("PRAGMA table_info(written_explanations)")}:
+                    # A workflow file from before #55: one English record per incident. Keep them, as English.
+                    db.executescript("""
+                        ALTER TABLE written_explanations RENAME TO written_explanations_en;
+                        CREATE TABLE written_explanations (
+                            incident_id TEXT NOT NULL REFERENCES incidents(id), language TEXT NOT NULL,
+                            pack_id TEXT NOT NULL, run_id TEXT NOT NULL, writer TEXT NOT NULL, payload TEXT NOT NULL,
+                            written_at TEXT NOT NULL, PRIMARY KEY(incident_id, language)
+                        );
+                        INSERT INTO written_explanations SELECT incident_id, 'en', pack_id, run_id, writer, payload,
+                            written_at FROM written_explanations_en;
+                        DROP TABLE written_explanations_en;
+                    """)
                 db.execute("BEGIN IMMEDIATE")
             try:
                 yield db
@@ -192,7 +207,10 @@ class Workflow:
     def incident_payload(row):
         return json.loads(row["payload"]) | {"id": row["id"], "version": row["version"], "dataset_id": row["dataset_id"]}
 
-    def detail(self, identifier):
+    def detail(self, identifier, language=DEFAULT_LANGUAGE):
+        """An incident episode as the workspace shows it, its incident explanation in `language` ("en", "de")."""
+        if language not in LANGUAGES:
+            raise WorkflowError("Unknown language", 400)
         if not self.path.exists():
             raise WorkflowError("Incident not found", 404)
         with self.connection() as db:
@@ -208,37 +226,48 @@ class Workflow:
             result["confirmed_cause"] = confirmed_causes.current(records)
             result["confirmed_cause_history"] = records
             result["evidence_pack"] = pack = self.evidence_pack(db, identifier)
-            # The incident explanation: the local model's wording of the evidence pack when it passed the check
-            # (#54), else the fixed template's (#53), labelled with the fallback reason when the model was asked.
+            # The incident explanation in the viewer's language (#55): the local model's wording of the evidence
+            # pack in that language when it passed the check (#54), else the fixed template's in that language
+            # (#53), labelled with the fallback reason when the model was asked.
             from .explanation import template
-            written = self.written_explanation(db, identifier)
+            written = self.written_explanation(db, identifier, language)
             if pack and written and written["pack_id"] == pack["id"]:
                 result["explanation"] = written["explanation"]
             else:
-                result["explanation"] = pack and template(pack)
+                result["explanation"] = pack and template(pack, language)
+            result["language"] = language
             return result
 
     @staticmethod
-    def written_explanation(db, identifier):
-        """The latest record of the local writer for an incident episode (`embodiq.writer.write`), or None."""
-        if not db.execute("SELECT name FROM sqlite_master WHERE name='written_explanations'").fetchone():
+    def written_explanation(db, identifier, language=DEFAULT_LANGUAGE):
+        """The latest record of the local writer for an incident episode in `language` (`embodiq.writer.write`),
+        or None. A workflow file from before #55 holds English records only."""
+        columns = {row[1] for row in db.execute("PRAGMA table_info(written_explanations)")}
+        if not columns:
             return None
-        row = db.execute("SELECT payload FROM written_explanations WHERE incident_id=?", (identifier,)).fetchone()
+        if "language" not in columns:
+            row = language == "en" and db.execute("SELECT payload FROM written_explanations WHERE incident_id=?",
+                                                  (identifier,)).fetchone()
+        else:
+            row = db.execute("SELECT payload FROM written_explanations WHERE incident_id=? AND language=?",
+                             (identifier, language)).fetchone()
         return json.loads(row[0]) if row else None
 
     def record_explanation(self, incident_id, run_id, record):
-        """Keep the local writer's latest record for an incident episode: what is shown, and the checked text."""
+        """Keep the local writer's latest record for an incident episode in its language: what is shown, and the
+        checked text."""
         with self.connection(True) as db:
-            db.execute("INSERT OR REPLACE INTO written_explanations(incident_id,pack_id,run_id,writer,payload,"
-                       "written_at) VALUES(?,?,?,?,?,?)", (incident_id, record["pack_id"], run_id, record["writer"],
-                                                          encode(record | {"run_id": run_id}), utc_now()))
+            db.execute("INSERT OR REPLACE INTO written_explanations(incident_id,language,pack_id,run_id,writer,"
+                       "payload,written_at) VALUES(?,?,?,?,?,?,?)",
+                       (incident_id, record.get("language", DEFAULT_LANGUAGE), record["pack_id"], run_id,
+                        record["writer"], encode(record | {"run_id": run_id}), utc_now()))
 
-    def explanation_record(self, identifier):
-        """The latest local-writer record of an incident episode, or None."""
+    def explanation_record(self, identifier, language=DEFAULT_LANGUAGE):
+        """The latest local-writer record of an incident episode in `language`, or None."""
         if not self.path.exists():
             return None
         with self.connection() as db:
-            return self.written_explanation(db, identifier)
+            return self.written_explanation(db, identifier, language)
 
     def evidence_pack_of(self, identifier):
         """The incident episode's evidence pack, or None while it is not built."""

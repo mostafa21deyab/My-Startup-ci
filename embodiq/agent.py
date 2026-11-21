@@ -105,13 +105,16 @@ def validate(value, schema):
 
 
 class Investigations:
-    def __init__(self, workflow, config=None, *, explanations=False, provider=None):
+    def __init__(self, workflow, config=None, *, explanations=False, provider=None, languages=None):
         """config None reads EMBODIQ_MODEL_URL / EMBODIQ_MODEL (defaults: local Gemma 4 E4B); {} turns it off.
 
         `explanations`: a run on a fault incident episode words its evidence pack into the incident explanation
-        (`embodiq.writer`) instead of the tool-reading report. `provider`: the local model seam (any object with
+        (`embodiq.writer`) instead of the tool-reading report, once per language in `languages` (#55; default
+        every language, the site's default language first). `provider`: the local model seam (any object with
         `served_name`, `title` and `chat`, like `LocalModel`); default the configured local runtime."""
+        from .language import LANGUAGES
         self.workflow, self.explanations = workflow, explanations
+        self.languages = tuple(languages or LANGUAGES)
         config = settings() if config is None else config
         allowed = {'model', 'base_url', 'max_rounds', 'max_tools', 'deadline_seconds',
                    'request_timeout', 'max_output_tokens', 'max_concurrent', 'max_pending'}
@@ -330,23 +333,35 @@ class Investigations:
             if time.monotonic() >= deadline - self.limits['request_timeout'] / 3:
                 raise InvestigationFailure('No evidence pack was built for this incident episode in time')
             time.sleep(.25)
-        remaining = deadline - time.monotonic()
-        record = writer.write(pack, self.provider, timeout=min(remaining, self.limits['request_timeout']),
-                              max_tokens=min(writer.MAX_TOKENS, self.limits['max_output_tokens']))
-        if self.stopped.is_set():
-            return
-        self.workflow.record_explanation(context['id'], run_id, record)
-        activity = encode([{'tool': 'read_evidence_pack', 'at': utc_now(),
-                            'outcome': f"Worded evidence pack {pack['id']}: "
-                                       + ('model text shown' if record['writer'] == 'model' else 'template shown')}])
-        summary = encode({'kind': 'explanation', 'pack_id': pack['id'], 'writer': record['writer'],
-                          'fallback': record['explanation']['fallback'],
-                          'model_score': writer.scored(record['score']),
-                          'template_score': writer.scored(score(template(pack), pack)), 'seconds': record['seconds']})
-        if record['error']:
-            self.update(run_id, activity=activity, result=summary)
-            raise InvestigationFailure(record['error'])
-        self.update(run_id, deadline=deadline, status='completed', finished_at=utc_now(), activity=activity,
+        # One request per language (#55), the site's default language first: each is recorded as soon as it is
+        # checked, so the page shows it while the next language is being worded.
+        written, activity, error = {}, [], None
+        for language in self.languages:
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                break  # no time left: this language keeps the template, with no model text asked for
+            record = writer.write(pack, self.provider, timeout=min(remaining, self.limits['request_timeout']),
+                                  max_tokens=min(writer.MAX_TOKENS, self.limits['max_output_tokens']),
+                                  language=language)
+            if self.stopped.is_set():
+                return
+            self.workflow.record_explanation(context['id'], run_id, record)
+            activity.append({'tool': 'read_evidence_pack', 'at': utc_now(),
+                             'outcome': f"Worded evidence pack {pack['id']} ({language}): "
+                                        + ('model text shown' if record['writer'] == 'model' else 'template shown')})
+            written[language] = {'writer': record['writer'], 'fallback': record['explanation']['fallback'],
+                                 'model_score': writer.scored(record['score']),
+                                 'template_score': writer.scored(score(template(pack, language), pack, language)),
+                                 'seconds': record['seconds']}
+            if record['error']:
+                error = record['error']
+                break  # the model did not answer: the other languages keep the template
+        first = written[self.languages[0]] if written else {}
+        summary = encode({'kind': 'explanation', 'pack_id': pack['id'], **first, 'languages': written})
+        if error or not written:
+            self.update(run_id, activity=encode(activity), result=summary)
+            raise InvestigationFailure(error or 'Investigation deadline exceeded before the explanation was worded')
+        self.update(run_id, deadline=deadline, status='completed', finished_at=utc_now(), activity=encode(activity),
                     result=summary)
 
     def execute(self, run_id, context):

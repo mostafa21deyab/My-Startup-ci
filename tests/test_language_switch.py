@@ -14,7 +14,7 @@ from embodiq import language, writer
 from embodiq.explanation import score, template
 from embodiq.fault_scenarios import load_scenario
 from embodiq.language import localize
-from test_model_explanation import air_leak, model_dir  # noqa: F401  (module fixtures)
+from test_model_explanation import air_leak, model_dir, worded_de  # noqa: F401  (module fixtures)
 
 
 def lines(explanation):
@@ -68,35 +68,6 @@ def test_the_check_applies_in_german(air_leak):
 
 
 # ---- The writer in German, at the fake local model seam ------------------------------------------------------------
-
-def worded_de(view):
-    """A correct German answer, worded from the prompt's German view of the pack the way a good local model would:
-    other words than the template's, every fact and citation from the pack, SOP steps (German) word for word."""
-    fault = [e["id"] for e in view["evidence"] if e["role"] == "fault"]
-    what = []
-    for fact in view["what_happened"]:
-        if fact["kind"] == "fault":
-            what.append({"text": f"Der {fact['machine']} meldete den Fehlercode {fact['value_text']}.",
-                         "evidence": fact["evidence"]})
-        elif fact["from"]:
-            what.append({"text": f"Am {fact['machine']} stieg {fact['signal']} von {fact['from']['text']} auf "
-                                 f"{fact['to']['text']}.", "evidence": fact["evidence"]})
-    for d in view["deviations"]:
-        what.append({"text": f"{d['signal']} am {d['machine']} lag bei {d['value_text']}, außerhalb des "
-                             f"Normalbereichs von {d['band_text']}.", "evidence": d["evidence"]})
-    likely = view["likely_causes"]
-    causes = [{"text": f"Konfidenzniveau {likely['configured_text']}; {likely['measured']['text']}.",
-               "evidence": fault}]
-    causes += [{"text": f"Wahrscheinliche Ursache: {c['name']}. Das ist eine Schlussfolgerung, keine bestätigte "
-                        "Ursache.", "evidence": fault} for c in likely["causes"]]
-    where = [{"text": f"Prüfen Sie {w['name']} am {w['machine']}: {w['location']}.", "evidence": fault}
-             for w in view["where_to_fix"]]
-    procedure = view["procedure"]
-    return {"what_happened": what, "likely_causes": causes, "where_to_fix": where,
-            "checklist": [{"text": f"Folgen Sie der freigegebenen SOP {procedure['id']} Version "
-                                   f"{procedure['version']}.", "evidence": fault}],
-            "steps": [{"id": s["id"], "instruction": s["instruction"]} for s in procedure["steps"]]}
-
 
 class Fake:
     """A fake local model at the writer seam: it answers each request with `answer(view)`."""
@@ -267,6 +238,47 @@ def test_an_english_viewer_gets_steps_in_english_and_safety_steps_also_in_the_so
     assert "each safety step also shows its approved wording (de)" in shown["notice"]
     assert "written in English" in model.requests[0][0]["content"]
     assert record["score"]["passes"], record["score"]
+
+
+def test_the_viewer_switches_language_in_the_header_and_the_site_default_applies_first(tmp_path, model_dir):
+    """At the HTTP boundary and in Chromium: German as the site's default language, the local model (a fake
+    runtime) words both languages in one explanation run, and each viewer switches in the workspace header."""
+    from contextlib import ExitStack
+    from embodiq.packaging_demo import workspace
+    from test_agent_runs import provider, wait_run
+    from test_evidence_browser import playwright, run_check
+    from test_incident_explanation import ENDPOINTS, explained
+    from test_incidents import application, get, post
+    from test_model_explanation import http_answer
+    workflow, [fault] = explained(tmp_path, load_scenario("air-leak"), model_dir)
+    with ExitStack() as stack:
+        config, requests = stack.enter_context(provider(http_answer(translated, worded_de)))
+        url = stack.enter_context(application(
+            workflow.evidence_path, workflow.path, workspace_config=workspace(ENDPOINTS),
+            procedure_catalog=tmp_path / "p.json", inference_path=tmp_path / "inferences.sqlite", explanations=True,
+            investigation_config=config, language="de"))
+        listing = get(url)
+        run = post(url, f"/api/incidents/{fault['id']}/investigations", {"version": fault["version"]})
+        run = wait_run(url, run["id"])
+        default, english = get(url, f"/api/incidents/{fault['id']}"), get(url, f"/api/incidents/{fault['id']}?lang=en")
+        with pytest.raises(Exception, match="400"):
+            get(url, f"/api/incidents/{fault['id']}?lang=fr")
+        playwright()
+        run_check("language-check.cjs", url, fault["id"])
+    assert listing["languages"] == {"site": "de", "choices": [{"id": "de", "name": "Deutsch"},
+                                                              {"id": "en", "name": "English"}]}
+    # The site's default language is worded first, and shown when the viewer has not picked one.
+    asked = [r for r in requests if r["max_tokens"] != 1]
+    assert ["German sentences" in r["messages"][0]["content"] for r in asked] == [True, False]
+    assert run["status"] == "completed" and set(run["result"]["languages"]) == {"de", "en"}
+    assert (default["language"], default["explanation"]["language"], default["explanation"]["writer"]) == (
+        "de", "de", "model")
+    assert (english["language"], english["explanation"]["language"], english["explanation"]["writer"]) == (
+        "en", "en", "model")
+    # Same citations, line for line, and same evidence pack in both languages.
+    assert default["explanation"]["pack_id"] == english["explanation"]["pack_id"] == default["evidence_pack"]["id"]
+    assert sorted({i for line in lines(default["explanation"]) for i in line["evidence"]}) == sorted(
+        {i for line in lines(english["explanation"]) for i in line["evidence"]})
 
 
 def test_a_translated_safety_step_must_keep_the_approved_numbers_and_units(air_leak):

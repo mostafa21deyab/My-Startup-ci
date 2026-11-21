@@ -160,6 +160,13 @@ Everything an incident explanation may say about one incident episode, fixed whe
 The fixed template's incident explanation, shown when the local model's text fails the check against the evidence pack or the model gives no answer. It is labelled as a fallback and says why; the rejected text is never shown. The template is also the yardstick the model's text is scored against.
 _Avoid_: Default answer, error message
 
+**Explanation language**:
+The language a viewer reads incident explanations in, English or German. The site has a default language; each viewer can switch in the workspace header. Both languages word the same evidence pack: the same numbers (German with a decimal comma), IDs and citations.
+
+**Approved wording**:
+An SOP step's text exactly as the approved SOP states it, in the SOP's own language. When a viewer reads another language, a step may be phrased in that language, but a safety step also shows its approved wording word for word; the approved wording is what counts.
+_Avoid_: Translation, original text
+
 **Machine map**:
 Static configuration that names each component a known cause can hit and where to find it on the machine, such as "fitting P1-F2, behind guard door 2". It is the same whatever fault occurs.
 

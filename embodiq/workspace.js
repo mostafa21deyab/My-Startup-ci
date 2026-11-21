@@ -8,6 +8,46 @@ const time = value => value ? new Date(value).toLocaleTimeString('en-GB', { time
 const date = value => value ? new Date(value).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' }) : '';
 let data = null, workflowData = null, agentData = null, overviewData = null, currentOverview = null, overviewReceived = 0, pending = false, live = null, liveReceived = 0;
 
+// EN/DE language switch (#55): the incident explanation in the viewer's language. The site default applies until
+// this viewer picks one in the header; the pick is kept in this browser only.
+const LANGUAGE_KEY = 'embodiq-language';
+let pickedLanguage = null;  // this page's pick, also when browser storage is unavailable
+function viewerLanguage() {
+  const choices = (workflowData?.languages?.choices || []).map(choice => choice.id);
+  let chosen = pickedLanguage;
+  try { chosen = chosen || localStorage.getItem(LANGUAGE_KEY); } catch {}
+  return choices.includes(chosen) ? chosen : (workflowData?.languages?.site || 'en');
+}
+function renderLanguageSwitch() {
+  const box = $('language-switch'), languages = workflowData?.languages;
+  if (!box || !languages) return;
+  const current = viewerLanguage();
+  const html = languages.choices.map(choice => `<button type="button" data-language="${escape(choice.id)}" lang="${escape(choice.id)}" aria-pressed="${choice.id === current}" aria-label="${escape(choice.name)}">${escape(choice.id.toUpperCase())}</button>`).join('');
+  if (box.innerHTML !== html) box.innerHTML = html;  // unchanged on background refresh: keeps keyboard focus
+  box.hidden = false;
+}
+document.addEventListener('click', event => {
+  const choice = event.target.closest('[data-language]');
+  if (!choice) return;
+  pickedLanguage = choice.dataset.language;
+  try { localStorage.setItem(LANGUAGE_KEY, pickedLanguage); } catch {}
+  renderLanguageSwitch();
+  $('language-switch').querySelector(`[data-language="${choice.dataset.language}"]`)?.focus();
+  const selected = state();
+  if (selected.event && ['incidents','plans','checklists','agents'].includes(selected.view)) renderTeamDetail(selected.event);
+});
+const detailPath = identifier => '/api/incidents/' + identifier + '?lang=' + encodeURIComponent(viewerLanguage());
+const EXPLANATION_WORDS = {
+  en: {model: 'Local model · checked against the evidence pack', fallback: 'Template fallback · model text not shown',
+       writing: 'Template · local model writing', template: 'Template · from the evidence pack', safety: 'Safety step',
+       pack: 'Evidence pack', original: language => `Approved wording (${language}), word for word`,
+       open: id => `Open evidence #${id}`},
+  de: {model: 'Lokales Modell · gegen das Evidenzpaket geprüft', fallback: 'Vorlage als Ersatz · Modelltext nicht gezeigt',
+       writing: 'Vorlage · lokales Modell schreibt', template: 'Vorlage · aus dem Evidenzpaket', safety: 'Sicherheitsschritt',
+       pack: 'Evidenzpaket', original: language => `Freigegebener Wortlaut (${language}), Wort für Wort`,
+       open: id => `Beleg #${id} öffnen`},
+};
+
 function state() {
   const params = new URLSearchParams(location.search);
   return { view: names[params.get('view')] ? params.get('view') : 'incidents', event: params.get('event'),
@@ -139,7 +179,7 @@ function inboxKey(event, items) {
 async function renderTeamDetail(identifier) {
   $('detail').innerHTML = '<div class="empty" role="status">Loading incident…</div>';
   try {
-    const item = await readJSON('/api/incidents/' + identifier);
+    const item = await readJSON(detailPath(identifier));
     if (!['incidents','plans','checklists','agents'].includes(state().view) || state().event !== identifier) return;
     if (state().view === 'agents') {
       $('detail').innerHTML = `<div class="detail-heading"><div class="eyebrow">Saved incident</div><h2>${escape(item.title)}</h2><div class="identity"><strong>${escape(item.asset_name)}</strong><span class="muted">${escape(item.location || 'Location not configured')}</span>${item.demo_metadata ? badge('Demo metadata','amber') : ''}</div><p>${escape(item.summary)}</p><a href="${escape(url({view:'incidents',event:item.id}))}" data-route>Incident & source facts →</a></div><div class="plan-body" id="investigation-panel"></div>`;
@@ -214,23 +254,27 @@ function earlyWarningSection(item) {
 }
 // The incident explanation (#53): a fixed template's wording of the evidence pack. Each statement cites the evidence
 // it rests on; each citation opens the signature-checked original report. SOP steps are shown verbatim, in the SOP's
-// own language, safety steps marked.
+// own language, safety steps marked. In the viewer's language (#55): a step the local model phrased in another
+// language than the SOP's is marked with its language, and a safety step so phrased also shows its approved
+// wording in the SOP's language, word for word.
 function explanationSection(item) {
   const explained = item.explanation, pack = item.evidence_pack;
   if (!explained || !pack) return '';
+  const language = explained.language || 'en', words = EXPLANATION_WORDS[language] || EXPLANATION_WORDS.en;
   const byId = new Map(pack.evidence.map(e => [e.id, e]));
-  const cite = ids => ids.length ? `<span class="citations">${ids.map(id => `<button type="button" data-reference="${escape(byId.get(id)?.url || '/api/references/' + id)}" aria-label="Open evidence #${id}">#${id}</button>`).join('')}</span>` : '';
-  const lang = pack.procedure?.language;
-  const steps = list => list.length ? `<ol class="sop-steps"${lang ? ` lang="${escape(lang)}"` : ''}>${list.map(s => `<li class="${s.safety ? 'safety' : ''}" data-step="${escape(s.id)}">${s.safety ? `<span class="badge red" lang="en">Safety step</span>` : ''}<p>${escape(s.instruction)}</p><small lang="en">${escape(s.section)}</small></li>`).join('')}</ol>` : '';
+  const cite = ids => ids.length ? `<span class="citations">${ids.map(id => `<button type="button" data-reference="${escape(byId.get(id)?.url || '/api/references/' + id)}" aria-label="${escape(words.open(id))}">#${id}</button>`).join('')}</span>` : '';
+  const sop = pack.procedure?.language;
+  const original = s => s.original ? `<blockquote class="sop-original" lang="${escape(s.original_language)}"><small>${escape(words.original(s.original_language))}</small><p>${escape(s.original)}</p></blockquote>` : '';
+  const steps = list => list.length ? `<ol class="sop-steps"${sop ? ` lang="${escape(sop)}"` : ''}>${list.map(s => `<li class="${s.safety ? 'safety' : ''}" data-step="${escape(s.id)}">${s.safety ? `<span class="badge red" lang="${escape(language)}">${escape(words.safety)}</span>` : ''}<p${s.language ? ` lang="${escape(s.language)}"` : ''}>${escape(s.instruction)}</p>${original(s)}<small>${escape(s.section)}</small></li>`).join('')}</ol>` : '';
   const sections = explained.sections.map(section => `<section data-section="${escape(section.id)}"><h4>${escape(section.heading)}</h4><ul>${section.lines.map(line => `<li><p>${escape(line.text)}</p>${cite(line.evidence)}</li>`).join('')}</ul>${steps(section.steps || [])}</section>`).join('');
   // Which path wrote it is always shown (#54): the local model's checked text, the template as a fallback with the
   // reason the model's text is not shown, or the template alone while the model has not written.
   const writing = (item.investigation?.runs || []).some(run => ['queued','running'].includes(run.status));
-  const label = explained.writer === 'model' ? badge('Local model · checked against the evidence pack')
-    : explained.fallback ? badge('Template fallback · model text not shown', 'amber')
-    : badge(writing ? 'Template · local model writing' : 'Template · from the evidence pack', 'gray');
+  const label = explained.writer === 'model' ? badge(words.model)
+    : explained.fallback ? badge(words.fallback, 'amber')
+    : badge(writing ? words.writing : words.template, 'gray');
   const reason = explained.fallback ? `<p class="writer-fallback source-warning" role="status">${escape(explained.fallback.reason)}</p>` : '';
-  return `<section class="explanation" id="incident-explanation" aria-label="Incident explanation" data-writer="${escape(explained.writer)}${explained.fallback ? '-fallback' : ''}"><div class="section-label"><h3>Incident explanation</h3>${label}</div>${reason}${sections}<p class="muted">${escape(explained.notice)} Evidence pack ${escape(explained.pack_id)}.</p></section>`;
+  return `<section class="explanation" id="incident-explanation" lang="${escape(language)}" aria-label="${escape(explained.title || 'Incident explanation')}" data-writer="${escape(explained.writer)}${explained.fallback ? '-fallback' : ''}"><div class="section-label"><h3>${escape(explained.title || 'Incident explanation')}</h3>${label}</div>${reason}${sections}<p class="muted">${escape(explained.notice)} ${escape(words.pack)} ${escape(explained.pack_id)}.</p></section>`;
 }
 function caseMemorySection(item) {
   const view = item.case_memory;
@@ -297,7 +341,7 @@ setInterval(async () => {
     for (const label of document.querySelectorAll('[data-agent-status]')) label.textContent = agentData.runs.find(run => run.incident_id === label.dataset.agentStatus)?.status || 'No runs';
     const selected = state();
     if (['incidents','agents'].includes(selected.view) && selected.event) {
-      const item = await readJSON('/api/incidents/' + selected.event);
+      const item = await readJSON(detailPath(selected.event));
       if (state().event === selected.event && state().view === selected.view) {
         renderInvestigation(item, selected.view === 'agents');
         const panel = $('incident-explanation'), fresh = explanationSection(item);
@@ -385,7 +429,7 @@ async function refresh() {
       data = data || {events:[],sources:[],available:false,window:{start:null,end:null,limit:500},live:null};
       live = null; showError('Source evidence unavailable. Saved workflow remains accessible; source citations must verify before inspection.');
     }
-    if (results[1].status === 'fulfilled') workflowData = results[1].value;
+    if (results[1].status === 'fulfilled') { workflowData = results[1].value; renderLanguageSwitch(); }
     else showError('Saved workflow unavailable. ' + results[1].reason.message);
     if (results[2].status === 'fulfilled') agentData = results[2].value;
     else showError('Investigator status unavailable. ' + results[2].reason.message);
@@ -450,7 +494,7 @@ setInterval(async () => {
     const editing = document.activeElement?.matches('input,textarea,select') || $('evidence-dialog').open;
     if (changed && editing) $('background-status').textContent = 'New workflow updates · Refresh when ready';
     else {
-      workflowData = workflow; agentData = agents; overviewData = overview;
+      workflowData = workflow; agentData = agents; overviewData = overview; renderLanguageSwitch();
       if (changed) { $('background-status').textContent = ''; render(); }
     }
   } catch { live = null; }
