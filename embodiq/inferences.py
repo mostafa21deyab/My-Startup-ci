@@ -10,6 +10,8 @@ inference cites the observation ids it rests on, and copies no observation into 
     - "deviation" (#49 healthy-baseline bands; #50 TSPulse writes the same kind under model id "tspulse"),
     - "health_score" (#50 TSPulse: one per scored sample, `started_at`..`ended_at` its reports),
     - "early_warning" (#57: one per method, straight-line trend or Chronos, open while it warns),
+    - "case_match" (#58 case memory: one per fault incident episode, with `incident_id`: case matches, similar
+      episodes and recurrence, compared only with what the team had recorded before the episode opened),
     - later kinds: "likely_causes" (#51, with `incident_id`), ...
   `source`/`endpoint` scope it to one machine, `subject` to one signal (or None for the whole machine). An inference
   spans receive time `started_at`..`ended_at` (None while it still holds) and rests on observations

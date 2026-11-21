@@ -354,6 +354,13 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
         try:
             wait_for(output, process, "(3 of 6)", 120)
             url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", output.read_text())[1]
+            # Maintenance confirms the cause of the third stop (the sealer's) before the sealer stops again.
+            third = [i for i in reversed(get(url, "/api/incidents")["incidents"]) if i["kind"] == "fault"][2]
+            confirmed = post(url, f"/api/incidents/{third['id']}/transition", {
+                "version": get(url, f"/api/incidents/{third['id']}")["version"], "actor": "Demo maintenance",
+                "status": "resolved", "note": "Cell restarted", "confirmed_cause": {
+                    "causes": [{"known_cause": "sealer:E"}], "fix": "Cleaned and lubricated the valve",
+                    "time_taken_minutes": 25}})["confirmed_cause"]
             shown = everything_shown(url)
             offered = known_causes_by_station(url)
             # No control can inject a fault while the run plays: the run is fixed before it starts.
@@ -364,6 +371,7 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
             incidents, card = get(url, "/api/incidents")["incidents"], get(url, "/api/scorecard")
             details = {i["id"]: get(url, f"/api/incidents/{i['id']}") for i in incidents}
             named = {key: detail["likely_causes"] for key, detail in details.items()}
+            remembered = {key: detail["case_memory"] for key, detail in details.items()}
             wait_for(output, process, "Demo stopped", 60)
             _, errors = process.communicate(timeout=30)
         finally:
@@ -437,6 +445,26 @@ def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incide
     assert [rows[f]["result"] for f in ("E1", "E2")] == ["Unfamiliar pattern caught"] * 2
     measures = {m["label"]: m["value"] for m in causes["measures"]}
     assert (measures["Unfamiliar catches"], measures["False unfamiliar flags"]) == (2, 0)
+
+    # Case memory, with no retraining: the sealer's second valve stop matches the case confirmed for its first,
+    # shows that case's cause, fix and time taken, and flags the return soon after the fix as a recurrence.
+    assert third["id"] == faults[2]["id"] and third["source"] == "sealer-sim"
+    assert all(remembered[i["id"]] for i in faults)
+    last = remembered[faults[5]["id"]]
+    [case] = last["cases"]
+    assert (case["incident_id"], case["case"]) == (third["id"], confirmed["id"])
+    assert case["causes"] == ["Case sealer S1 · valve sticking"]
+    assert (case["fix"], case["time_taken_minutes"]) == ("Cleaned and lubricated the valve", 25)
+    assert last["recurrence"]["incident_id"] == third["id"] and last["recurrence"]["hours"] <= 48
+    assert last["backend"]["id"] in ("evidence-features", "tspulse-fingerprint")
+    assert log.count(" · Case memory: ") == 6 and f"matches case #{confirmed['id']}" in log
+    assert re.search(r"^Case memory on: (Evidence features|TSPulse fingerprint) · ", log, re.M)
+    [memory] = [s for s in card["sections"] if s["id"] == "case-memory"]
+    rows = {row["fault"]: row for row in memory["rows"]}
+    assert (rows["E2"]["result"], rows["E2"]["matched_fault"]) == ("Hit", "E1")
+    assert all(rows[f]["result"] == "No earlier case" for f in ("A1", "B1", "E1", "C1", "D1")), rows
+    shown_measures = {m["label"]: m["value"] for m in memory["measures"]}
+    assert (shown_measures["Hits"], shown_measures["Wrong matches"], shown_measures["Missed"]) == (1, 0, 0)
 
 
 def test_packaging_demo_refuses_an_unknown_fault_scenario_before_starting_anything():

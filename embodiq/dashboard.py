@@ -46,7 +46,7 @@ def evidence_id(identifier):
 
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
                 investigation_config=None, live_areas=None, truth_path=None, baseline=None, inference_path=None,
-                likely_causes=None, health=None, early_warning=None, explanations=False):
+                likely_causes=None, health=None, early_warning=None, explanations=False, case_memory=None):
     """`truth_path`: the packaging demo's injected-fault truth store. Only the scorecard reads it, and only after
     the run ended; until then /scorecard and /api/scorecard answer like an unknown route.
     `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
@@ -60,7 +60,9 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     forecasts fault 104 on the pneumatic stations on a server thread (`embodiq.early_warning`); it names the likely
     cause with the likely-causes model when that is set.
     `explanations`: build each fault incident episode's evidence pack on a server thread (`embodiq.explanation`);
-    the incident detail then carries it and its template explanation."""
+    the incident detail then carries it and its template explanation.
+    `case_memory`: a calibrated `embodiq.case_memory.Memory` compares each fault incident episode on the pneumatic
+    stations with the earlier ones on its station on a server thread: case matches, similar episodes, recurrence."""
     inference_path = inference_path or str(path) + ".inferences.sqlite"
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
@@ -78,6 +80,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
         model = LikelyCauses(likely_causes["model"],
                              likely_causes.get("confidence_level", DEFAULT_CONFIDENCE_LEVEL))
         namer = Worker(workflow, path, inference_path, model)
+    from . import case_memory as cases
+    matcher = case_memory and cases.Worker(workflow, path, inference_path, case_memory)
     from . import early_warning as warning
     if early_warning is not None:
         options = {key: early_warning[key] for key in ("forecaster", "threshold", "sop") if key in early_warning}
@@ -153,6 +157,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                             if early_warning is not None and payload.get('source') in SOURCES:
                                 payload['early_warning'] = warning.for_incident(inference_path, payload,
                                                                                 payload['likely_causes'])
+                            if case_memory is not None:
+                                payload['case_memory'] = cases.for_incident(inference_path, identifier)
                     self.json_response(200, payload)
                 except WorkflowError as error:
                     self.json_response(error.status, {"error": str(error)})
@@ -342,6 +348,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                 namer.close()
             if explainer:
                 explainer.close()
+            if matcher:
+                matcher.close()
             watch.close()
             investigations.close()
             super().server_close()
@@ -358,6 +366,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
         namer.thread.start()
     if explainer:
         explainer.thread.start()
+    if matcher:
+        matcher.thread.start()
     return server
 
 
