@@ -37,9 +37,12 @@ class RunStillLive(RuntimeError):
 
 
 class TruthStore:
-    def __init__(self, path):
+    def __init__(self, path, clock=utc_now):
+        """`clock()` gives the wall time written for run start/end and fault start/repair; an offline replay
+        (`embodiq.multi_seed`) passes its own replay clock."""
         self.db = sqlite3.connect(path)
         self.db.executescript(SCHEMA)
+        self.clock = clock
 
     def __enter__(self):
         return self
@@ -55,7 +58,7 @@ class TruthStore:
         with self.db:
             return self.db.execute(
                 "INSERT INTO runs (scenario_json, seed, run_seconds, compression, started_at, machine_start) "
-                "VALUES (?, ?, ?, ?, ?, ?)", (json.dumps(scenario), seed, run_seconds, compression, utc_now(),
+                "VALUES (?, ?, ?, ?, ?, ?)", (json.dumps(scenario), seed, run_seconds, compression, self.clock(),
                                               machine_start.isoformat() if machine_start else None)).lastrowid
 
     def fault_began(self, run_id, fault, machine_hours):
@@ -64,18 +67,18 @@ class TruthStore:
                 "INSERT INTO injected_faults (run_id, fault_id, cause, station, component, onset_hours, began_at, "
                 "began_machine_hours, params_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (run_id, fault["id"], fault["cause"], fault["station"], fault["component"], fault["onset_hours"],
-                 utc_now(), machine_hours, json.dumps(fault)))
+                 self.clock(), machine_hours, json.dumps(fault)))
 
     def fault_repaired(self, run_id, fault_id, machine_hours):
         """Maintenance fixed the injected fault at a fault reset (scenarios with `reset_hours`)."""
         with self.db:
             self.db.execute("UPDATE injected_faults SET repaired_at=?, repaired_machine_hours=? "
                             "WHERE run_id=? AND fault_id=? AND repaired_at IS NULL",
-                            (utc_now(), machine_hours, run_id, fault_id))
+                            (self.clock(), machine_hours, run_id, fault_id))
 
     def end_run(self, run_id):
         with self.db:
-            self.db.execute("UPDATE runs SET ended_at=? WHERE id=? AND ended_at IS NULL", (utc_now(), run_id))
+            self.db.execute("UPDATE runs SET ended_at=? WHERE id=? AND ended_at IS NULL", (self.clock(), run_id))
 
 
 def read_run(path, run_id=None):
