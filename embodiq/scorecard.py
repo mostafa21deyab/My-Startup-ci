@@ -259,7 +259,8 @@ def likely_causes_section(run):
             "note": "The confidence level is a setting (configured); the held-out values are measured on the "
                     "model's own simulated test incidents (generated, never trained or calibrated on), at the "
                     "configured confidence level, with 95% intervals. Known-cause shares count trained known causes "
-                    "only (A-D). Unfamiliar catches count the untrained one (E). The baseline is a simpler "
+                    "only (A-D). Unfamiliar catches count the untrained one (E); an E episode given a known cause "
+                    "instead counts as confident wrong. The baseline is a simpler "
                     "unfamiliar rule scored on the same incidents: unfamiliar if the top cause probability is below "
                     "a threshold. The nearest-centroid baseline is a simpler cause model on the same features, the "
                     "same played-run split and the same conformal wrapper, scored on the same episodes and held-out "
@@ -272,9 +273,13 @@ def likely_causes_section(run):
                          measure("Misses", sum(not c for _, c, _ in named)),
                          measure("Incident episodes of the unfamiliar cause", len(unseen)),
                          measure("Unfamiliar catches", sum(unseen)),
+                         measure("Unfamiliar episodes given a known cause (confident wrong)",
+                                 sum(not flagged and bool(v["causes"]) for flagged, v in zip(unseen, unseen_views))),
                          measure("False unfamiliar flags", sum(f for *_, f in named)),
                          measure("Baseline unfamiliar catches", sum(baseline_flag(v) for v in unseen_views)),
                          measure("Baseline false unfamiliar flags", sum(baseline_flag(v) for v in views)),
+                         measure("Baseline: unfamiliar episodes given a known cause",
+                                 sum(not baseline_flag(v) for v in unseen_views)),
                          measure("Held-out incidents (measured)", held.get("incidents")),
                          measure("Held-out known cause listed (measured)", held.get("covered"), "%"),
                          measure("Held-out known cause listed, 95% interval", span(held.get("covered_ci"))),
@@ -286,6 +291,8 @@ def likely_causes_section(run):
                          measure("Held-out unfamiliar incidents (measured)", check.get("unfamiliar_incidents")),
                          measure("Held-out unfamiliar catches", check.get("caught"), "%"),
                          measure("Held-out unfamiliar catches, 95% interval", span(check.get("caught_ci"))),
+                         measure("Held-out unfamiliar given a known cause (confident wrong)",
+                                 round(100 - check["caught"], 1) if check.get("caught") is not None else None, "%"),
                          measure("Held-out false unfamiliar flags", check.get("false_flags"), "%"),
                          measure("Held-out false unfamiliar flags, 95% interval", span(check.get("false_flags_ci"))),
                          measure("Baseline held-out unfamiliar catches", simple.get("caught"), "%"),

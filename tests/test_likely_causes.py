@@ -310,6 +310,13 @@ def test_the_scorecard_counts_listed_single_two_or_fewer_misses_and_unfamiliar_c
     assert "Nearest-centroid baseline" in page
     assert measures["Incident episodes of the unfamiliar cause"] == 2 and measures["Unfamiliar catches"] == 2
     assert measures["False unfamiliar flags"] == 0
+    # Confident wrong: an unfamiliar (E) episode that was given a known cause gets its own count, here and held out.
+    given = sum(rows[f]["result"] == "Named a known cause" for f in ("E1", "E2"))
+    assert measures["Unfamiliar episodes given a known cause (confident wrong)"] == given == 0
+    assert measures["Baseline: unfamiliar episodes given a known cause"] == 2 - measures["Baseline unfamiliar catches"]
+    check = LikelyCauses(model_dir).card["unfamiliar"]["measures"]
+    assert measures["Held-out unfamiliar given a known cause (confident wrong)"] == round(100 - check["caught"], 1)
+    assert "confident wrong" in page
     assert measures["Held-out unfamiliar catches"] >= 80 and measures["Held-out false unfamiliar flags"] <= 5
     # The simple baseline (top cause probability below a threshold), scored on the same incidents.
     simple = LikelyCauses(model_dir).card["unfamiliar"]["baseline"]["measures"]
