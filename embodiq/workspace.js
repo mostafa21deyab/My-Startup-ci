@@ -305,7 +305,7 @@ async function askFollowUp(question) {
   try {
     // A local model answer can take a minute on a laptop; the server bounds it.
     const result = await readJSON(`/api/incidents/${encodeURIComponent(panel.dataset.incident)}/questions`, {method:'POST', signal:AbortSignal.timeout(150000), headers:{'Content-Type':'application/json','X-Embodiq-Token':workflowData.write_token}, body:JSON.stringify({question})});
-    const item = await readJSON('/api/incidents/' + encodeURIComponent(panel.dataset.incident));
+    const item = await readJSON(detailPath(encodeURIComponent(panel.dataset.incident)));
     const current = $('follow-up-questions');
     if (current && current.dataset.incident === item.id) { item.follow_up = result.follow_up; current.outerHTML = followUpSection(item); }
   } catch (error) {
