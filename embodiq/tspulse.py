@@ -262,8 +262,8 @@ class Sampler:
 
 
 class HealthEvaluator:
-    """Scores observations after its cursor and writes health scores and deviations. One `step` is one
-    transaction: inferences and the cursor move together."""
+    """Scores observations after its cursor and writes health scores and deviations. One `step` scores its batch
+    with no lock held, then writes it in one transaction: inferences and the cursor move together."""
 
     def __init__(self, evidence_path, inference_path, health):
         self.evidence_path, self.health = evidence_path, health
@@ -289,18 +289,23 @@ class HealthEvaluator:
                               (cursor, limit)).fetchall()
         if not rows:
             return 0
+        # Score first, with no lock held: the model is slow, and other workers write to this store meanwhile.
+        scored = []
+        for row in rows:
+            if row["source"] in self.health.channels:
+                sampler = Sampler(self.health, row["source"], state["machines"].setdefault(row["source"], {}))
+                sample = sampler.feed(row)
+                if sample:
+                    scored.append((row["source"], sample, self.health.score(row["source"], sample["windows"])))
+        # Then write the batch in one short transaction.
         with self.store.transaction():
-            for row in rows:
-                if row["source"] in self.health.channels:
-                    sampler = Sampler(self.health, row["source"], state["machines"].setdefault(row["source"], {}))
-                    sample = sampler.feed(row)
-                    if sample:
-                        self._score(row["source"], sample, state["tracks"])
+            for source, sample, result in scored:
+                self._record(source, sample, result, state["tracks"])
             self.store.advance(MODEL_ID, rows[-1]["id"], state)
         return len(rows)
 
-    def _score(self, source, sample, tracks):
-        score, c, mode = self.health.score(source, sample["windows"])
+    def _record(self, source, sample, result, tracks):
+        score, c, mode = result
         signal = self.health.channels[source][c]
         (first_id, first_at), (last_id, last_at) = sample["first"], sample["last"]
         unit = banded_signals()[(source, signal)]
