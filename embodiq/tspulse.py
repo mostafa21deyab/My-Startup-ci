@@ -170,6 +170,11 @@ class Health:
     def __init__(self, scorer, bands=None, limits=None):
         self.scorer, self.bands = scorer, bands or healthy_bands()
         self.limits = limits or calibrate(scorer, self.bands)
+        zero = [f"{source} {mode}" for source, modes in self.limits.items() for mode, limit in modes.items()
+                if not limit > 0]
+        if zero:  # its errors could not be scaled: refuse visibly rather than score them as 0
+            raise Unavailable(f"TSPulse healthy limit is 0 for {', '.join(zero)} (no healthy run moved it); refit "
+                              f"the limits: {SETUP}")
         self.channels = channels()
         params = {"scorer": {"id": scorer.id, "version": scorer.version}, "method": METHOD,
                   "bands_version": self.bands["model"]["version"], "context": CONTEXT, "patch": PATCH,
@@ -182,7 +187,7 @@ class Health:
     def score(self, source, windows):
         """(score, signal index, mode) of the newest sample: the largest error over its healthy limit."""
         limits = self.limits[source]
-        return max((error / limits[mode] if limits[mode] > 0 else 0.0, c, mode)
+        return max((error / limits[mode], c, mode)  # every limit is above 0 (checked when built)
                    for c, errors in enumerate(self.scorer.errors(windows)) for mode, error in zip(MODES, errors))
 
 

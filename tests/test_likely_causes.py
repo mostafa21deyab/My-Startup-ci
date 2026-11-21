@@ -106,7 +106,9 @@ def test_training_generates_fits_calibrates_and_measures_held_out_confidence_lev
     assert 720 <= split["fit"] <= 722 and 238 <= split["test"] <= 240
     held_out = model.held_out()
     assert held_out["confidence_level"] == 0.9 and held_out["incidents"] == split["test"]
-    assert held_out["covered"] >= 80  # conformal: about 90% of held-out incidents hold their true cause
+    # Regression bound, not a quality claim: quality is measured and reported (scorecard, notes), never asserted.
+    # This only catches a broken pipeline (far below what the same seed gave when written).
+    assert held_out["covered"] >= 80
     assert held_out["single"] >= 50
     assert model.held_out(0.95)["covered"] >= model.held_out(0.8)["covered"]
 
@@ -183,6 +185,21 @@ def test_the_incident_episode_shows_its_likely_causes_through_the_dashboard(tmp_
         detail = get(url, f"/api/incidents/{incident['id']}")
     assert [c["cause"] for c in detail["likely_causes"]["causes"]] == ["A"]
     assert detail["likely_causes"]["confidence_level"] == 0.9
+
+
+def test_a_line_speed_with_no_healthy_reference_is_named_in_the_likely_causes_not_silently_replaced(model_dir):
+    from embodiq.likely_causes import history_from_samples
+    samples = list(play(load_scenario("air-leak"), None, 60))
+    fault = next(i for i, s in enumerate(samples) if s["stations"]["pusher"]["FaultCode"])
+    history = history_from_samples(samples, fault)
+    history["pusher-sim"]["LineSpeed"] = [(t, 23.0) for t, _ in history["pusher-sim"]["LineSpeed"]]  # unbanded
+    named = LikelyCauses(model_dir).name(history, "pusher-sim")
+    used = "median of the other line speeds' healthy values"
+    assert named["reference_fallbacks"] == [
+        {"source": "pusher-sim", "signal": signal, "line_speed": 23.0, "used": used}
+        for signal in ("InletPressure", "StrokeTime")]
+    healthy = LikelyCauses(model_dir).name(history_from_samples(samples, fault), "pusher-sim")
+    assert healthy["reference_fallbacks"] == []
 
 
 class SwappedDiagnosis:
@@ -317,6 +334,8 @@ def test_the_scorecard_counts_listed_single_two_or_fewer_misses_and_unfamiliar_c
     check = LikelyCauses(model_dir).card["unfamiliar"]["measures"]
     assert measures["Held-out unfamiliar given a known cause (confident wrong)"] == round(100 - check["caught"], 1)
     assert "confident wrong" in page
+    # Regression bound, not a quality claim: quality is measured and reported (scorecard, notes), never asserted.
+    # This only catches a broken pipeline (far below what the same seed gave when written).
     assert measures["Held-out unfamiliar catches"] >= 80 and measures["Held-out false unfamiliar flags"] <= 5
     # The simple baseline (top cause probability below a threshold), scored on the same incidents.
     simple = LikelyCauses(model_dir).card["unfamiliar"]["baseline"]["measures"]

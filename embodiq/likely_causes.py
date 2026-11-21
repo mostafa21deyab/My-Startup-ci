@@ -104,10 +104,17 @@ def reference():
     return medians
 
 
-def _healthy(ref, source, signal, speed):
+FALLBACK = "median of the other line speeds' healthy values"
+
+
+def _healthy(ref, source, signal, speed, fallbacks=None):
+    """The healthy median at this line speed. With none fitted at it, the median over the other line speeds; that
+    fallback is added to `fallbacks` (when given) so it is shown, never silent."""
     values = ref.get(source, {}).get(signal, {})
     if str(speed) in values:
         return values[str(speed)]
+    if values and fallbacks is not None:
+        fallbacks.add((source, signal, speed))
     return sorted(values.values())[len(values) // 2] if values else None
 
 
@@ -177,7 +184,7 @@ def _median(values):
     return values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2
 
 
-def _strokes(history, source, ref):
+def _strokes(history, source, ref, fallbacks=None):
     """Running strokes before the timeout since the station last started, as (t, stroke / healthy)."""
     signals = history.get(source, {})
     restarts = [t for t, value in signals.get("Running", ()) if value is True and t < 0]
@@ -185,20 +192,21 @@ def _strokes(history, source, ref):
     result = []
     for t, value in signals.get("StrokeTime", ()):
         if since - 1e-9 <= t < -1e-9 and _at(signals.get("Running"), t) is not False:
-            healthy = _healthy(ref, source, "StrokeTime", _at(signals.get("LineSpeed"), t))
+            healthy = _healthy(ref, source, "StrokeTime", _at(signals.get("LineSpeed"), t), fallbacks)
             if healthy and type(value) in (int, float):
                 result.append((t, value / healthy))
     return result
 
 
-def features(history, source, ref):
-    """The FEATURES of one timeout on a pneumatic station, plus which optional sensors were missing."""
+def features(history, source, ref, fallbacks=None):
+    """The FEATURES of one timeout on a pneumatic station, plus which optional sensors were missing. `fallbacks`
+    (a set) collects each healthy reference taken from other line speeds (see `_healthy`)."""
     signals = history.get(source, {})
     speed = _at(signals.get("LineSpeed"), 0)
     stroke = _at(signals.get("StrokeTime"), 0)
-    strokes = _strokes(history, source, ref)
+    strokes = _strokes(history, source, ref, fallbacks)
     ratios = [r for _, r in strokes]
-    healthy = _healthy(ref, source, "StrokeTime", speed)
+    healthy = _healthy(ref, source, "StrokeTime", speed, fallbacks)
     last, early = _median(ratios[-3:]), _median(ratios[:3])
     diffs = [b - a for a, b in zip(ratios[-12:], ratios[-11:])]
     scatter = math.sqrt(sum(d * d for d in diffs) / len(diffs)) if len(diffs) >= 3 else math.nan
@@ -208,20 +216,20 @@ def features(history, source, ref):
               "window_hours": -strokes[0][0] if strokes else 0.0, "line_speed": speed or math.nan}
     missing = []
     inlet = [v for t, v in signals.get("InletPressure", ()) if t > -1][-3:]
-    reference_inlet = _healthy(ref, source, "InletPressure", speed)
+    reference_inlet = _healthy(ref, source, "InletPressure", speed, fallbacks)
     values["inlet_drop_bar"] = reference_inlet - _median(inlet) if inlet and reference_inlet else math.nan
     if not inlet:
         missing.append("InletPressure")
     header = [v for t, v in history.get(AIR_LINE, {}).get("HeaderPressure", ()) if t > -1][-3:]
-    reference_header = _healthy(ref, AIR_LINE, "HeaderPressure", None)
+    reference_header = _healthy(ref, AIR_LINE, "HeaderPressure", None, fallbacks)
     values["header_drop_bar"] = reference_header - _median(header) if header and reference_header else math.nan
     if not header:
         missing.append("HeaderPressure")
     other = next((s for s in SOURCES if s != source), None)
-    other_strokes = _strokes(history, other, ref) if other in history else []
+    other_strokes = _strokes(history, other, ref, fallbacks) if other in history else []
     other_signals = history.get(other, {})
     other_stroke = _at(other_signals.get("StrokeTime"), 0)
-    other_healthy = _healthy(ref, other, "StrokeTime", _at(other_signals.get("LineSpeed"), 0))
+    other_healthy = _healthy(ref, other, "StrokeTime", _at(other_signals.get("LineSpeed"), 0), fallbacks)
     if type(other_stroke) in (int, float) and other_healthy:
         values["other_ratio"] = other_stroke / other_healthy
         values["other_slowdown"] = (values["other_ratio"] - _median([r for _, r in other_strokes[:3]])
@@ -578,7 +586,8 @@ class LikelyCauses:
         lists no cause. Otherwise the causes are those whose p-value is at least 1 - confidence level, most
         supported first, or the most supported one alone when none is."""
         import numpy as np
-        values, missing = features(history, source, self.card["reference"])
+        fallbacks = set()
+        values, missing = features(history, source, self.card["reference"], fallbacks)
         probabilities = self.learner.predict_proba(np.array([values], dtype=float))
         p_values = _p_values(self.conformal, probabilities)[0]
         top = float(probabilities.max())
@@ -597,6 +606,9 @@ class LikelyCauses:
         simple_listed = [] if flag else [i for i in simple_order if simple_p[i] >= threshold] or simple_order[:1]
         return {"confidence_level": self.confidence_level, "measured": self.measured, "causes": causes,
                 "baseline_causes": {"rule": NearestCentroid.RULE, "causes": [CAUSES[i] for i in simple_listed]},
+                # Healthy references not fitted at the line speed seen, replaced by other speeds' (shown).
+                "reference_fallbacks": [{"source": a, "signal": b, "line_speed": c, "used": FALLBACK}
+                                        for a, b, c in sorted(fallbacks, key=str)],
                 "missing_sensors": missing,
                 "separating_sensors": self.separating(
                     [c["cause"] for c in causes], missing, station,
@@ -765,8 +777,16 @@ def likely_causes_view(inference):
             "set_size": len(p["causes"]), "missing_sensors": p["missing_sensors"], "separating_sensors": separating,
             "unfamiliar": unfamiliar.view(p), "shared_with": p["shared_with"],
             "baseline_causes": p.get("baseline_causes"),
+            "reference_fallbacks": [f | {"text": reference_text(f)} for f in p.get("reference_fallbacks", ())],
             "features": p["features"], "inference": inference["model"].get("title") or inference["model"]["id"],
             "model": inference["model"], "evidence": inference["evidence"], "recorded_at": inference["started_at"]}
+
+
+def reference_text(fallback):
+    """A healthy reference that came from other line speeds, as shown."""
+    speed = "no line speed" if fallback["line_speed"] is None else f"{fallback['line_speed']:g} packs/min"
+    return (f"No healthy {fallback['signal']} reference at {speed} for {fallback['source']}: the {fallback['used']} "
+            "was used.")
 
 
 def measured_view(level, measured):

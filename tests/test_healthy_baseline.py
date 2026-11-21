@@ -154,6 +154,7 @@ def test_the_scorecard_measures_lead_time_and_false_deviations_of_the_bands(tmp_
     assert (row["fault"], row["deviation_signal"]) == ("A1", "StrokeTime")
     assert row["deviation_machine_hours"] > 10.0 and row["hours_to_deviation"] > 0
     assert row["incident_machine_hours"] == episodes["rows"][0]["incident_machine_hours"]
+    # Behaviour, not quality: the fixture is built so the deviation comes before the fault report.
     assert row["lead_hours"] > 0
     # Each value is rounded to 0.01 on its own, so their difference can be off by up to 0.015.
     assert abs(row["lead_hours"] - (row["incident_machine_hours"] - row["deviation_machine_hours"])) <= 0.015

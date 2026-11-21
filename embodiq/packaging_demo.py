@@ -125,6 +125,7 @@ def likely_causes_line(url, incident):
                 "An inference from the evidence, not a confirmed cause.")
     causes = "; ".join(cause["name"] for cause in named["causes"]) or "no known cause reaches this confidence level"
     hint = "".join(f" {sensor['text']}" for sensor in named.get("separating_sensors", ()))
+    hint += "".join(f" {fallback['text']}" for fallback in named.get("reference_fallbacks", ()))
     measured = named.get("measured")
     held = (f" Measured {measured['covered']:g}% on {measured['incidents']} held-out generated incidents."
             if measured else "")
@@ -401,8 +402,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                 palletizer.start()
                 print(f"\nSimulated packaging cell (experimental input, not machine evidence)\n"
                       f"Live board: {url}/live\nOwned demo data/config: {directory}\n"
-                      f"Fault scenario: {scenario['name']} (seed {seed}), {timing['machine_hours']:g} h of machine "
-                      f"time in about {timing['run_seconds']:g} s", flush=True)
+                      f"{timing['machine_hours']:g} h of machine time in about {timing['run_seconds']:g} s",
+                      flush=True)
                 ids = [spec["source"] for spec in STATIONS.values()] + [PALLETIZER["source"]]
                 await until(lambda: all(machines(url).get(m, {}).get("reported_state") == "Running" for m in ids),
                             "every station Running on the live board", 30)
@@ -419,7 +420,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                 await until(lambda: playback.done(), "the end of playback", timing["run_seconds"] + 20)
                 truth.end_run(run)
                 print(f"Run ended: {timing['machine_hours']:g} h of machine time played. The injected faults are "
-                      f"now shown against what Embodiq showed.\nScorecard: {url}/scorecard", flush=True)
+                      f"now shown against what Embodiq showed.\nFault scenario: {scenario['name']} (seed {seed})\n"
+                      f"Scorecard: {url}/scorecard", flush=True)
                 print("Ctrl-C stops this demo; its evidence remains available.", flush=True)
                 held = time.monotonic()
                 while duration is None or time.monotonic() - held < duration:

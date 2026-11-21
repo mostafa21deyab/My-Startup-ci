@@ -148,7 +148,8 @@ def view(payload):
     if check is None:
         return None
     flag = check["flag"]
-    text = (f"The evidence fits no known cause (outlier p-value {check['p_value']:.3f}, below {check['alpha']}). "
+    text = (f"The evidence fits no known cause (outlier p-value {check['p_value']:.3f}, not a probability: the "
+            f"share of known-cause calibration incidents at least this far out, below {check['alpha']}). "
             "Embodiq has no basis to name a cause; it does not mean the cause is new." if flag else
             "The evidence resembles the known causes' training incidents.")
     return {"flag": flag, "label": LABEL if flag else None, "text": text, "p_value": check["p_value"],

@@ -363,6 +363,7 @@ def test_the_scorecard_scores_the_straight_line_trend_and_chronos_on_the_same_ru
     section = {s["id"]: s for s in card["sections"]}["early-warning"]
     rows = {row["fault"]: row for row in section["rows"]}
     assert rows["A1"]["expected"] == "Advance warning possible (gradual)"
+    # Behaviour, not quality: the fixture's strokes rise before the fault report, so both warn first.
     assert rows["A1"]["trend_lead_hours"] > 0 and rows["A1"]["chronos_lead_hours"] > 0
     assert rows["B1"]["expected"] == "No advance warning possible (sudden)"
     assert rows["B1"]["trend_lead_hours"] is None and rows["B1"]["chronos_lead_hours"] is None

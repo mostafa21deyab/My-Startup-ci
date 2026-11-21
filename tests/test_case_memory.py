@@ -198,6 +198,8 @@ def test_calibration_states_the_setting_and_measures_held_out_hits_and_misses_be
     for result in (model, baseline):
         assert result["hit"] + result["wrong"] + result["missed"] + result["no_match"] == result["incidents"]
         assert set(result["by_cause"]) == {"A", "B", "C", "D", "E"}
+    # Regression bound, not a quality claim: quality is measured and reported (scorecard, notes), never asserted.
+    # This only catches a broken pipeline (far below what the same seed gave when written).
     assert model["wrong_share"] < baseline["wrong_share"]
     assert measured["unfamiliar"]["model"]["incidents"] == model["by_cause"]["E"]["incidents"] > 0
     assert card["baseline"]["rule"].startswith("Same station and the same first signal")
