@@ -101,6 +101,10 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                                               case_memory=case_memory is not None))
     write_token = secrets.token_urlsafe(32)
 
+    def model_workers():
+        """Each inference layer's server thread: running, error (with the message) or stopped."""
+        return [worker.status() for worker in (*monitors, namer, explainer, matcher) if worker]
+
     def live(params, areas):
         minutes = params.get("minutes", str(WINDOW_MINUTES))
         if not minutes.isdecimal() or len(minutes) > 3:
@@ -131,7 +135,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                                                       warning.open_warnings(inference_path)
                                                       if early_warning is not None else None)
                     elif parsed.path == "/api/agents":
-                        payload = investigations.view() | {'watch': watch.view()}
+                        payload = investigations.view() | {'watch': watch.view(), 'model_workers': model_workers()}
                     elif parsed.path.startswith('/api/investigations/'):
                         payload = investigations.detail(parsed.path.removeprefix('/api/investigations/'))
                     elif parsed.path == "/api/procedures":
@@ -184,7 +188,7 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
                 try:
                     if truth_path is None:
                         raise LookupError("No truth store")
-                    card = scorecard(truth_path, workflow, path, inference_path)
+                    card = scorecard(truth_path, workflow, path, inference_path, model_workers())
                 except (LookupError, RunStillLive):
                     self.respond(404, "text/plain", b"Not found")
                 except (sqlite3.Error, OSError):

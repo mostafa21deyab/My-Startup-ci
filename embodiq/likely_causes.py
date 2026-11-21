@@ -38,8 +38,6 @@ import math
 from pathlib import Path
 import pickle
 import random
-import sqlite3
-from threading import Event, Thread
 
 from . import unfamiliar
 from .fault_scenarios import KNOWN_CAUSES, parse_scenario
@@ -735,23 +733,21 @@ class Worker:
     def __init__(self, workflow, evidence_path, inference_path, model, interval=0.25):
         # Open the inference store here, not on the thread: the baseline monitor opens it too, and two first opens
         # at once can find it locked.
+        from .workers import Loop
         self.namer, self.interval = Namer(workflow, evidence_path, inference_path, model), interval
-        self.stopped, self.error = Event(), None
-        self.thread = Thread(target=self.run, daemon=True, name="embodiq-likely-causes")
+        # Any error in a step is logged and kept as this worker's status (`embodiq.workers`).
+        self.loop = Loop("Likely causes", "embodiq-likely-causes", self.namer.step, interval)
+        self.thread = self.loop.thread
 
-    def run(self):
-        while not self.stopped.is_set():
-            try:
-                self.namer.step()
-                self.error = None
-            except (sqlite3.Error, OSError) as error:
-                self.error = str(error)
-            self.stopped.wait(self.interval)
+    @property
+    def error(self):
+        return self.loop.error
+
+    def status(self):
+        return self.loop.status()
 
     def close(self):
-        self.stopped.set()
-        if self.thread.is_alive():
-            self.thread.join(timeout=10)
+        self.loop.stop()
         self.namer.close()
 
 

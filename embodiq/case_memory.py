@@ -41,8 +41,6 @@ import json
 import math
 from pathlib import Path
 import random
-import sqlite3
-from threading import Event, Thread
 
 from .baseline import healthy_bands
 from .fault_scenarios import KNOWN_CAUSES, parse_scenario
@@ -607,23 +605,21 @@ class Worker:
     """Runs a Matcher on a server thread."""
 
     def __init__(self, workflow, evidence_path, inference_path, memory, interval=0.25):
+        from .workers import Loop
         self.matcher, self.interval = Matcher(workflow, evidence_path, inference_path, memory), interval
-        self.stopped, self.error = Event(), None
-        self.thread = Thread(target=self.run, daemon=True, name="embodiq-case-memory")
+        # Any error in a step is logged and kept as this worker's status (`embodiq.workers`).
+        self.loop = Loop("Case memory", "embodiq-case-memory", self.matcher.step, interval)
+        self.thread = self.loop.thread
 
-    def run(self):
-        while not self.stopped.is_set():
-            try:
-                self.matcher.step()
-                self.error = None
-            except (sqlite3.Error, OSError) as error:
-                self.error = str(error)
-            self.stopped.wait(self.interval)
+    @property
+    def error(self):
+        return self.loop.error
+
+    def status(self):
+        return self.loop.status()
 
     def close(self):
-        self.stopped.set()
-        if self.thread.is_alive():
-            self.thread.join(timeout=10)
+        self.loop.stop()
         self.matcher.close()
 
 

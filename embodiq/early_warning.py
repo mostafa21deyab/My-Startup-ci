@@ -340,7 +340,7 @@ def monitor(evidence_path, inference_path, options, interval=0.25):
     from .baseline import Monitor
     return Monitor(evidence_path, inference_path, options, interval,
                    evaluator=lambda evidence, inferences, given: Watcher(evidence, inferences, **given),
-                   name="embodiq-early-warning")
+                   name="embodiq-early-warning", label="Early warning")
 
 
 # ---- Read API: what the tile, the overview and the incident episode show -----------------------------------------

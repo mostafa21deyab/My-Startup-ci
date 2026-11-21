@@ -217,6 +217,39 @@ def test_the_dashboard_takes_any_diagnosis_model_behind_the_small_interface(tmp_
     assert read_model(inferences, "likely-causes", "s1")["params"]["measures"]["confidence_level"] == 0.8
 
 
+class BrokenDiagnosis(SwappedDiagnosis):
+    def name(self, history, source):
+        raise RuntimeError("diagnosis model crashed")
+
+
+def test_a_model_worker_error_is_logged_and_shown_on_the_agents_api_and_the_scorecard(tmp_path, caplog):
+    evidence, workflow, truth_path = tmp_path / "evidence.sqlite", tmp_path / "workflow.sqlite", tmp_path / "t.db"
+    scenario = load_scenario("air-leak")
+    with TruthStore(truth_path) as truth, application(
+            evidence, workflow, inference_path=tmp_path / "i.sqlite", truth_path=truth_path,
+            likely_causes=BrokenDiagnosis()) as url:
+        run = truth.start_run(scenario, seed=1, run_seconds=60)
+        record(evidence, scenario)
+        while post(url, "/api/incidents/sync", {"limit": 2000})["sync"]["more"]:
+            pass
+
+        def broken():
+            return [w for w in get(url, "/api/agents")["model_workers"] if w["state"] == "error"]
+        wait_for(broken)
+        [worker] = broken()
+        truth.end_run(run)
+        card = get(url, "/api/scorecard")
+        page = urlopen(url + "/scorecard").read().decode()
+    assert worker["worker"] == "Likely causes" and "diagnosis model crashed" in worker["error"]
+    assert worker["errors"] >= 1 and worker["since"]
+    assert any("Likely causes" in r.getMessage() and "diagnosis model crashed" in r.getMessage()
+               for r in caplog.records)  # one log line, with the traceback
+    [section] = [s for s in card["sections"] if s["id"] == "model-workers"]
+    rows = {row["worker"]: row for row in section["rows"]}
+    assert rows["Likely causes"]["state"] == "error" and "diagnosis model crashed" in rows["Likely causes"]["error"]
+    assert "Model workers" in page and "diagnosis model crashed" in page
+
+
 def wait_for(check, seconds=30):
     deadline = time.monotonic() + seconds
     while not check():

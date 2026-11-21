@@ -20,9 +20,7 @@ from collections import defaultdict
 from functools import lru_cache
 import hashlib
 import json
-import sqlite3
 from statistics import median
-from threading import Event, Thread
 from contextlib import closing
 from pathlib import Path
 
@@ -189,27 +187,24 @@ class Monitor:
     observations."""
 
     def __init__(self, evidence_path, inference_path, baseline, interval=0.25, evaluator=None,
-                 name="embodiq-baseline"):
+                 name="embodiq-baseline", label="Healthy baseline bands"):
+        from .workers import Loop
         # Open the inference store here, not on the thread: other server threads (likely causes, TSPulse) open it
         # too, and two first opens at once can find it locked.
         self.evaluator, self.interval = (evaluator or Evaluator)(evidence_path, inference_path, baseline), interval
-        self.stopped, self.error = Event(), None
-        self.thread = Thread(target=self.run, daemon=True, name=name)
+        # Any error in a step is logged and kept as this worker's status (`embodiq.workers`).
+        self.loop = Loop(label, name, self.evaluator.step, interval, busy=bool)
+        self.thread = self.loop.thread
 
-    def run(self):
-        while not self.stopped.is_set():
-            try:
-                read = self.evaluator.step()
-                self.error = None
-            except (sqlite3.Error, OSError) as error:
-                read, self.error = 0, str(error)
-            if not read:
-                self.stopped.wait(self.interval)
+    @property
+    def error(self):
+        return self.loop.error
+
+    def status(self):
+        return self.loop.status()
 
     def close(self):
-        self.stopped.set()
-        if self.thread.is_alive():
-            self.thread.join(timeout=10)
+        self.loop.stop()
         self.evaluator.close()
 
 

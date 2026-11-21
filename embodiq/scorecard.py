@@ -522,8 +522,23 @@ SECTIONS = [incident_episodes, bands_section, tspulse_section, baseline_comparis
             likely_causes_section, early_warning_section, case_memory_section]
 
 
-def scorecard(truth_path, workflow, evidence_path, inference_path=None):
-    """The scorecard of the latest ended run. Raises LookupError (no run) or RunStillLive (run not ended)."""
+def workers_section(workers):
+    """Whether each model layer's worker ran without error: a layer that stopped on an error shows here, so a
+    missing result is never silent."""
+    return {"id": "model-workers", "title": "Model workers: did each layer run without error?",
+            "note": "One server thread per layer. An error is also logged with its traceback; the worker keeps "
+                    "trying, so an error that cleared shows its count and last time.",
+            "measures": [measure("Workers", len(workers)),
+                         measure("Workers in error now", sum(w["state"] == "error" for w in workers)),
+                         measure("Errors seen", sum(w["errors"] for w in workers))],
+            "columns": [column("worker", "Layer"), column("state", "State"), column("errors", "Errors seen"),
+                        column("since", "Last error", "time"), column("error", "Last error message")],
+            "rows": workers}
+
+
+def scorecard(truth_path, workflow, evidence_path, inference_path=None, workers=None):
+    """The scorecard of the latest ended run. Raises LookupError (no run) or RunStillLive (run not ended).
+    `workers`: the model workers' statuses (`workers.Loop.status`), shown as their own section."""
     if not Path(truth_path).exists():
         raise LookupError("No recorded run")
     truth = read_run(truth_path)
@@ -533,7 +548,8 @@ def scorecard(truth_path, workflow, evidence_path, inference_path=None):
                     "seed": truth["seed"], "machine_hours": scenario["machine_hours"],
                     "run_seconds": truth["run_seconds"], "started_at": truth["started_at"],
                     "ended_at": truth["ended_at"]},
-            "sections": [shown for section in SECTIONS if (shown := section(run)) is not None]}
+            "sections": [shown for section in SECTIONS if (shown := section(run)) is not None]
+            + ([workers_section(workers)] if workers is not None else [])}
 
 
 def shown(value, unit):

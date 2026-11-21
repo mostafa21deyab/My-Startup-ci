@@ -341,7 +341,7 @@ class Monitor(_Monitor):
 
     def __init__(self, evidence_path, inference_path, health, interval=0.25):
         super().__init__(evidence_path, inference_path, health, interval, evaluator=HealthEvaluator,
-                         name="embodiq-tspulse")
+                         name="embodiq-tspulse", label="TSPulse health score")
 
 
 def _number(value, decimals=2):
