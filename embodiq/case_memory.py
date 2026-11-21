@@ -428,7 +428,9 @@ def calibrate(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MA
             "calibration_incidents": len(calibration), "test_incidents": len(test),
             "causes_calibrated": list(KNOWN), "causes_measured": list(ALL), "measured": measured,
             "calibration": {"pairs": len(pairs), "least": MIN_MATCHES, "best_wrong_share": best,
-                            "best_count": best_count},
+                            "best_count": best_count,
+                            # The level is about shown matches: some distance must keep them within it.
+                            "meets_level": threshold(pairs, level) > 0},
             "baseline": {"id": BASELINE_ID, "rule": BASELINE_RULE}}
     return Memory(fitted, limit, card)
 
@@ -442,10 +444,11 @@ def failed_text(card, name="TSPulse"):
 
 
 def remember(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MATCH_LEVEL, fallback=FeatureBackend):
-    """Calibrate `chosen`; if it does not calibrate (threshold 0: it would show no case match), calibrate the
-    evidence-features fallback instead and record the failure on its card. The level is never relaxed."""
+    """Calibrate `chosen`; if it does not calibrate, calibrate the evidence-features fallback instead and record the
+    failure on its card. It calibrates when some distance keeps its shown case matches within the wrong-match level
+    on the calibration incidents (and the chosen method's threshold is above 0). The level is never relaxed."""
     memory = calibrate(chosen, incidents, seed, level)
-    if isinstance(chosen, FeatureBackend) or memory.threshold > 0:
+    if isinstance(chosen, FeatureBackend) or (memory.threshold > 0 and memory.card["calibration"]["meets_level"]):
         return memory
     failed = memory.card
     memory = calibrate(fallback(), incidents, seed, level)

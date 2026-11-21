@@ -266,6 +266,31 @@ class Unseparating:
         return 0.5
 
 
+class Unrelated(Unseparating):
+    """A fake similarity whose distances have nothing to do with the cause: the nearest case is right about as often
+    as chance, so no distance keeps shown matches within 10% wrong, though a wrong-rate threshold would exist."""
+    id, title, name = "fake-unrelated", "Fake unrelated similarity", "Unrelated"
+
+    def __init__(self):
+        import random
+        self.rng = random.Random(5)
+
+    def describe_samples(self, _samples, _source):
+        return [self.rng.random()]
+
+    def distance(self, a, b):
+        return abs(a[0] - b[0])
+
+
+def test_a_backend_whose_shown_matches_cannot_meet_the_wrong_match_level_falls_back_whatever_the_method():
+    # The wrong-match level is about shown matches (at most 10% wrong), so that decides whether a backend
+    # calibrated, not whether some threshold method found a distance above 0.
+    memory = case_memory.remember(Unrelated(), 200)
+    assert memory.card["backend"]["id"] == "evidence-features"
+    assert memory.card["failed"]["backend"]["id"] == "fake-unrelated"
+    assert memory.card["failed"]["calibration"]["best_wrong_share"] > 10
+
+
 def test_a_backend_that_does_not_calibrate_falls_back_visibly_to_the_evidence_features(tmp_path):
     memory = case_memory.remember(Unseparating(), 200)
     card = memory.card
