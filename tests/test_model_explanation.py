@@ -7,20 +7,26 @@ import ast
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import re
+import subprocess
+import sys
 
 import pytest
 
 from embodiq import writer
-from embodiq.baseline import healthy_bands
-from embodiq.explanation import score, template
+from embodiq.explanation import template
 from embodiq.fault_scenarios import load_scenario
 from embodiq.likely_causes import train
 from embodiq.local_model import LocalModelError
-from embodiq.packaging_demo import procedure_catalog, workspace
+from embodiq.packaging_demo import workspace
+from embodiq.truth import read_run
 from test_agent_runs import completion, provider, wait_run
+from test_evidence_browser import playwright, run_check
 from test_incident_explanation import ENDPOINTS, explained
 from test_incidents import application, get, post
-from test_likely_causes import record, single, wait_for
+from test_likely_causes import single
+from test_offline_demo import offline
+from test_packaging_demo import get as get_json, truth_shown, wait_for as wait_log
 
 
 @pytest.fixture(scope="module")
@@ -58,7 +64,8 @@ def worded(view):
     causes += [{"text": f"Likely cause: {c['name']}. This is an inference, not a confirmed cause.",
                 "evidence": fault} for c in likely["causes"]]
     where = [{"text": f"Check {w['name']} on the {w['machine']}: {w['location']}.", "evidence": fault}
-             for w in view["where_to_fix"]]
+             for w in view["where_to_fix"]] or [{"text": f"No component is named. Start at the {view['machine']}.",
+                                                 "evidence": fault}]
     procedure = view["procedure"]
     return {"what_happened": what, "likely_causes": causes, "where_to_fix": where,
             "checklist": [{"text": f"Follow approved SOP {procedure['id']} version {procedure['version']}.",
@@ -353,3 +360,79 @@ def test_a_model_runtime_failure_shows_the_template_and_fails_the_run_visibly(tm
     assert detail["explanation"]["writer"] == "template"
     assert detail["explanation"]["fallback"] == {
         "reason": "The local model did not answer: Local model HTTP request failed", "failed": ["model_run"]}
+
+
+def test_the_incident_shows_which_path_wrote_its_explanation(tmp_path, model_dir):
+    for path, answer in (("model", worded), ("fallback", tampered(invented_number))):
+        stack, url, fault, _ = served(tmp_path / path, model_dir, http_answer(answer))
+        with stack:
+            explain(url, fault)
+            playwright()
+            run_check("writer-check.cjs", url, fault["id"], path)
+
+
+# ---- The whole demo run: the automatic investigation flow, outbound network blocked --------------------------------
+
+def test_the_packaging_demo_words_each_episode_through_the_automatic_flow_offline(tmp_path, model_dir):
+    """Full story, 6 fault episodes, the investigator on a fake local model that invents a number in every second
+    answer: half are shown as model-written, half fall back to the template, and the scorecard counts both."""
+    asked = []
+
+    def respond(body, number):
+        if body["max_tokens"] == 1:
+            return 200, completion({"content": "OK"})
+        if (body.get("response_format") or {}).get("json_schema", {}).get("name") != "incident_explanation":
+            return 500, {"error": "only explanations in this test"}
+        asked.append(body)
+        view = json.loads(body["messages"][-1]["content"])
+        answer = tampered(invented_number)(view) if len(asked) % 2 == 0 else worded(view)
+        return 200, completion({"content": json.dumps(answer)})
+    with provider(respond) as (config, _):
+        environment, blocked = offline(tmp_path, config)
+        output = tmp_path / "demo.log"
+        with output.open("w") as out:
+            process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--run-seconds", "30",
+                                        "--duration", "8", "--likely-causes-model", str(model_dir),
+                                        "--live-investigation"], env=environment, stdout=out,
+                                       stderr=subprocess.PIPE, text=True)
+            try:
+                wait_log(output, process, "Run ended", 400)
+                url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", output.read_text())[1]
+                incidents = get_json(url, "/api/incidents")["incidents"]
+                details = [get_json(url, f"/api/incidents/{i['id']}") for i in incidents if i["kind"] == "fault"]
+                card = get_json(url, "/api/scorecard")
+                wait_log(output, process, "Demo stopped", 60)
+                _, errors = process.communicate(timeout=30)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+    log = output.read_text()
+    assert process.returncode == 0, errors
+    assert "Traceback" not in errors, errors
+    assert blocked.read_text() == "", "no outbound connection at runtime"
+    assert "Loading local model gemma-4-e4b-it-q4_0" in log
+
+    # Each fault episode was claimed once by the automatic flow and worded from its own evidence pack.
+    assert len(details) == 6 and len(asked) == 6
+    assert sorted(json.loads(b["messages"][-1]["content"])["machine"] for b in asked) == sorted(
+        d["evidence_pack"]["machine"] for d in details)
+    writers = sorted((d["explanation"]["writer"], bool(d["explanation"]["fallback"])) for d in details)
+    assert writers == [("model", False)] * 3 + [("template", True)] * 3
+    assert all("2345" in d["explanation"]["fallback"]["reason"] for d in details if d["explanation"]["fallback"])
+    assert log.count("written by the local model") == 3 and log.count("template fallback.") == 3
+
+    # The injected faults never reached the model: no scenario name, fault id or truth field in any prompt.
+    played = read_run(Path(re.search(r"Owned demo data/config: (\S+)", log)[1]) / "truth.sqlite")["scenario"]
+    for body in asked:
+        assert not truth_shown(json.dumps(body["messages"], ensure_ascii=False), played)
+
+    # The scorecard: which path ran for each episode, and the model scored against the template on the same packs.
+    [section] = [s for s in card["sections"] if s["id"] == "writer"]
+    measures = {m["label"]: m["value"] for m in section["measures"]}
+    assert measures["Local model"] == "Gemma 4 E4B instruction-tuned, 4-bit QAT"
+    assert (measures["Incident explanations"], measures["Shown as written by the local model"],
+            measures["Template fallbacks · check failed"], measures["Template fallbacks · model did not answer"],
+            measures["Template only · model not asked"]) == (6, 3, 3, 0, 0)
+    assert measures["Episodes where the template scored higher"] == 3
+    assert sorted(r["fault"] for r in section["rows"]) == sorted(["A1", "B1", "E1", "C1", "D1", "E2"])

@@ -258,12 +258,41 @@ def forecaster():
     return chronos
 
 
+def written_line(url, incident):
+    """Who wrote an incident episode's explanation, once its explanation run finished, as one line; else None."""
+    detail = request(url, f"/api/incidents/{incident['id']}")
+    if any(run["status"] in ("queued", "running") for run in detail["investigation"]["runs"]):
+        return None
+    explained = detail.get("explanation")
+    if not explained:
+        return None
+    if explained["writer"] == "model":
+        return (f"  Incident explanation ({incident['asset_name']}): written by the local model "
+                f"{explained['model']['title']}; it passed the check against the evidence pack.")
+    reason = (explained["fallback"] or {}).get("reason", "the local model did not write it")
+    return f"  Incident explanation ({incident['asset_name']}): template fallback. {reason}"
+
+
+async def report_writers(url, until):
+    """Wait for every fault episode's explanation run, then say which path wrote each explanation."""
+    faults = [i for i in reversed(request(url, "/api/incidents")["incidents"]) if i["kind"] == "fault"]
+    for incident in faults:
+        lines = []
+        await until(lambda: lines.append(written_line(url, incident)) or lines[-1],
+                    f"the local model's explanation for {incident['asset_name']}", 400)
+        print(lines[-1], flush=True)
+
+
 async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60,
-                         likely_causes=None, warning_threshold=0.5):
+                         likely_causes=None, warning_threshold=0.5, live_explanation=False):
     """`likely_causes`: {"model": trained model directory, "confidence_level": 0.9}. Without a trained model the
     demo runs without likely causes and says how to train one. `warning_threshold`: the chance an early warning
-    needs."""
+    needs. `live_explanation`: the local model (EMBODIQ_MODEL_URL, EMBODIQ_MODEL) words each fault episode's
+    evidence pack through the automatic investigation flow, one attempt per episode; else the template writes."""
     scenario = load_scenario(scenario_name)  # fail before starting anything
+    if live_explanation:
+        from .demo import local_model_ready
+        local_model_ready()  # fails before anything starts when the runtime or model is missing; loads it
     named = None
     if likely_causes:
         from .likely_causes import LikelyCauses, ModelMissing
@@ -297,7 +326,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
             await _until(lambda: accepting(broker_port), exit_event, "Mosquitto did not start; see mosquitto.log",
                          checks=[lambda: broker_process.poll() is None or "Mosquitto exited; see mosquitto.log"])
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
-                                 investigation_config={}, live_areas=areas(),
+                                 investigation_config=None if live_explanation else {}, live_areas=areas(),
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(),
                                  inference_path=directory / "inferences.sqlite", likely_causes=named,
                                  procedure_catalog=catalog, health=health_model(),
@@ -361,7 +390,9 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                 await until(lambda: all(machines(url).get(m, {}).get("reported_state") == "Running" for m in ids),
                             "every station Running on the live board", 30)
                 # Real token-checked action attaches the incident baseline before playback begins.
-                await asyncio.to_thread(request, url, "/api/watch", {"enabled": True, "automatic": False, "limit": 1})
+                # With the local model on, automatic mode spends one attempt per incident episode (ADR 0003).
+                await asyncio.to_thread(request, url, "/api/watch", {"enabled": True, "automatic": live_explanation,
+                                                                    "limit": 20 if live_explanation else 1})
                 start = datetime.now(timezone.utc)
                 run = truth.start_run(scenario, seed, run_seconds, machine_start=start)
                 playback = asyncio.create_task(play_back(run, start))
@@ -372,6 +403,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                               likely_causes=named is not None)
                 await until(lambda: playback.done(), "the end of playback", timing["run_seconds"] + 20)
                 truth.end_run(run)
+                if live_explanation:
+                    await report_writers(url, until)
                 print(f"Run ended: {timing['machine_hours']:g} h of machine time played. The injected faults are "
                       f"now shown against what Embodiq showed.\nScorecard: {url}/scorecard", flush=True)
                 print("Ctrl-C stops this demo; its evidence remains available.", flush=True)
