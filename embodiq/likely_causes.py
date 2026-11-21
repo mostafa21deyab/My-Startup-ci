@@ -74,6 +74,20 @@ class ModelMissing(LookupError):
     pass
 
 
+class DiagnosisModel:
+    """The small interface any likely-causes (diagnosis) model offers, so one can be swapped without touching its
+    callers (`Namer`, the dashboard, the early warning). `LikelyCauses` is the shipped one; tests swap in others.
+
+    - `version` (str) and `title` (str): stored with every inference it writes.
+    - `confidence_level` (float): the configured setting.
+    - `name(history, source) -> dict`: the likely causes of one timeout from evidence up to it, with at least
+      `confidence_level`, `measured` (or None), `causes` (`cause_view` items), `missing_sensors`, `features`;
+      optional `unfamiliar`, `separating_sensors`, `baseline_causes`.
+    - `params() -> dict`: what to register for the scorecard, with `measures` (held out at the configured level).
+    - `held_out(confidence_level=None) -> dict`: measured values on held-out incidents.
+    No caller reads a model's card or internals."""
+
+
 def check_confidence_level(value):
     """The likely-causes confidence level as a fraction, at least 0.5 and below 1 (default 0.9)."""
     if type(value) not in (int, float) or not 0.5 <= value < 1:
@@ -529,6 +543,20 @@ class LikelyCauses:
         # never the same thing as the setting.
         self.measured = {"incidents": held["incidents"], "covered": held["covered"], "covered_ci": held["covered_ci"]}
 
+    title = TITLE
+
+    def params(self):
+        """What the Namer registers with the model id: the card's settings and the held-out measures at the
+        configured confidence level (not the training default), with both baselines' held-out measures."""
+        params = {key: self.card[key] for key in ("causes", "features", "window_hours", "dropout", "split",
+                                                  "counts", "sklearn", "learner")}
+        params["measures"] = self.held_out()
+        params["cause_baseline"] = {"id": NearestCentroid.ID, "rule": NearestCentroid.RULE,
+                                    "measures": self.held_out_baseline()}
+        check = {key: value for key, value in self.card["unfamiliar"].items() if key != "test"}
+        check["baseline"] = {k: v for k, v in check.get("baseline", {}).items() if k != "calibration_top"}
+        return params | {"confidence_level": self.confidence_level, "unfamiliar": check}
+
     def held_out(self, confidence_level=None):
         import numpy as np
         test = self.card["test"]
@@ -629,16 +657,8 @@ class Namer:
         self.workflow, self.evidence_path, self.model, self.settle = workflow, evidence_path, model, settle
         self.inference_path = inference_path
         self.store = InferenceStore(inference_path)
-        params = {key: model.card[key] for key in ("causes", "features", "window_hours", "dropout", "split",
-                                                   "counts", "sklearn", "learner")}
-        # Held-out measures at the configured confidence level, not the training default.
-        params["measures"] = model.held_out()
-        params["cause_baseline"] = {"id": NearestCentroid.ID, "rule": NearestCentroid.RULE,
-                                    "measures": model.held_out_baseline()}
-        check ={key: value for key, value in model.card["unfamiliar"].items() if key != "test"}
-        check["baseline"] = {k: v for k, v in check.get("baseline", {}).items() if k != "calibration_top"}
-        self.store.register_model(MODEL_ID, model.version, KIND, TITLE,
-                                  params | {"confidence_level": model.confidence_level, "unfamiliar": check})
+        # Only the DiagnosisModel interface: any model behind it can be named here.
+        self.store.register_model(MODEL_ID, model.version, KIND, model.title, model.params())
 
     def close(self):
         self.store.close()

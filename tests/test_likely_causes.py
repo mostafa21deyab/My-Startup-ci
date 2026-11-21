@@ -185,6 +185,38 @@ def test_the_incident_episode_shows_its_likely_causes_through_the_dashboard(tmp_
     assert detail["likely_causes"]["confidence_level"] == 0.9
 
 
+class SwappedDiagnosis:
+    """Another diagnosis model behind the small interface (`embodiq.likely_causes.DiagnosisModel`): no card, no
+    sklearn, no conformal internals. It always names guide friction."""
+    id, version, title, confidence_level = "swapped-diagnosis", "s1", "Swapped diagnosis · fixed answer", 0.8
+
+    def name(self, history, source):
+        from embodiq.likely_causes import SOURCES, cause_view
+        assert history[source], "named from the evidence up to the fault"
+        return {"confidence_level": self.confidence_level, "measured": None, "missing_sensors": [], "features": {},
+                "causes": [cause_view("C", SOURCES[source], 0.7)]}
+
+    def params(self):
+        return {"measures": self.held_out()}
+
+    def held_out(self, confidence_level=None):
+        return {"confidence_level": confidence_level or self.confidence_level, "incidents": 0}
+
+
+def test_the_dashboard_takes_any_diagnosis_model_behind_the_small_interface(tmp_path):
+    evidence, workflow, inferences = tmp_path / "evidence.sqlite", tmp_path / "workflow.sqlite", tmp_path / "i.sqlite"
+    record(evidence, load_scenario("air-leak"))
+    with application(evidence, workflow, inference_path=inferences, likely_causes=SwappedDiagnosis()) as url:
+        while post(url, "/api/incidents/sync", {"limit": 2000})["sync"]["more"]:
+            pass
+        incident = next(i for i in get(url)["incidents"] if i["kind"] == "fault")
+        wait_for(lambda: get(url, f"/api/incidents/{incident['id']}")["likely_causes"])
+        named = get(url, f"/api/incidents/{incident['id']}")["likely_causes"]
+    assert [c["cause"] for c in named["causes"]] == ["C"] and named["confidence_level"] == 0.8
+    assert named["model"]["version"] == "s1" and named["inference"] == "Swapped diagnosis · fixed answer"
+    assert read_model(inferences, "likely-causes", "s1")["params"]["measures"]["confidence_level"] == 0.8
+
+
 def wait_for(check, seconds=30):
     deadline = time.monotonic() + seconds
     while not check():
