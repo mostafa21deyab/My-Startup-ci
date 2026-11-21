@@ -105,9 +105,13 @@ def validate(value, schema):
 
 
 class Investigations:
-    def __init__(self, workflow, config=None):
-        """config None reads EMBODIQ_MODEL_URL / EMBODIQ_MODEL (defaults: local Gemma 4 E4B); {} turns it off."""
-        self.workflow = workflow
+    def __init__(self, workflow, config=None, *, explanations=False, provider=None):
+        """config None reads EMBODIQ_MODEL_URL / EMBODIQ_MODEL (defaults: local Gemma 4 E4B); {} turns it off.
+
+        `explanations`: a run on a fault incident episode words its evidence pack into the incident explanation
+        (`embodiq.writer`) instead of the tool-reading report. `provider`: the local model seam (any object with
+        `served_name`, `title` and `chat`, like `LocalModel`); default the configured local runtime."""
+        self.workflow, self.explanations = workflow, explanations
         config = settings() if config is None else config
         allowed = {'model', 'base_url', 'max_rounds', 'max_tools', 'deadline_seconds',
                    'request_timeout', 'max_output_tokens', 'max_concurrent', 'max_pending'}
@@ -115,7 +119,9 @@ class Investigations:
             raise ValueError('Invalid server investigator configuration')
         self.configured = bool(config.get('model') or config.get('base_url'))
         defaults = settings({})
-        self.provider = LocalModel(config.get('base_url') or defaults['base_url'], config.get('model') or defaults['model'])
+        self.provider = provider or LocalModel(config.get('base_url') or defaults['base_url'],
+                                               config.get('model') or defaults['model'])
+        self.configured = self.configured or provider is not None
         self.model = self.provider.served_name
         # Sized for a 4-bit 4B model on a busy 16 GB laptop (Apple M4): a tool round takes 2-15 s, the structured
         # report 30-60 s, and the first request after the runtime unloaded the model also loads it.
@@ -156,8 +162,8 @@ class Investigations:
                 rows = db.execute('SELECT * FROM investigation_runs' + query + ' ORDER BY rowid DESC LIMIT 50', values)
                 runs = [self.public(row, detail=False) for row in rows]
         return {'availability': 'configured' if self.configured else 'not_configured',
-                'setup': SETUP, 'model': self.model, 'model_title': self.provider.profile.title,
-                'limits': self.limits, 'environment': self.provider.environment, 'runs': runs}
+                'setup': SETUP, 'model': self.model, 'model_title': self.provider.title,
+                'limits': self.limits, 'environment': getattr(self.provider, 'environment', 'local_runtime'), 'runs': runs}
 
     @staticmethod
     def public(row, detail=True):
@@ -242,7 +248,7 @@ class Investigations:
                 if db.execute('SELECT version FROM incidents WHERE id=?', (identifier,)).fetchone()[0] != body['version']:
                     raise WorkflowError('Incident changed. Refresh and review before starting', 409)
                 db.execute('INSERT INTO investigation_runs(id,incident_id,provider,environment,model,status,created_at,context,constraints,activity) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                           (run_id, identifier, self.provider.name, self.provider.environment, self.model, 'queued', utc_now(), encode(context),
+                           (run_id, identifier, getattr(self.provider, 'name', 'local_model'), getattr(self.provider, 'environment', 'local_runtime'), self.model, 'queued', utc_now(), encode(context),
                             encode(self.constraints(context)), '[]'))
             result = self.detail(run_id)
             Thread(target=self.execute, args=(run_id, context), daemon=True).start()
@@ -310,6 +316,39 @@ class Investigations:
             raise InvestigationFailure('Final report limit exceeded after source instruction expansion')
         return result
 
+    def explain(self, run_id, context, deadline):
+        """A run on a fault incident episode words its evidence pack into the incident explanation (#54): one
+        schema-constrained request holding only the pack, no tool rounds (the pack already holds every fact it may
+        state). The writer checks the answer; any failure keeps the template, labelled with the reason. Waits for
+        the pack, which code builds once the episode's inputs have settled."""
+        from . import writer
+        from .explanation import score, template
+        self.update(run_id, rounds=1)
+        while (pack := self.workflow.evidence_pack_of(context['id'])) is None:
+            if self.stopped.is_set():
+                return
+            if time.monotonic() >= deadline - self.limits['request_timeout'] / 3:
+                raise InvestigationFailure('No evidence pack was built for this incident episode in time')
+            time.sleep(.25)
+        remaining = deadline - time.monotonic()
+        record = writer.write(pack, self.provider, timeout=min(remaining, self.limits['request_timeout']),
+                              max_tokens=min(writer.MAX_TOKENS, self.limits['max_output_tokens']))
+        if self.stopped.is_set():
+            return
+        self.workflow.record_explanation(context['id'], run_id, record)
+        activity = encode([{'tool': 'read_evidence_pack', 'at': utc_now(),
+                            'outcome': f"Worded evidence pack {pack['id']}: "
+                                       + ('model text shown' if record['writer'] == 'model' else 'template shown')}])
+        summary = encode({'kind': 'explanation', 'pack_id': pack['id'], 'writer': record['writer'],
+                          'fallback': record['explanation']['fallback'],
+                          'model_score': writer.scored(record['score']),
+                          'template_score': writer.scored(score(template(pack), pack)), 'seconds': record['seconds']})
+        if record['error']:
+            self.update(run_id, activity=activity, result=summary)
+            raise InvestigationFailure(record['error'])
+        self.update(run_id, deadline=deadline, status='completed', finished_at=utc_now(), activity=activity,
+                    result=summary)
+
     def execute(self, run_id, context):
         deadline = time.monotonic() + self.limits['deadline_seconds']
         watchdog = Timer(self.limits['deadline_seconds'], lambda: self.update(
@@ -324,6 +363,8 @@ class Investigations:
             try:
                 if self.stopped.is_set() or not self.update(run_id, status='running', started_at=utc_now()):
                     return
+                if self.explanations and context['kind'] == 'fault':
+                    return self.explain(run_id, context, deadline)
                 manifest = {key: value for key, value in context.items() if key != 'evidence'}
                 manifest['procedures'] = [{key: p[key] for key in ('id', 'version', 'source_signature', 'title', 'source')}
                                           for p in context['procedures']]

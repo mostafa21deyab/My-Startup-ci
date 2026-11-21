@@ -72,7 +72,7 @@ def main():
         command.add_argument("--username", default=user)
         command.add_argument("--password", default=user + "-demo", help="Demo credential from examples/mosquitto")
     walkthrough = commands.add_parser("demo", help="One owned fictional simulator/collector/workspace walkthrough (investigator off by default)")
-    walkthrough.add_argument("--live-investigation", action="store_true", help="Explicit opt-in to the local model investigator (EMBODIQ_MODEL_URL, EMBODIQ_MODEL), with one automatic attempt")
+    walkthrough.add_argument("--live-investigation", action="store_true", help="Explicit opt-in to the local model investigator (EMBODIQ_MODEL_URL, EMBODIQ_MODEL), with one automatic attempt. With --packaging: the local model words each fault incident episode's explanation (one automatic attempt each); the template shows when its text fails the check")
     walkthrough.add_argument("--duration", type=positive, help="Stop this owned demo after this many seconds (default: Ctrl-C)")
     walkthrough.add_argument("--with-robot", action="store_true", help="Five-step conveyor + simulated robot story "
                              "over a local Mosquitto broker (needs mosquitto installed)")
@@ -186,8 +186,8 @@ def main():
                 parser.error("--with-robot does not use the investigator; run it without --live-investigation")
             packaging = None
             if args.packaging:
-                if args.with_robot or args.live_investigation:
-                    parser.error("--packaging runs on its own; drop --with-robot and --live-investigation")
+                if args.with_robot:
+                    parser.error("--packaging runs on its own; drop --with-robot")
                 if not 1 <= args.run_seconds <= 3600:
                     parser.error("--run-seconds must be between 1 and 3600")
                 from .fault_scenarios import ScenarioError, load_scenario
@@ -208,7 +208,10 @@ def main():
                 packaging = {"scenario_name": args.fault_scenario, "seed": args.seed, "run_seconds": args.run_seconds,
                              "likely_causes": {"model": args.likely_causes_model,
                                                "confidence_level": args.confidence_level},
-                             "warning_threshold": args.warning_threshold}
+                             "warning_threshold": args.warning_threshold,
+                             # The local model words each fault episode's evidence pack (#54), through the
+                             # automatic investigation flow; without it the template writes every explanation.
+                             "live_explanation": args.live_investigation}
             asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds, packaging))
         elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario))

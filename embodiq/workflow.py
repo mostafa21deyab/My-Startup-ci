@@ -154,6 +154,10 @@ class Workflow:
                         incident_id TEXT PRIMARY KEY REFERENCES incidents(id), pack_id TEXT NOT NULL,
                         payload TEXT NOT NULL, built_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS written_explanations (
+                        incident_id TEXT PRIMARY KEY REFERENCES incidents(id), pack_id TEXT NOT NULL,
+                        run_id TEXT NOT NULL, writer TEXT NOT NULL, payload TEXT NOT NULL, written_at TEXT NOT NULL
+                    );
                 """ + confirmed_causes.SCHEMA)
                 db.execute("BEGIN IMMEDIATE")
             try:
@@ -203,11 +207,45 @@ class Workflow:
             records = confirmed_causes.history(db, identifier)
             result["confirmed_cause"] = confirmed_causes.current(records)
             result["confirmed_cause_history"] = records
-            result["evidence_pack"] = self.evidence_pack(db, identifier)
-            # The incident explanation: a fixed template's wording of the evidence pack (#53).
+            result["evidence_pack"] = pack = self.evidence_pack(db, identifier)
+            # The incident explanation: the local model's wording of the evidence pack when it passed the check
+            # (#54), else the fixed template's (#53), labelled with the fallback reason when the model was asked.
             from .explanation import template
-            result["explanation"] = template(result["evidence_pack"]) if result["evidence_pack"] else None
+            written = self.written_explanation(db, identifier)
+            if pack and written and written["pack_id"] == pack["id"]:
+                result["explanation"] = written["explanation"]
+            else:
+                result["explanation"] = pack and template(pack)
             return result
+
+    @staticmethod
+    def written_explanation(db, identifier):
+        """The latest record of the local writer for an incident episode (`embodiq.writer.write`), or None."""
+        if not db.execute("SELECT name FROM sqlite_master WHERE name='written_explanations'").fetchone():
+            return None
+        row = db.execute("SELECT payload FROM written_explanations WHERE incident_id=?", (identifier,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def record_explanation(self, incident_id, run_id, record):
+        """Keep the local writer's latest record for an incident episode: what is shown, and the checked text."""
+        with self.connection(True) as db:
+            db.execute("INSERT OR REPLACE INTO written_explanations(incident_id,pack_id,run_id,writer,payload,"
+                       "written_at) VALUES(?,?,?,?,?,?)", (incident_id, record["pack_id"], run_id, record["writer"],
+                                                          encode(record | {"run_id": run_id}), utc_now()))
+
+    def explanation_record(self, identifier):
+        """The latest local-writer record of an incident episode, or None."""
+        if not self.path.exists():
+            return None
+        with self.connection() as db:
+            return self.written_explanation(db, identifier)
+
+    def evidence_pack_of(self, identifier):
+        """The incident episode's evidence pack, or None while it is not built."""
+        if not self.path.exists():
+            return None
+        with self.connection() as db:
+            return self.evidence_pack(db, identifier)
 
     @staticmethod
     def evidence_pack(db, identifier):
