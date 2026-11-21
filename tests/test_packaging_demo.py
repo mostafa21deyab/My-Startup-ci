@@ -159,6 +159,9 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
         try:
             wait_for(output, process, "Step 4", 120)
             wait_for(output, process, "Likely causes · confidence level", 30)
+            # The evidence pack is built after the likely causes, once its other inputs settle (slow on CI runners):
+            # wait for the narration to show it, so every route is snapshotted with the pack in it.
+            wait_for(output, process, "Incident explanation (template)", 60)
             log = output.read_text()
             url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", log)[1]
             board, evidence, incidents = get(url, "/api/live"), get(url, "/api/evidence"), get(url, "/api/incidents")
