@@ -31,7 +31,10 @@ How it works:
 Only episodes on the same station are compared (fingerprints of different stations hold different signals).
 When the chosen backend fails calibration (no distance meets the wrong-match level over `MIN_MATCHES` pairs, so its
 threshold is 0 and it would show nothing), `remember` runs the evidence-features fallback instead and says so
-(`card["failed"]`: the failed backend's calibration and held-out measures, kept as a measured failure).
+(`card["failed"]`: the failed backend's calibration and held-out measures, kept as a measured failure). The fallback
+gets the same check. When the backend that runs does not reach the level either, `card["below_level"]` says so with
+its number ("did not reach the 10% level: X% wrong"), on the incident, in the demo log and on the scorecard; then no
+case match (and so no recurrence) is shown, only similar episodes, as context (they name no cause).
 Public API: `backend`, `calibrate` / `remember` (-> `Memory`), `Matcher` / `Worker` (live), `for_incident` (read).
 """
 
@@ -445,20 +448,40 @@ def failed_text(card, name="TSPulse"):
     return f"{name} similarity did not calibrate ({best} vs the {card['level']:.0%} wrong-match level)"
 
 
+def reaches_level(memory):
+    """Whether some distance keeps the shown case matches within the wrong-match level on the calibration incidents
+    (and the chosen method's threshold is above 0)."""
+    return memory.threshold > 0 and memory.card["calibration"]["meets_level"]
+
+
+def below_level(card):
+    """What is said when the backend that runs did not reach the wrong-match level on its calibration incidents:
+    {text, short, best_wrong_share}. Then no case match (and so no recurrence) is shown; similar episodes, which name
+    no cause, are shown as context only."""
+    found = card["calibration"]
+    best = found["best_wrong_share"]
+    share = f"{best:g}% wrong" if best is not None else f"fewer than {found['least']} calibration pairs"
+    short = f"did not reach the {card['level']:.0%} level: {share}"
+    detail = f" (best over ≥{found['least']} calibration pairs)" if best is not None else ""
+    return {"text": f"Case memory {short}{detail}. Case matches are not shown; similar episodes are shown as context "
+                    "only.", "short": short, "best_wrong_share": best}
+
+
 def remember(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MATCH_LEVEL, fallback=FeatureBackend):
-    """Calibrate `chosen`; if it does not calibrate, calibrate the evidence-features fallback instead and record the
-    failure on its card. It calibrates when some distance keeps its shown case matches within the wrong-match level
-    on the calibration incidents (and the chosen method's threshold is above 0). The level is never relaxed."""
+    """Calibrate `chosen`; if it does not reach the wrong-match level (`reaches_level`), calibrate the
+    evidence-features fallback instead and record the failure on its card. The level is never relaxed: when the
+    backend that runs does not reach it either, its card says so (`below_level`) and no case match is shown."""
     memory = calibrate(chosen, incidents, seed, level)
-    if isinstance(chosen, FeatureBackend) or (memory.threshold > 0 and memory.card["calibration"]["meets_level"]):
-        return memory
-    failed = memory.card
-    memory = calibrate(fallback(), incidents, seed, level)
-    text = failed_text(failed, getattr(chosen, "name", failed["backend"]["title"]))
-    memory.card["failed"] = {"backend": failed["backend"], "threshold": failed["threshold"],
-                             "level": failed["level"], "calibration": failed["calibration"],
-                             "measured": failed["measured"], "text": text}
-    memory.card["fallback_reason"] = text
+    if not reaches_level(memory) and not isinstance(chosen, FeatureBackend):
+        failed = memory.card
+        memory = calibrate(fallback(), incidents, seed, level)
+        text = failed_text(failed, getattr(chosen, "name", failed["backend"]["title"]))
+        memory.card["failed"] = {"backend": failed["backend"], "threshold": failed["threshold"],
+                                 "level": failed["level"], "calibration": failed["calibration"],
+                                 "measured": failed["measured"], "text": text}
+        memory.card["fallback_reason"] = text
+    if not reaches_level(memory):
+        memory.card["below_level"] = below_level(memory.card)
     return memory
 
 
@@ -542,6 +565,8 @@ class Matcher:
         vector = chosen.vector(raw) if raw is not None else None
         deviation = first_deviation(history, incident["source"]) if history else None
         cases, similar, rule = [], [], None
+        # Below the wrong-match level, no case match is shown (nor its recurrence); similar episodes stay as context.
+        below = self.memory.card.get("below_level")
         for other in reversed(earlier):  # newest first
             if other["source"] != incident["source"] or other["incident_id"] == incident["id"] \
                     or instant(other["started_at"]) >= instant(start):
@@ -553,7 +578,7 @@ class Matcher:
             close = distance is not None and distance <= self.memory.threshold
             if record is not None:
                 case = self._case(detail, record, distance, start)
-                if close:
+                if close and not below:
                     cases.append(case)
                 if rule is None and deviation is not None and other["payload"].get("first_deviation") == deviation:
                     rule = case
@@ -570,7 +595,7 @@ class Matcher:
         recurrence = self._recurrence(cases, machine_time)
         payload = {"backend": self.memory.card["backend"], "threshold": self.memory.card["threshold"],
                    "level": self.memory.card["level"], "recurrence_hours": RECURRENCE_HOURS,
-                   "fallback_reason": self.memory.card.get("fallback_reason"),
+                   "fallback_reason": self.memory.card.get("fallback_reason"), "below_level": below,
                    "measured": _headline(self.memory.card["measured"]), "machine_time": machine_time,
                    "fingerprint": vector, "first_deviation": deviation, "cases": cases,
                    "counts": [{"name": n, "count": c} for n, c in sorted(counts.items(), key=lambda x: -x[1])],
@@ -637,12 +662,16 @@ def case_memory_view(inference):
         "text": f"Same pattern returned {p['recurrence']['hours']:g} machine hours after case "
                 f"#{p['recurrence']['case']}'s fix: the fix may not have held."}
     fallback = p["backend"]["id"] != TSPulseBackend.id
+    below = p.get("below_level")
+    setting = (f"setting; {below['short']} on calibration incidents" if below else
+               f"setting: at most {p['level']:.0%} wrong case matches on calibration incidents")
     return {"id": inference["id"], "incident_id": inference["incident_id"], "backend": p["backend"],
             "fallback": fallback, "fallback_reason": fallback and (p.get("fallback_reason") or "TSPulse not loaded"),
             "fingerprint": p["fingerprint"] is not None,
             "threshold": p["threshold"], "level": p["level"], "recurrence_hours": p["recurrence_hours"],
-            "label": f"Threshold {p['threshold']:g} (setting: at most {p['level']:.0%} wrong case matches on "
-                     f"calibration incidents) · recurrence within {p['recurrence_hours']} machine hours (setting)",
+            "label": f"Threshold {p['threshold']:g} ({setting}) · recurrence within {p['recurrence_hours']} machine "
+                     "hours (setting)",
+            "below_level": below and below["text"], "below_level_short": below and below["short"],
             "measured": measured_text(p["measured"]) if p.get("measured") else None,
             "cases": p["cases"], "counts": p["counts"], "disagree": len(p["counts"]) > 1,
             "similar_episodes": p["similar_episodes"], "recurrence": recurrence, "baseline": p["baseline"],

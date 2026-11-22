@@ -555,6 +555,12 @@ def follow_up_section(run):
             "rows": rows}
 
 
+def case_memory_level(view):
+    """Whether the case memory that ran reached its wrong-match level on calibration (`case_memory.below_level`)."""
+    short = view.get("below_level_short")
+    return measure("Wrong-match level reached on calibration", f"No: {short}" if short else "Yes")
+
+
 def case_memory_section(run):
     """For each injected fault, the case match shown for its incident episode and whether the matched case's
     injected fault had the same cause (Hit), another cause (Wrong match), no match although an earlier episode on
@@ -627,6 +633,7 @@ def case_memory_section(run):
             "measures": [measure("Backend", view["backend"]["title"]), *fallback,
                          measure("Distance threshold (calibrated setting)", view["threshold"]),
                          measure("Wrong-match level (setting)", round(view["level"] * 100), "%"),
+                         case_memory_level(view),
                          measure("Recurrence window (setting)", view["recurrence_hours"], "h"),
                          measure("Incident episodes compared", len(results)),
                          measure("Hits", count(results, "Hit")),

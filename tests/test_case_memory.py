@@ -291,6 +291,82 @@ def test_a_backend_whose_shown_matches_cannot_meet_the_wrong_match_level_falls_b
     assert memory.card["failed"]["calibration"]["best_wrong_share"] > 10
 
 
+def test_a_fallback_that_misses_the_wrong_match_level_too_is_said_so_never_labelled_as_meeting_it():
+    """The fallback gets the same check as the backend it replaces: when it does not reach the 10% level on its own
+    calibration incidents, the card says so with its number, like TSPulse's failure."""
+    memory = case_memory.remember(Unseparating(), 200, fallback=Unrelated)
+    card = memory.card
+    assert card["failed"]["backend"]["id"] == "fake-similarity"  # the chosen one failed first
+    below = card["below_level"]
+    best = card["calibration"]["best_wrong_share"]
+    assert best > 10 and below["best_wrong_share"] == best
+    assert below["short"] == f"did not reach the 10% level: {best:g}% wrong"
+    assert below["text"] == (f"Case memory did not reach the 10% level: {best:g}% wrong (best over ≥20 calibration "
+                             "pairs). Case matches are not shown; similar episodes are shown as context only.")
+    # A backend that reaches the level carries no such note.
+    assert "below_level" not in case_memory.remember(FeatureBackend(), 200).card
+
+
+def below_level(memory, best=31.1):
+    """`memory` as if its backend had missed the wrong-match level on calibration (same threshold and backend)."""
+    text = (f"Case memory did not reach the 10% level: {best:g}% wrong (best over ≥20 calibration pairs). Case "
+            "matches are not shown; similar episodes are shown as context only.")
+    short = f"did not reach the 10% level: {best:g}% wrong"
+    return case_memory.Memory(memory.backend, memory.threshold, memory.card | {
+        "below_level": {"text": text, "short": short, "best_wrong_share": best}})
+
+
+def test_below_the_level_no_case_match_or_recurrence_is_shown_only_similar_episodes_as_context(tmp_path, memory):
+    weak = below_level(memory)
+    recording = Recording(tmp_path, valve_sticking(4, 22))
+    [first] = recording.until(12)
+    recording.resolve(first)
+    second = recording.until()[1]
+    recording.match(weak)
+    view = shown(recording, second)
+    assert view["cases"] == [] and view["recurrence"] is None and view["counts"] == []
+    assert view["below_level"] == weak.card["below_level"]["text"]
+    assert "did not reach the 10% level: 31.1% wrong" in view["label"]
+    assert "at most 10% wrong" not in view["label"]
+    # The same episodes with the level reached: the case match shows (so it is the level that withholds it).
+    again = Recording(tmp_path / "again", valve_sticking(4, 22))
+    [one] = again.until(12)
+    again.resolve(one)
+    two = again.until()[1]
+    again.match(memory)
+    assert [c["incident_id"] for c in shown(again, two)["cases"]] == [one["id"]]
+    # Similar episodes stay, as context: an episode resolved with no cause found.
+    similar = Recording(tmp_path / "similar", valve_sticking(4, 22))
+    [earlier] = similar.until(12)
+    similar.resolve(earlier, cause=None, note="Restarted, no cause found")
+    later = similar.until()[1]
+    similar.match(weak)
+    assert [s["incident_id"] for s in shown(similar, later)["similar_episodes"]] == [earlier["id"]]
+
+
+def test_the_demo_log_and_the_narration_say_when_case_memory_missed_the_level(monkeypatch, capsys, memory):
+    from embodiq import packaging_demo
+    weak = below_level(memory)
+    monkeypatch.setattr(case_memory, "remember", lambda chosen: weak)
+    packaging_demo.case_memory_model(None)
+    log = capsys.readouterr().out
+    assert "Case memory did not reach the 10% level: 31.1% wrong" in log
+    assert "at most 10% wrong" not in log
+    view = {"cases": [], "disagree": False, "counts": [], "similar_episodes": [], "recurrence": None,
+            "below_level": weak.card["below_level"]["text"], "below_level_short": weak.card["below_level"]["short"]}
+    monkeypatch.setattr(packaging_demo, "request", lambda url, route: {"case_memory": view})
+    line = packaging_demo.case_memory_line("http://x", {"id": "i", "source": "sealer-sim"})
+    assert "case matches not shown: did not reach the 10% level: 31.1% wrong" in line
+
+
+def test_the_scorecard_says_whether_case_memory_reached_the_level():
+    from embodiq.scorecard import case_memory_level
+    assert case_memory_level({"below_level_short": "did not reach the 10% level: 31.1% wrong"}) == {
+        "label": "Wrong-match level reached on calibration", "value": "No: did not reach the 10% level: 31.1% wrong",
+        "unit": None}
+    assert case_memory_level({"below_level_short": None})["value"] == "Yes"
+
+
 def test_a_backend_that_does_not_calibrate_falls_back_visibly_to_the_evidence_features(tmp_path):
     memory = case_memory.remember(Unseparating(), 200)
     card = memory.card
@@ -344,8 +420,13 @@ def test_the_workspace_shows_the_case_match_recurrence_and_similar_episode_in_a_
     [earlier] = similar.until(12)
     similar.resolve(earlier, cause=None, note="Restarted, no cause found")
     later = similar.until()[1]
-    with served(matched, memory) as one, served(similar, memory) as other:
+    weak = Recording(tmp_path / "weak", valve_sticking(4, 22))
+    [weak_first] = weak.until(12)
+    weak.resolve(weak_first)
+    weak_second = weak.until()[1]
+    with served(matched, memory) as one, served(similar, memory) as other, served(weak, below_level(memory)) as low:
         wait_for(lambda: get(one, f"/api/incidents/{second['id']}")["case_memory"])
         wait_for(lambda: get(other, f"/api/incidents/{later['id']}")["case_memory"])
+        wait_for(lambda: get(low, f"/api/incidents/{weak_second['id']}")["case_memory"])
         case = matched.workflow.detail(first["id"])["confirmed_cause"]["id"]
-        run_check("case-memory-check.cjs", one, second["id"], case, other, later["id"])
+        run_check("case-memory-check.cjs", one, second["id"], case, other, later["id"], low, weak_second["id"])

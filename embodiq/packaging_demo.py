@@ -153,7 +153,8 @@ def case_memory_line(url, incident):
     if not view:
         return None
     station = STATIONS_BY_SOURCE.get(incident["source"], incident["source"])
-    parts = [f"matches case #{c['case']} ({'; '.join(c['causes'])}; fix: {c['fix']}; "
+    parts = [f"case matches not shown: {view['below_level_short']}"] if view.get("below_level_short") else []
+    parts += [f"matches case #{c['case']} ({'; '.join(c['causes'])}; fix: {c['fix']}; "
              f"{c['time_taken_minutes']} min)" for c in view["cases"]]
     if view["disagree"]:
         parts.append("the close cases disagree: " + ", ".join(f"{c['name']} × {c['count']}" for c in view["counts"]))
@@ -309,8 +310,13 @@ def case_memory_model(health):
         print(f"Case memory: {card['failed']['text']} → evidence-feature fallback. TSPulse held-out (measured, "
               f"threshold {card['failed']['threshold']:g}): {measured_text(card['failed']['measured'])}",
               flush=True)
-    print(f"Case memory on: {card['backend']['title']}. Distance threshold {card['threshold']:g} (calibrated "
-          f"setting: at most {card['level']:.0%} wrong case matches). {measured_text(card['measured'])}", flush=True)
+    if card.get("below_level"):
+        print(f"Case memory on: {card['backend']['title']}. {card['below_level']['text']} Distance threshold "
+              f"{card['threshold']:g} (setting). {measured_text(card['measured'])}", flush=True)
+    else:
+        print(f"Case memory on: {card['backend']['title']}. Distance threshold {card['threshold']:g} (calibrated "
+              f"setting: at most {card['level']:.0%} wrong case matches). {measured_text(card['measured'])}",
+              flush=True)
     return memory
 
 
