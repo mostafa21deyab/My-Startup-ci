@@ -161,7 +161,7 @@ def case_memory_line(url, incident):
               for s in view["similar_episodes"]]
     if view["recurrence"]:
         parts.append(view["recurrence"]["text"])
-    found = "; ".join(parts) if parts else "no earlier episode on this station is close enough"
+    found = "; ".join(parts).rstrip(".") if parts else "no earlier episode on this station is close enough"
     return f"  {station} · Case memory: {found}. Inferred from earlier episodes, not a confirmed cause."
 
 

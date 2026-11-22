@@ -446,3 +446,15 @@ def test_the_narration_picks_the_deviation_to_announce_from_the_live_board_alone
     assert found["machine"]["name"] == "Case sealer S1"  # the earliest banded deviation on a Running station
     assert found["deviation"]["since"] == "2026-11-21T10:00:02+00:00"
     assert deviation_ahead({"pusher-sim": board["pusher-sim"]}) is None
+
+
+def test_the_case_memory_line_ends_a_recurrence_with_one_full_stop(monkeypatch):
+    """Found in the #60 rehearsal: the recurrence text ends with its own full stop, and the line added another."""
+    from embodiq import packaging_demo
+    view = {"cases": [{"case": 1, "causes": ["Case sealer S1 · valve sticking"], "fix": "Cleaned the valve",
+                       "time_taken_minutes": 25}], "disagree": False, "counts": [], "similar_episodes": [],
+            "recurrence": {"text": "Same pattern returned 23 machine hours after case #1's fix: the fix may not have "
+                                   "held."}}
+    monkeypatch.setattr(packaging_demo, "request", lambda url, route: {"case_memory": view})
+    line = packaging_demo.case_memory_line("http://x", {"id": "i", "source": "sealer-sim"})
+    assert "held.." not in line and "the fix may not have held. Inferred from earlier episodes" in line
