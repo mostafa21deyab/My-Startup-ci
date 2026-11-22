@@ -1,8 +1,12 @@
 """Inference store: what Embodiq infers from evidence, kept beside the observations and never mixed into them.
 
-ADR 0001 keeps observations free of explanations; this is where explanations of any kind go. Its own SQLite file
+ADR 0001 keeps observations free of explanations; this is where model inferences go. Its own SQLite file
 (`inferences.sqlite`), never the evidence store or the team workflow store. It belongs to one evidence file: every
 inference cites the observation ids it rests on, and copies no observation into itself.
+
+What the team reads per incident episode is kept in the team workflow store instead (`embodiq.workflow`, beside its
+incidents): the evidence pack, the incident explanations written from it and the follow-up answers. They cite the
+same observation ids and inference ids, and copy no observation either.
 
 - `models`: each model that wrote inferences, by id and version, with its fitted parameters (for bands: every band).
   An inference always names the model version that wrote it, so a refit never rewrites history.
