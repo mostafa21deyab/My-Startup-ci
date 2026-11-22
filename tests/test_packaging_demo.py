@@ -2,7 +2,6 @@
 demo's public HTTP API against real processes (OPC UA servers and collectors, Mosquitto, the MQTT recorder, the
 simulated robot and the dashboard)."""
 
-import base64
 import json
 from pathlib import Path
 import re
@@ -19,6 +18,7 @@ import pytest
 from embodiq import machine_map
 from embodiq.explanation import score
 from embodiq.fault_scenarios import load_scenario
+from embodiq.leak_check import everything_shown, fetch, get, stored_text, truth_shown, visible  # noqa: F401
 from embodiq.likely_causes import train
 from embodiq.truth import read_run
 
@@ -36,76 +36,12 @@ def model_dir(tmp_path_factory):
     return str(out)
 
 
-# What only the truth store knows: the scenario played, that faults were injected, which ones (their ids, such as
-# A1 or E2), their components and the truth's own fields (onsets, repairs). None may appear while the run is live.
-# Cause names may: likely causes are an inference Embodiq makes from the evidence, checked separately below, and
-# the known causes a person picks from are each station's fixed list.
-TRUTH_KEYS = ("injected", "scenario", "onset_hours", "began_machine_hours", "repaired_machine_hours", "repaired_at",
-              "ramp_hours")
-MACHINE_IDS = re.compile(r"(conveyor C1|Pusher P1|sealer S1|robot R1)")  # machine names, not fault ids
-
-
-def truth_shown(text, scenario):
-    """The pieces of the injected-fault truth found in `text`. The machine map's component names and locations are
-    left out: like each station's known-cause list, the map is static config naming every component a known cause
-    can hit, the same whatever was injected. Where to fix is checked separately to follow the shown likely causes."""
-    for entry in machine_map.all_text():
-        text = re.sub(re.escape(entry), "", text, flags=re.IGNORECASE)
-    words = {scenario["name"], scenario["title"].lower(), *TRUTH_KEYS,
-             *(fault["component"].lower() for fault in scenario["faults"]),
-             *(fault["component"].split()[-1].lower() for fault in scenario["faults"])}
-    found = [word for word in words if word in text.lower()]
-    ids = {fault["id"] for fault in scenario["faults"]}
-    return found + sorted(set(re.findall(r"\b[A-E][0-9]\b", MACHINE_IDS.sub("", text))) & ids)
-
-
-def fetch(url, route):
-    with urlopen(url + route, timeout=10) as response:
-        return response.read().decode()
-
-
-def get(url, route):
-    return json.loads(fetch(url, route))
-
-
-def visible(value):
-    """What a page could show: drop raw encoded bytes (base64/hex fields), which no reader sees as text, and the
-    known-cause list for the confirmed-cause form. That list names every cause a station can have, the same on every
-    incident on that station whatever was injected (`known_causes_by_station` checks it), so it gives nothing away."""
-    if isinstance(value, dict):
-        return {k: visible(v) for k, v in value.items()
-                if not k.endswith(("_base64", "_hex")) and k != "known_causes"}
-    if isinstance(value, list):
-        return [visible(v) for v in value]
-    return value
-
-
 def wait_for(output, process, text, seconds):
     deadline = time.monotonic() + seconds
     while text not in output.read_text():
         assert process.poll() is None, output.read_text() + process.stderr.read()
         assert time.monotonic() < deadline, f"no {text!r} in time:\n" + output.read_text()
         time.sleep(0.1)
-
-
-def everything_shown(url):
-    """Every page and API response a viewer can reach in this demo, as text."""
-    shown = {route: fetch(url, route) for route in ("/", "/evidence", "/live", "/investigate", "/workspace.js", "/workspace.css",
-                                                     "/live.js", "/investigate.js", "/board.js")}
-    for route in ("/api/live", "/api/evidence", "/api/workspace", "/api/timeline?limit=2000", "/api/incidents",
-                  "/api/overview", "/api/agents", "/api/procedures"):
-        shown[route] = json.dumps(visible(get(url, route)))
-    board = get(url, "/api/live")
-    for incident in get(url, "/api/incidents")["incidents"]:
-        detail = get(url, f"/api/incidents/{incident['id']}")
-        shown[f"/api/incidents/{incident['id']}"] = json.dumps(visible(detail))
-    for machine in board["machines"]:
-        for change in machine["strip"][-3:]:
-            route = f"/api/investigate?machine={machine['id']}&at={change['changed_at'].replace('+', '%2B')}"
-            shown[route] = json.dumps(visible(get(url, route)))
-    for row in get(url, "/api/evidence")["recent"]:
-        shown[f"/api/observations/{row['id']}"] = json.dumps(visible(get(url, f"/api/observations/{row['id']}")))
-    return shown
 
 
 KNOWN_CAUSES = {
@@ -128,16 +64,6 @@ def post(url, route, body):
                       "X-Embodiq-Token": token, "Origin": url}, method="POST")
     with urlopen(request, timeout=10) as response:
         return json.load(response)
-
-
-def stored_text(path, human_records=()):
-    """Every text value in an SQLite file (blobs are raw protocol bytes, decoded nowhere as words), except tables of
-    human records: a confirmed cause a person recorded may name a known cause; it is not the injected fault."""
-    with sqlite3.connect(path) as db:
-        tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
-                  if row[0] not in human_records]
-        return " ".join(str(value) for table in tables for row in db.execute(f'SELECT * FROM "{table}"')
-                        for value in row if isinstance(value, str))
 
 
 def hidden(url, route):
@@ -192,8 +118,10 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     log = output.read_text()
     assert process.returncode == 0, errors
     assert "Traceback" not in errors, errors
-    assert [line.split(":")[0] for line in log.splitlines() if line.startswith("Step ")] == [
-        "Step 1", "Step 2", "Step 3", "Step 4"]
+    steps = [line.split(":")[0] for line in log.splitlines() if line.startswith("Step ")]
+    # Step 3 is the early warning when the board shows one before the stop (#60); the run's timing decides.
+    warned = "Step 3: Pusher P1 is still Running, and the early warning forecasts timeouts: Early warning · " in log
+    assert steps == [f"Step {n}" for n in range(1, 6 if warned else 5)], log
 
     # The four stations and the air line are on the live board, placed and named by the static area config.
     machines = {m["id"]: m for m in board["machines"]}
@@ -519,3 +447,32 @@ def test_the_narration_picks_the_deviation_to_announce_from_the_live_board_alone
     assert found["machine"]["name"] == "Case sealer S1"  # the earliest banded deviation on a Running station
     assert found["deviation"]["since"] == "2026-11-21T10:00:02+00:00"
     assert deviation_ahead({"pusher-sim": board["pusher-sim"]}) is None
+
+
+def test_the_narration_picks_the_early_warning_to_announce_from_the_live_board_alone():
+    """Found in the #60 rehearsal: the board showed an early warning before the first stop, but no story step said
+    so. The warning to announce is the earliest one on a station still Running, from the board at decision time."""
+    from embodiq.packaging_demo import warning_ahead
+
+    def warned(since):
+        return {"label": "Early warning · timeouts in ~3 h on the straight-line trend", "since": since}
+    board = {"pusher-sim": {"name": "Pusher P1", "reported_state": "Running",
+                            "early_warning": warned("2026-11-21T10:00:04+00:00")},
+             "sealer-sim": {"name": "Case sealer S1", "reported_state": "Running"},
+             "air-line-sim": {"name": "Air line", "reported_state": "Faulted",
+                              "early_warning": warned("2026-11-21T10:00:00+00:00")}}  # not Running
+    found = warning_ahead(board)
+    assert found["machine"]["name"] == "Pusher P1" and found["warning"]["since"] == "2026-11-21T10:00:04+00:00"
+    assert warning_ahead({"sealer-sim": board["sealer-sim"]}) is None
+
+
+def test_the_case_memory_line_ends_a_recurrence_with_one_full_stop(monkeypatch):
+    """Found in the #60 rehearsal: the recurrence text ends with its own full stop, and the line added another."""
+    from embodiq import packaging_demo
+    view = {"cases": [{"case": 1, "causes": ["Case sealer S1 · valve sticking"], "fix": "Cleaned the valve",
+                       "time_taken_minutes": 25}], "disagree": False, "counts": [], "similar_episodes": [],
+            "recurrence": {"text": "Same pattern returned 23 machine hours after case #1's fix: the fix may not have "
+                                   "held."}}
+    monkeypatch.setattr(packaging_demo, "request", lambda url, route: {"case_memory": view})
+    line = packaging_demo.case_memory_line("http://x", {"id": "i", "source": "sealer-sim"})
+    assert "held.." not in line and "the fix may not have held. Inferred from earlier episodes" in line
