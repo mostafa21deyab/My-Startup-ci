@@ -10,6 +10,7 @@ from .collector import collect
 from .dashboard import serve
 from .language import DEFAULT_LANGUAGE, LANGUAGES
 from .local_model import DEFAULT_MODEL, MODELS, profile, settings
+from .model_files import likely_causes_dir
 from .setup_model import MODELS_DIR, setup_model
 from .mqtt_recorder import HOST_ID, REORDER_TIMEOUT
 from .publish_gate import KINDS
@@ -89,9 +90,10 @@ def main():
     walkthrough.add_argument("--seed", type=int, help="With --packaging: seed for the run (default: the scenario's)")
     walkthrough.add_argument("--run-seconds", type=positive, default=60.0,
                              help="With --packaging: real seconds the scenario's machine time plays in (default 60)")
-    walkthrough.add_argument("--likely-causes-model", default="data/models/likely-causes",
+    walkthrough.add_argument("--likely-causes-model", default=str(likely_causes_dir()),
                              help="With --packaging: trained likely-causes model directory (default "
-                                  "data/models/likely-causes; make it with train-likely-causes)")
+                                  "EMBODIQ_LIKELY_CAUSES_DIR or data/models/likely-causes; make it with "
+                                  "train-likely-causes)")
     walkthrough.add_argument("--confidence-level", dest="confidence_level", type=float, default=0.9,
                              help="With --packaging: likely-causes confidence level setting (default 0.9). It is a "
                                   "target, not a measurement; the share measured on held-out generated incidents "
@@ -125,7 +127,7 @@ def main():
                        help="Case-memory generation seeds, comma separated (empty: skip)")
     seeds.add_argument("--cause-seeds", default=join(CAUSE_SEEDS),
                        help="Likely-causes training seeds, comma separated (empty: skip)")
-    seeds.add_argument("--likely-causes-model", default="data/models/likely-causes",
+    seeds.add_argument("--likely-causes-model", default=str(likely_causes_dir()),
                        help="Model for the early warning's likely-causes gate, as in the demo")
     seeds.add_argument("--no-tspulse", action="store_true", help="Bands only, even when TSPulse is set up")
     seeds.add_argument("--no-chronos", action="store_true", help="Straight-line trend only, even when Chronos is "
@@ -151,8 +153,9 @@ def main():
     rehearse.add_argument("--language", choices=LANGUAGES, default="de",
                           help="Site language (default de); the other language is worded on request")
     rehearse.add_argument("--seed", type=int, help="Seed for the run (default: the scenario's)")
-    rehearse.add_argument("--likely-causes-model", default="data/models/likely-causes",
-                          help="Trained likely-causes model directory (default data/models/likely-causes)")
+    rehearse.add_argument("--likely-causes-model", default=str(likely_causes_dir()),
+                          help="Trained likely-causes model directory (default EMBODIQ_LIKELY_CAUSES_DIR or "
+                               "data/models/likely-causes)")
     rehearse.add_argument("--tspulse-dir", help="TSPulse files (default: EMBODIQ_TSPULSE_DIR or data/models/tspulse-r1)")
     rehearse.add_argument("--chronos-dir", help="Chronos files (default: EMBODIQ_CHRONOS_DIR or "
                           "data/models/chronos-bolt-tiny)")

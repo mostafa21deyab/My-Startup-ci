@@ -58,6 +58,8 @@ One-time setup with the network on (sizes and the Ollama step in [docs/REHEARSAL
 5. Run `uv run python -m embodiq train-likely-causes`.
 6. Run `uv run python -m embodiq rehearse --check-only`.
 
+Model files live under `data/models/`. A git worktree without them reads the main checkout's copy. `EMBODIQ_TSPULSE_DIR`, `EMBODIQ_CHRONOS_DIR` and `EMBODIQ_LIKELY_CAUSES_DIR` move them.
+
 Before presenting offline, run `uv run python -m embodiq rehearse`: it blocks outbound network at OS level, plays the full story with the real local models and writes a pass/fail checklist. The presenter checklist is in [docs/REHEARSAL.md](docs/REHEARSAL.md).
 
 The separate-process commands below are useful when inspecting collection independently.
