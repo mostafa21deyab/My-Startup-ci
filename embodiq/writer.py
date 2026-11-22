@@ -15,7 +15,9 @@ fake in tests. Nothing here imports a model runtime, the truth store or the faul
    with the reason. The rejected text is kept only to score it.
 
 Steps and languages: safety steps are always shown only in the SOP's approved wording, word for word, in the SOP's
-language, never phrased by the model (spec story 33); the check rejects an answer that rewords or translates one.
+language, never written by the model (spec story 33). The model references each safety step by its ID only (the
+schema allows it no text there); code inserts the approved wording, as follow-up answers do (owner decision
+2026-11-22). The check still rejects an answer that rewords or translates one (a runtime that ignores the schema).
 Non-safety steps may be reworded (number-checked); when the viewer's language differs from the SOP's, the model
 phrases them in the viewer's language, keeping each step's numbers and units. A phrased step's meaning is not
 checked, only its numbers, units and IDs.
@@ -55,6 +57,7 @@ MESSAGES = {
         "sop": "the checklist does not name SOP {id}", "steps": "the steps are not the SOP's steps in order: {ids}",
         "safety": "safety steps not word for word as approved: {ids}",
         "kept": "steps phrased without the SOP's numbers and units: {ids}",
+        "empty": "steps without an instruction: {ids}",
         "malformed": "the answer is not JSON", "schema": "the answer does not have the four sections and the steps",
         "schema_section": "section {key} is not a list of cited lines",
         "schema_steps": "steps are not a list of step ids and instructions", "tool": "the answer asked for a tool",
@@ -64,7 +67,8 @@ MESSAGES = {
         "rejected": "The local model's text was rejected by the check ({reason})",
         "rejected_plain": "The local model's text was rejected by the check: {why}",
         "worded": "Worded by the local model {title} from the evidence pack. Code checked every number, unit, "
-                  "component, SOP, step and evidence ID against the pack, and the safety steps word for word.",
+                  "component, SOP, step and evidence ID against the pack. Code inserted the safety steps in the SOP's approved "
+                  "wording, word for word.",
         "worded_across": " Non-safety steps are phrased in English by the local model; safety steps are shown only in "
                          "the SOP's approved wording ({sop}), word for word.",
         "not_shown": "Written by a fixed template from the evidence pack. The text of the local model {title} is "
@@ -85,6 +89,7 @@ MESSAGES = {
         "steps": "die Schritte sind nicht die Schritte der SOP in Reihenfolge: {ids}",
         "safety": "Sicherheitsschritte nicht wörtlich wie freigegeben: {ids}",
         "kept": "Schritte ohne die Zahlen und Einheiten der SOP formuliert: {ids}",
+        "empty": "Schritte ohne Anweisung: {ids}",
         "malformed": "die Antwort ist kein JSON",
         "schema": "die Antwort hat nicht die vier Abschnitte und die Schritte",
         "schema_section": "Abschnitt {key} ist keine Liste belegter Zeilen",
@@ -95,8 +100,8 @@ MESSAGES = {
         "rejected": "Der Text des lokalen Modells wurde von der Prüfung abgelehnt ({reason})",
         "rejected_plain": "Der Text des lokalen Modells wurde von der Prüfung abgelehnt: {why}",
         "worded": "Vom lokalen Modell {title} aus dem Evidenzpaket formuliert. Der Code hat jede Zahl, Einheit, jedes "
-                  "Bauteil, jede SOP, jeden Schritt und jede Beleg-ID gegen das Evidenzpaket geprüft, die "
-                  "Sicherheitsschritte Wort für Wort.",
+                  "Bauteil, jede SOP, jeden Schritt und jede Beleg-ID gegen das Evidenzpaket geprüft. Die "
+                  "Sicherheitsschritte hat der Code im freigegebenen Wortlaut der SOP eingesetzt, Wort für Wort.",
         "worded_across": " Die übrigen Schritte hat das lokale Modell auf Deutsch formuliert; Sicherheitsschritte stehen "
                          "nur im freigegebenen Wortlaut der SOP ({sop}), Wort für Wort.",
         "not_shown": "Von einer festen Vorlage aus dem Evidenzpaket geschrieben. Der Text des lokalen Modells {title} "
@@ -125,13 +130,14 @@ Rules:
 8. Name components, SOPs and steps only by the IDs in the pack. Do not use hyphenated words other than those IDs.
 9. Never say {causal}, and never use arrows.
 Reply with the JSON object only."""
+SAFETY = ("Give each safety step (safety: true) by its id only, with an empty instruction \"\": code inserts its\n"
+          "   approved wording. Never write, copy, translate or reword a safety step.")
 STEPS = {
-    "same": "steps: every procedure step, in order, each with its id and its instruction copied word for word. Do not\n"
-            "   translate, shorten or merge steps. Safety steps must stay exactly as written.",
-    "across": "steps: every procedure step, in order, each with its id and its instruction. Copy each safety step\n"
-              "   (safety: true) word for word in the SOP's own language: never translate or reword it. The SOP is\n"
-              "   written in another language: write each other instruction in {language}, translated faithfully,\n"
-              "   keeping every number and unit exactly. Do not shorten, merge or leave out steps or warnings.",
+    "same": "steps: every procedure step, in order, each with its id. " + SAFETY + " Copy each other\n"
+            "   instruction word for word. Do not translate, shorten or merge steps.",
+    "across": "steps: every procedure step, in order, each with its id. " + SAFETY + " The SOP is written in\n"
+              "   another language: write each other instruction in {language}, translated faithfully, keeping every\n"
+              "   number and unit exactly. Do not shorten, merge or leave out steps or warnings.",
 }
 CAUSAL_WORDS = {"en": '"because", "caused", "due to", "root cause" or "diagnosis"',
                 "de": '"weil", "verursacht", "aufgrund", "wegen", "Grundursache" or "Diagnose" (nor "because", '
@@ -216,17 +222,24 @@ def _object(properties):
 
 
 def schema(pack):
-    """The answer's JSON schema for this pack: citations only from its evidence IDs, steps only its SOP step IDs."""
+    """The answer's JSON schema for this pack: citations only from its evidence IDs, steps only its SOP step IDs.
+    A safety step's instruction can only be empty: the model references it by ID, code inserts the wording."""
     ids = [e["id"] for e in pack["evidence"]]
     line = _object({"text": {"type": "string"},
                     "evidence": {"type": "array", "minItems": 1, "items": {"type": "integer", "enum": ids}}})
     lines = {"type": "array", "minItems": 1, "items": line}
-    steps = [s["id"] for s in (pack["procedure"] or {}).get("steps", [])]
-    step = _object({"id": {"type": "string", "enum": steps} if steps else {"type": "string"},
-                    "instruction": {"type": "string"}})
-    return _object({**{key: lines for key in KEYS.values()},
-                    "steps": {"type": "array", "items": step} if steps else {"type": "array", "items": step,
-                                                                           "maxItems": 0}})
+    sop = (pack["procedure"] or {}).get("steps", [])
+    safety, other = ([s["id"] for s in sop if bool(s["safety"]) is flag] for flag in (True, False))
+    branches = [_object({"id": {"type": "string", "enum": safety}, "instruction": {"type": "string", "const": ""}})
+                ] if safety else []
+    if other:
+        branches.append(_object({"id": {"type": "string", "enum": other}, "instruction": {"type": "string"}}))
+    if not branches:
+        step = _object({"id": {"type": "string"}, "instruction": {"type": "string"}})
+        return _object({**{key: lines for key in KEYS.values()}, "steps": {"type": "array", "items": step,
+                                                                          "maxItems": 0}})
+    items = branches[0] if len(branches) == 1 else {"anyOf": branches}
+    return _object({**{key: lines for key in KEYS.values()}, "steps": {"type": "array", "items": items}})
 
 
 # ---- From the answer to an explanation ----------------------------------------------------------------------------
@@ -260,7 +273,8 @@ def parse(content):
             raise Rejected("schema", "schema_section", key=key)
     steps = answer["steps"]
     if not isinstance(steps, list) or len(steps) > LIMITS["steps"] or not all(
-            isinstance(s, dict) and set(s) == {"id", "instruction"} and text(s["id"]) and text(s["instruction"])
+            isinstance(s, dict) and set(s) == {"id", "instruction"} and text(s["id"])
+            and isinstance(s["instruction"], str) and len(s["instruction"].strip()) <= LIMITS["text"]
             for s in steps):
         raise Rejected("schema", "schema_steps")
     return answer
@@ -273,8 +287,9 @@ def model_of(model):
 def assemble(answer, pack, model, language=DEFAULT_LANGUAGE):
     """The answer in the template's shape: the template's section ids and headings in `language` (code owns them),
     the model's lines, and its steps with the SOP's sections and safety marks. A step phrased in another language
-    than the SOP's is marked with its language. A safety step is shown as the model gave it: the check rejects any
-    that is not the approved wording."""
+    than the SOP's is marked with its language. Code inserts each safety step's approved wording, verbatim: the
+    model only names its ID. Text the model wrote there anyway, other than the approved wording, is kept as
+    `model_instruction` so the check rejects it."""
     base = template(pack, language)
     across = _across(pack, language)
     sop = {s["id"]: s for s in (pack["procedure"] or {}).get("steps", [])}
@@ -293,6 +308,10 @@ def assemble(answer, pack, model, language=DEFAULT_LANGUAGE):
                 approved = sop.get(s["id"], {})
                 step = {"id": s["id"], "section": approved.get("section"), "instruction": s["instruction"],
                         "safety": approved.get("safety", False)}
+                if step["safety"]:
+                    step["instruction"] = approved["instruction"]
+                    if s["instruction"].strip() and s["instruction"] != approved["instruction"]:
+                        step["model_instruction"] = s["instruction"]
                 if across and not step["safety"] and s["instruction"] != approved.get("instruction"):
                     step["language"] = language
                 mine["steps"].append(step)
@@ -413,9 +432,13 @@ def check(explanation, pack, language=DEFAULT_LANGUAGE):
         fail("steps", "steps", ids=", ".join(s["id"] for s in steps))
     by_id = {s["id"]: s for s in steps}
     changed = [s["id"] for s in sop if s["safety"] and (
-        s["id"] not in by_id or by_id[s["id"]]["instruction"] != s["instruction"])]
+        s["id"] not in by_id or by_id[s["id"]]["instruction"] != s["instruction"]
+        or "model_instruction" in by_id[s["id"]])]
     if changed:
         fail("safety_steps", "safety", ids=", ".join(changed))
+    empty = [s["id"] for s in steps if not s.get("safety") and not s["instruction"].strip()]
+    if empty:
+        fail("steps", "empty", ids=", ".join(empty))
     kept = [s["id"] for s in dropped if not s.get("safety")]
     if kept:
         fail("steps", "kept", ids=", ".join(kept))
