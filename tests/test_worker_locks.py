@@ -100,3 +100,26 @@ def test_the_early_warning_forecasts_and_names_causes_outside_its_write_transact
     evaluator = early_warning.Watcher(evidence, inferences, SlowForecaster(), likely_causes=SlowNamed("A"))
     writes, loops = run_beside_a_writer(evidence, inferences, evaluator, early_warning.CONSUMER, caplog)
     assert_no_lock_errors(writes, loops, caplog)
+
+
+def test_every_layer_runs_on_the_one_shared_worker():
+    """One wrapper (`embodiq.workers.Worker`) runs each layer's step loop: status, error and close are the same."""
+    from embodiq import baseline, case_memory, explanation, likely_causes, workers
+    for layer in (baseline.Monitor, tspulse.Monitor, case_memory.Worker, explanation.Worker, likely_causes.Worker):
+        assert issubclass(layer, workers.Worker), layer
+
+    class Runner:
+        steps = closed = 0
+
+        def step(self):
+            Runner.steps += 1
+
+        def close(self):
+            Runner.closed += 1
+    worker = workers.Worker("Test layer", "embodiq-test", Runner(), interval=0.01)
+    worker.thread.start()
+    deadline = time.monotonic() + 5
+    while Runner.steps < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    worker.close()
+    assert Runner.steps >= 2 and Runner.closed == 1 and worker.status()["state"] == "stopped"

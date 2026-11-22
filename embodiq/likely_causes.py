@@ -40,7 +40,7 @@ from pathlib import Path
 import pickle
 import random
 
-from . import unfamiliar
+from . import unfamiliar, workers
 from .known_causes import KNOWN_CAUSES
 from .inferences import InferenceStore, read_inferences
 from .packaging import PERIOD, PNEUMATIC, STATIONS, TIMEOUT_MS, TRANSFER_TIMEOUT, play
@@ -741,28 +741,12 @@ def _same_time(a, b):
     return one is not None and two is not None and abs((one - two).total_seconds()) <= 60
 
 
-class Worker:
-    """Runs a Namer on a server thread."""
+class Worker(workers.Worker):
+    """Runs a Namer on a server thread (`embodiq.workers.Worker`)."""
 
     def __init__(self, workflow, evidence_path, inference_path, model, interval=0.25):
-        # Open the inference store here, not on the thread: the baseline monitor opens it too, and two first opens
-        # at once can find it locked.
-        from .workers import Loop
-        self.namer, self.interval = Namer(workflow, evidence_path, inference_path, model), interval
-        # Any error in a step is logged and kept as this worker's status (`embodiq.workers`).
-        self.loop = Loop("Likely causes", "embodiq-likely-causes", self.namer.step, interval)
-        self.thread = self.loop.thread
-
-    @property
-    def error(self):
-        return self.loop.error
-
-    def status(self):
-        return self.loop.status()
-
-    def close(self):
-        self.loop.stop()
-        self.namer.close()
+        self.namer = Namer(workflow, evidence_path, inference_path, model)
+        super().__init__("Likely causes", "embodiq-likely-causes", self.namer, interval)
 
 
 # ---- Read API ----------------------------------------------------------------------------------------------------

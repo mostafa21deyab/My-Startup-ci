@@ -42,6 +42,7 @@ import math
 from pathlib import Path
 import random
 
+from . import workers
 from .baseline import healthy_bands
 from .known_causes import KNOWN_CAUSES
 from .inferences import InferenceStore, read_inferences
@@ -605,26 +606,12 @@ class Matcher:
         return None
 
 
-class Worker:
-    """Runs a Matcher on a server thread."""
+class Worker(workers.Worker):
+    """Runs a Matcher on a server thread (`embodiq.workers.Worker`)."""
 
     def __init__(self, workflow, evidence_path, inference_path, memory, interval=0.25):
-        from .workers import Loop
-        self.matcher, self.interval = Matcher(workflow, evidence_path, inference_path, memory), interval
-        # Any error in a step is logged and kept as this worker's status (`embodiq.workers`).
-        self.loop = Loop("Case memory", "embodiq-case-memory", self.matcher.step, interval)
-        self.thread = self.loop.thread
-
-    @property
-    def error(self):
-        return self.loop.error
-
-    def status(self):
-        return self.loop.status()
-
-    def close(self):
-        self.loop.stop()
-        self.matcher.close()
+        self.matcher = Matcher(workflow, evidence_path, inference_path, memory)
+        super().__init__("Case memory", "embodiq-case-memory", self.matcher, interval)
 
 
 # ---- Read API ----------------------------------------------------------------------------------------------------

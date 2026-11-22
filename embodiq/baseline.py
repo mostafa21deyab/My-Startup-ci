@@ -27,6 +27,7 @@ from pathlib import Path
 from .inferences import InferenceStore, read_inferences
 from .packaging import STATIONS, play
 from .store import connect_readonly, has_table, instant
+from .workers import Worker
 
 MODEL_ID = "healthy-bands"
 TITLE = "Healthy baseline · median ± 3·MAD bands"
@@ -182,30 +183,14 @@ def _payload(signal, band, speed, value, previous, observation_id):
             "last_observation_id": observation_id, **declared}
 
 
-class Monitor:
+class Monitor(Worker):
     """Runs an Evaluator (or another evaluator class with `step` and `close`) on a server thread, polling for new
-    observations."""
+    observations (`embodiq.workers.Worker`)."""
 
     def __init__(self, evidence_path, inference_path, baseline, interval=0.25, evaluator=None,
                  name="embodiq-baseline", label="Healthy baseline bands"):
-        from .workers import Loop
-        # Open the inference store here, not on the thread: other server threads (likely causes, TSPulse) open it
-        # too, and two first opens at once can find it locked.
-        self.evaluator, self.interval = (evaluator or Evaluator)(evidence_path, inference_path, baseline), interval
-        # Any error in a step is logged and kept as this worker's status (`embodiq.workers`).
-        self.loop = Loop(label, name, self.evaluator.step, interval, busy=bool)
-        self.thread = self.loop.thread
-
-    @property
-    def error(self):
-        return self.loop.error
-
-    def status(self):
-        return self.loop.status()
-
-    def close(self):
-        self.loop.stop()
-        self.evaluator.close()
+        self.evaluator = (evaluator or Evaluator)(evidence_path, inference_path, baseline)
+        super().__init__(label, name, self.evaluator, interval, busy=bool)
 
 
 def _number(value, unit):

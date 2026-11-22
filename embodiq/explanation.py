@@ -34,6 +34,7 @@ import json
 import os
 import re
 
+from . import workers
 from .baseline import DECIMALS, deviations_at
 from .inferences import consumer_state, evaluated_up_to, read_model
 from .language import DEFAULT_LANGUAGE, localize, unit
@@ -714,22 +715,9 @@ def planned_sop(catalog_path):
     return sop
 
 
-class Worker:
-    """Runs an Explainer on a server thread."""
+class Worker(workers.Worker):
+    """Runs an Explainer on a server thread (`embodiq.workers.Worker`)."""
 
     def __init__(self, explainer, interval=0.25):
-        from .workers import Loop
-        self.explainer, self.interval = explainer, interval
-        # Any error in a step is logged and kept as this worker's status (`embodiq.workers`).
-        self.loop = Loop("Incident explanation", "embodiq-explanations", self.explainer.step, interval)
-        self.thread = self.loop.thread
-
-    @property
-    def error(self):
-        return self.loop.error
-
-    def status(self):
-        return self.loop.status()
-
-    def close(self):
-        self.loop.stop()
+        self.explainer = explainer
+        super().__init__("Incident explanation", "embodiq-explanations", explainer, interval)
