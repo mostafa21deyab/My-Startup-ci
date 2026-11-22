@@ -117,8 +117,22 @@ def test_the_packaging_full_story_runs_every_model_layer_with_outbound_network_b
     with every layer on (bands, TSPulse, likely causes, early warning with Chronos, case memory, the incident
     explanation by the local model, the scorecard), every Python process started with the in-process guard. No
     connection left loopback. The guard does not cover Mosquitto (not Python); `embodiq rehearse` blocks at the OS
-    level."""
+    level.
+
+    Spec Seam 1, the no-cause similar episode: maintenance resolves the third stop (the sealer's first valve stop)
+    with no cause found, so the sealer's second valve stop shows it as a similar episode ("no cause found last
+    time"), never as a case match. (`test_packaging_demo`'s full story confirms that stop's cause instead: a case
+    match and a recurrence. In the full story only those two stops are close, so one run cannot show both.)"""
+    import re
     from test_model_explanation import worded
+    from test_packaging_demo import get as get_json, post as post_json
+
+    def until(text, seconds):
+        deadline = time.monotonic() + seconds
+        while text not in output.read_text():
+            assert process.poll() is None, output.read_text() + errors.read_text()
+            assert time.monotonic() < deadline, f'no {text!r} in time:\n' + output.read_text()
+            time.sleep(0.1)
 
     def respond(body, _):
         if body['max_tokens'] == 1:
@@ -133,7 +147,18 @@ def test_the_packaging_full_story_runs_every_model_layer_with_outbound_network_b
         with output.open('w') as out, errors.open('w') as err:
             process = subprocess.Popen([sys.executable, '-c', code], env=environment, stdout=out, stderr=err)
             try:
-                process.wait(timeout=420)
+                until('(3 of 6)', 240)
+                url = re.search(r'Live board: (http://127\.0\.0\.1:\d+)', output.read_text())[1]
+                faults = lambda: [i for i in reversed(get_json(url, '/api/incidents')['incidents'])  # noqa: E731
+                                  if i['kind'] == 'fault']
+                third = faults()[2]
+                post_json(url, f"/api/incidents/{third['id']}/transition", {
+                    'version': get_json(url, f"/api/incidents/{third['id']}")['version'], 'actor': 'Demo maintenance',
+                    'status': 'resolved', 'note': 'Restarted, no cause found'})
+                until('Run ended', 300)
+                sixth = faults()[5]
+                remembered = get_json(url, f"/api/incidents/{sixth['id']}")['case_memory']
+                process.wait(timeout=120)
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -150,3 +175,10 @@ def test_the_packaging_full_story_runs_every_model_layer_with_outbound_network_b
     assert stdout.count('written by the local model') >= 1
     assert any(body['max_tokens'] != 1 for body in requests), 'the local model was asked over loopback'
     assert log.read_text() == '', 'no outbound connection at runtime: ' + log.read_text()
+    # The no-cause similar episode, shown as specified: context, never a case match or a recurrence.
+    assert (third['source'], sixth['source']) == ('sealer-sim', 'sealer-sim')
+    assert [s['incident_id'] for s in remembered['similar_episodes']] == [third['id']], remembered
+    assert remembered['similar_episodes'][0]['resolution_note'] == 'Restarted, no cause found'
+    assert remembered['cases'] == [] and remembered['recurrence'] is None
+    assert ('Case memory: similar to an episode resolved with no cause found (Restarted, no cause found). Inferred '
+            'from earlier episodes, not a confirmed cause.') in stdout
