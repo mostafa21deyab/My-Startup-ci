@@ -34,6 +34,7 @@ import json
 import os
 import re
 
+from . import workers
 from .baseline import DECIMALS, deviations_at
 from .inferences import consumer_state, evaluated_up_to, read_model
 from .language import DEFAULT_LANGUAGE, localize, unit
@@ -186,15 +187,16 @@ def _deviation(deviation, evidence, machine, source):
 
 
 def _measured(measures):
-    """The model's measured held-out coverage (from its model card, on generated simulated incidents), or None."""
+    """The model's measured confidence level (held out, from its model card, on generated simulated incidents), or
+    None."""
     if not measures or not measures.get("incidents"):
         return None
-    n, level = measures["incidents"], measures.get("confidence_level", measures.get("coverage"))
-    low, high = measures.get("covered_ci") or wilson(round(measures["covered"] / 100 * n), n)
-    return {"confidence_level": level, "incidents": n, "covered": measures["covered"],
+    n, level = measures["incidents"], measures["confidence_level"]
+    low, high = measures.get("listed_ci") or wilson(round(measures["listed"] / 100 * n), n)
+    return {"confidence_level": level, "incidents": n, "listed": measures["listed"],
             "ci_low": low, "ci_high": high,
             "text": (f"measured on {n} held-out simulated incidents at {percent(level)}: "
-                     f"{measures['covered']:g}% listed the true known cause (95% CI {low:g}–{high:g}%)")}
+                     f"{measures['listed']:g}% listed the true known cause (95% CI {low:g}–{high:g}%)")}
 
 
 def _likely_causes(named, measures=None):
@@ -302,13 +304,14 @@ ALL_UNITS = {*UNITS, "Packungen/min"}
 CONFIGURED = {"en": "configured", "de": "eingestellt"}
 
 
-def _texts(value, key=""):
+def pack_texts(value, key=""):
+    """Every shown text in `value` (a pack or part of one): each "text" or "*_text" string, in order."""
     if isinstance(value, dict):
         for k, v in value.items():
-            yield from _texts(v, k)
+            yield from pack_texts(v, k)
     elif isinstance(value, list):
         for v in value:
-            yield from _texts(v, key)
+            yield from pack_texts(v, key)
     elif isinstance(value, str) and (key == "text" or key.endswith("_text")):
         yield value
 
@@ -331,11 +334,11 @@ def allowed(pack, language=DEFAULT_LANGUAGE):
                 *(w[key] for w in pack["where_to_fix"] for key in ("id", "name", "location", "machine")),
                 *(procedure.get(key) for key in ("id", "version", "title", "language") if procedure.get(key)),
                 *(s["id"] for s in steps), *(s["instruction"] for s in steps),
-                *(t for t in _texts(pack.get("forecast") or {}) if t),
-                *(t for t in _texts([pack.get("case_matches"), pack.get("similar_episodes")]) if t),
+                *(t for t in pack_texts(pack.get("forecast") or {}) if t),
+                *(t for t in pack_texts([pack.get("case_matches"), pack.get("similar_episodes")]) if t),
                 *((pack.get("unfamiliar_pattern") or {}).get(key) for key in ("label", "text") if pack.get(
                     "unfamiliar_pattern"))}
-    return {"numbers": {n for text in _texts(pack) for n in NUMBERS[language].findall(text)},
+    return {"numbers": {n for text in pack_texts(pack) for n in NUMBERS[language].findall(text)},
             "units": {unit(u, language) for u in units},
             "components": {w["id"] for w in pack["where_to_fix"]},
             "procedures": {procedure["id"]} if procedure else set(), "steps": {s["id"] for s in steps},
@@ -712,22 +715,9 @@ def planned_sop(catalog_path):
     return sop
 
 
-class Worker:
-    """Runs an Explainer on a server thread."""
+class Worker(workers.Worker):
+    """Runs an Explainer on a server thread (`embodiq.workers.Worker`)."""
 
     def __init__(self, explainer, interval=0.25):
-        from .workers import Loop
-        self.explainer, self.interval = explainer, interval
-        # Any error in a step is logged and kept as this worker's status (`embodiq.workers`).
-        self.loop = Loop("Incident explanation", "embodiq-explanations", self.explainer.step, interval)
-        self.thread = self.loop.thread
-
-    @property
-    def error(self):
-        return self.loop.error
-
-    def status(self):
-        return self.loop.status()
-
-    def close(self):
-        self.loop.stop()
+        self.explainer = explainer
+        super().__init__("Incident explanation", "embodiq-explanations", explainer, interval)

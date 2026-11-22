@@ -36,7 +36,29 @@ Open its printed URL. The command owns a real fictional simulator, collector and
 
 For the conveyor plus a fictional MQTT/Sparkplug B robot, run `uv run python -m embodiq demo --with-robot` (needs `mosquitto` installed). In about two minutes it shows both machines on one timeline, a robot fault next to a conveyor stop with the no-causal-link caveat, a robot-only gap, rebirth recovery, and held data arriving late after Embodiq restarts. See the [robot demo walkthrough and M4 learning note](docs/CONNECTIVITY-025.md).
 
-For the simulated packaging cell, run `uv run python -m embodiq demo --packaging` (needs `mosquitto`). It plays a seeded fault scenario: about 48 h of machine time in about 60 s, until the pusher reports fault 104 and opens an incident episode. Before the fault, the pusher tile shows a deviation from its healthy baseline (per-line-speed median ± 3·MAD bands, fitted from healthy runs; an inference stored in `inferences.sqlite`, not a reported state). Options: `--fault-scenario` (built in: `air-leak`, `healthy`; or a JSON file), `--seed`, `--run-seconds`. Injected faults go only to `truth.sqlite` in the demo directory, readable after the run ends. Before presenting offline, run `uv run python -m embodiq rehearse`: it checks every one-time setup piece (sizes and commands in [docs/REHEARSAL.md](docs/REHEARSAL.md)), blocks outbound network at OS level, plays the full story with the real local models and writes a pass/fail checklist.
+### Packaging cell demo (spec #43)
+
+`uv run python -m embodiq demo --packaging` plays the simulated packaging cell (infeed, pusher, case sealer, palletizer robot, shared air line; needs `mosquitto`). The default fault scenario is `full-story`: about 48 h of machine time in about 60 s, six stops on the pusher and the sealer, each its own fault 104 incident episode, covering all five causes (A fitting leak, B end sensor, C guide friction, D compressor drop, E valve sticking twice; E is never trained, so it shows as an unfamiliar pattern). Every model runs on this machine, with no internet (ADR 0005), and every model output is labelled an inference:
+
+- deviations from the healthy bands, with the TSPulse health score beside them;
+- an early warning: the straight-line trend is the headline, the Chronos forecast beside it as a comparison;
+- likely causes with their confidence level (setting) beside the measured value;
+- case memory (case matches, similar episodes, recurrences) once a confirmed cause is recorded;
+- the incident explanation and follow-up answers, by the template, or by the local model with `--live-investigation`;
+- the scorecard, after the run ends, scoring each injected fault against what was shown and against each simple baseline.
+
+Injected faults go only to `truth.sqlite` in the printed demo directory; nothing shows them while the run is live. A model that is not set up is switched off visibly and the run says which path ran. Options: `--fault-scenario` (built in: `full-story`, `air-leak`, `healthy`; or a JSON file), `--seed`, `--run-seconds`, `--likely-causes-model`, `--confidence-level`, `--warning-threshold`, `--language en|de`, `--live-investigation`.
+
+One-time setup with the network on (sizes and the Ollama step in [docs/REHEARSAL.md](docs/REHEARSAL.md)):
+
+1. Run `uv sync --group dev --group tspulse --group chronos`.
+2. Run `uv run python -m embodiq setup-model` (5.2 GB) and serve the model from Ollama.
+3. Run `uv run --group tspulse python -m embodiq setup-tspulse`.
+4. Run `uv run --group chronos python -m embodiq setup-chronos`.
+5. Run `uv run python -m embodiq train-likely-causes`.
+6. Run `uv run python -m embodiq rehearse --check-only`.
+
+Before presenting offline, run `uv run python -m embodiq rehearse`: it blocks outbound network at OS level, plays the full story with the real local models and writes a pass/fail checklist. The presenter checklist is in [docs/REHEARSAL.md](docs/REHEARSAL.md).
 
 The separate-process commands below are useful when inspecting collection independently.
 

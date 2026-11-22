@@ -17,6 +17,13 @@ class InvestigationFailure(ValueError):
     """Safe, application-owned error text; never a raw model output."""
 
 
+class QueueFull(WorkflowError):
+    """A run refused a queue place: `max_pending` runs are already queued or running."""
+
+    def __init__(self):
+        super().__init__('Investigation queue is full; try after active work finishes', 409)
+
+
 def object_schema(properties):
     return {'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False}
 
@@ -113,8 +120,9 @@ class Investigations:
         language, the site's default first): the site's, or the one a run request names (#59: one ~50 s request
         per run keeps 6 episodes on 2 slots inside the run deadline). A run that ends before the model answered
         records a labelled template fallback (`missed`). An explanation run claims its queue place only once the
-        episode's evidence pack exists; a refused claim also records a labelled fallback (`refused`). `provider`: the local model seam (any object with
-        `served_name`, `title` and `chat`, like `LocalModel`); default the configured local runtime."""
+        episode's evidence pack exists; a refused claim also records a labelled fallback (`missed`, "not asked").
+        `provider`: the local model seam (any object with `served_name`, `title` and `chat`, like `LocalModel`);
+        default the configured local runtime."""
         from .language import LANGUAGES
         self.workflow, self.explanations = workflow, explanations
         self.languages = tuple(languages or LANGUAGES)
@@ -252,25 +260,29 @@ class Investigations:
         run_id = str(uuid4())
         try:
             return self.claim(identifier, body, context, run_id)
-        except WorkflowError as error:
-            if self.explains(incident) and error.status == 409 and 'queue is full' in str(error):
-                self.refused(identifier, language, str(error), run_id)
+        except QueueFull as error:
+            if self.explains(incident):
+                self.missed(identifier, language, str(error), run_id, why='not_asked')
             raise
 
     def explains(self, incident):
         """Whether a run on this incident words its explanation (a fault incident episode, explanations on)."""
         return self.explanations and incident['kind'] == 'fault'
 
-    def refused(self, identifier, language, error, run_id):
-        """A rejected claim on an explanation run: the template, labelled as a fallback with the reason, never
-        unlabelled. A model-written text of the same evidence pack is kept. `run_id` is the id the refused run would
-        have had; no run row holds it."""
+    def missed(self, identifier, language, error, run_id, why=None):
+        """An explanation run that never got the model's text in `language`: its claim refused (queue full, `why`
+        "not_asked"; `run_id` is the id the refused run would have had, no run row holds it), or it failed before
+        its language was worded (deadline in the queue or in the request). The template is shown labelled as a
+        fallback with the reason (#59), never unlabelled. A model-written text of the same evidence pack, or this
+        run's own record, is kept."""
         from . import writer
         pack = self.workflow.evidence_pack_of(identifier)
-        record = self.workflow.explanation_record(identifier, language)
-        if pack is None or record and record['pack_id'] == pack['id'] and record['writer'] == 'model':
+        if pack is None:
             return
-        self.workflow.record_explanation(identifier, run_id, writer.missed(pack, self.provider, error, language))
+        record = self.workflow.explanation_record(identifier, language)
+        if record and record['pack_id'] == pack['id'] and (record.get('run_id') == run_id or record['writer'] == 'model'):
+            return
+        self.workflow.record_explanation(identifier, run_id, writer.missed(pack, self.provider, error, language, why))
 
     def claim(self, identifier, body, context, run_id):
         with self.lock:
@@ -287,7 +299,7 @@ class Investigations:
                 if any(row['incident_id'] == identifier for row in active):
                     raise WorkflowError('An investigation is already queued or running for this incident', 409)
                 if len(active) >= self.limits['max_pending']:
-                    raise WorkflowError('Investigation queue is full; try after active work finishes', 409)
+                    raise QueueFull()
                 if db.execute('SELECT version FROM incidents WHERE id=?', (identifier,)).fetchone()[0] != body['version']:
                     raise WorkflowError('Incident changed. Refresh and review before starting', 409)
                 db.execute('INSERT INTO investigation_runs(id,incident_id,provider,environment,model,status,created_at,context,constraints,activity) VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -395,17 +407,14 @@ class Investigations:
     def explain(self, run_id, context, deadline):
         """A run on a fault incident episode words its evidence pack into the incident explanation (#54): one
         schema-constrained request holding only the pack, no tool rounds (the pack already holds every fact it may
-        state). The writer checks the answer; any failure keeps the template, labelled with the reason. Waits for
-        the pack, which code builds once the episode's inputs have settled."""
+        state). The writer checks the answer; any failure keeps the template, labelled with the reason. The pack
+        exists: `start` claims no explanation run before it is built."""
         from . import writer
         from .explanation import score, template
         self.update(run_id, rounds=1)
-        while (pack := self.workflow.evidence_pack_of(context['id'])) is None:
-            if self.stopped.is_set():
-                return
-            if time.monotonic() >= deadline - self.limits['request_timeout'] / 3:
-                raise InvestigationFailure('No evidence pack was built for this incident episode in time')
-            time.sleep(.25)
+        pack = self.workflow.evidence_pack_of(context['id'])
+        if pack is None:  # never claimed so; a pack, once built, is kept
+            raise InvestigationFailure('No evidence pack for this incident episode')
         # One language per run (#59): the site's by default, or the one the viewer asked for.
         language = context.get('language') or self.languages[0]
         remaining = deadline - time.monotonic()
@@ -430,25 +439,10 @@ class Investigations:
         self.update(run_id, deadline=deadline, status='completed', finished_at=utc_now(), activity=encode(activity),
                     result=summary)
 
-    def missed(self, run_id, context, error):
-        """An explanation run that failed before its language was worded (deadline in the queue or in the request,
-        no slot): the template is shown labelled as a fallback with the reason (#59), not as if the model had not
-        been asked. An earlier model-written text of the same evidence pack is kept."""
-        if not (self.explanations and context['kind'] == 'fault') or self.stopped.is_set():
-            return
-        from . import writer
-        pack = self.workflow.evidence_pack_of(context['id'])
-        if pack is None:
-            return
-        language = context.get('language') or self.languages[0]
-        record = self.workflow.explanation_record(context['id'], language)
-        if record and record['pack_id'] == pack['id'] and (record.get('run_id') == run_id or record['writer'] == 'model'):
-            return
-        self.workflow.record_explanation(context['id'], run_id, writer.missed(pack, self.provider, error, language))
-
     def fail(self, run_id, context, error):
         self.update(run_id, status='failed', finished_at=utc_now(), error=error)
-        self.missed(run_id, context, error)
+        if self.explains(context) and not self.stopped.is_set():
+            self.missed(context['id'], context.get('language') or self.languages[0], error, run_id)
 
     def execute(self, run_id, context):
         deadline = time.monotonic() + self.limits['deadline_seconds']

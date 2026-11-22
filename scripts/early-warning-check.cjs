@@ -4,8 +4,9 @@
 const assert = require('node:assert/strict');
 const {guard} = require('./page-guard.cjs');
 const {run} = require('./check-runner.cjs');
-const LABEL = /^Early warning · timeouts likely in ~\d+(\.\d)? h, chance within 4 h: \d+%, within 8 h: \d+%$/;
-const DETAIL = /^Chronos median ~\d+(\.\d)? h \(10–90%: .+\) · straight-line trend over the last 4 h: ~\d+(\.\d)? h$/;
+// Owner decision Q3: the straight-line estimate is the headline; Chronos beside it, its chance marked not calibrated.
+const LABEL = /^Early warning · timeouts in ~\d+(\.\d)? h on the straight-line trend$/;
+const DETAIL = /^Straight-line trend over the last 4 h: ~\d+(\.\d)? h · beside it, for comparison: Chronos median ~\d+(\.\d)? h \(10–90%: .+\), chance within 4 h: \d+%, within 8 h: \d+% \(Chronos forecast, not calibrated\)$/;
 run(async (browser, [slowing, faulted, incident]) => {
   for (const viewport of [{width: 1440, height: 1000}, {width: 390, height: 844}]) {
     const page = await browser.newPage({viewport});
@@ -26,7 +27,7 @@ run(async (browser, [slowing, faulted, incident]) => {
     await card.waitFor();
     assert.match(await card.locator('.early-warning').innerText(), LABEL);
     assert.match(await card.getAttribute('title'), /^Inference: /);
-    assert.match(await page.locator('.data-availability').textContent(), /Early warning runs: 1 early warning · Chronos and straight-line trend/);
+    assert.match(await page.locator('.data-availability').textContent(), /Early warning runs: 1 early warning · straight-line trend and Chronos/);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no horizontal scroll');
 
     await page.goto(faulted + '/?view=incidents&event=' + encodeURIComponent(incident));
@@ -34,8 +35,10 @@ run(async (browser, [slowing, faulted, incident]) => {
     await section.waitFor();
     const text = await section.innerText();
     assert.match(text, /Early warning before this incident · /);
-    assert.match(text, /fake forecaster · \d+(\.\d)? h ahead · /);
     assert.match(text, /straight-line trend · \d+(\.\d)? h ahead · /);
+    assert.match(text, /fake forecaster · \d+(\.\d)? h ahead · /);
+    assert(text.indexOf('straight-line trend · ') < text.indexOf('fake forecaster · '), 'the straight line first');
+    assert.match(text, /Chronos forecast \(comparison\) · timeouts likely .*\(Chronos forecast, not calibrated\)/);
     assert.match(text, /Inference/);
     assert.match(text, /not a reported state/);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no horizontal scroll');

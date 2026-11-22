@@ -11,7 +11,7 @@ Read API for case memory (#58): `Workflow.confirmed_cause(incident_id)` (current
 
 import json
 
-from .fault_scenarios import KNOWN_CAUSES, PNEUMATIC
+from .known_causes import KNOWN_CAUSES, PNEUMATIC
 from .packaging import STATIONS
 from .store import utc_now
 

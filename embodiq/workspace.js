@@ -342,7 +342,8 @@ function caseMemorySection(item) {
   const recurrence = view.recurrence ? `<p class="recurrence">${escape(view.recurrence.text)}</p>` : '';
   const none = !view.cases.length && !view.similar_episodes.length ? `<p>${view.fingerprint ? 'No earlier episode on this station is close enough.' : 'No fingerprint: too few reports before this episode.'}</p>` : '';
   const backend = `<small class="case-backend">${escape(view.backend.title)}${view.fallback ? ' · fallback: ' + escape(view.fallback_reason || 'TSPulse not loaded') : ''}</small>`;
-  return `<section class="deviations case-memory"><div class="section-label"><h3>Case memory</h3>${badge('Inference','amber')}</div>${recurrence}${cases ? `<ul>${cases}</ul>` : ''}${counts}${similar ? `<ul>${similar}</ul>` : ''}${none}${backend}<p class="muted">${escape(view.label)}</p>${view.measured ? `<p class="measured-coverage muted">${escape(view.measured)}</p>` : ''}<p class="muted">Compared only with episodes the team had recorded before this one opened. Inferred from the evidence; not a confirmed cause.</p></section>`;
+  const below = view.below_level ? `<p class="below-level notice">${escape(view.below_level)}</p>` : '';
+  return `<section class="deviations case-memory"><div class="section-label"><h3>Case memory</h3>${badge('Inference','amber')}</div>${below}${recurrence}${cases ? `<ul>${cases}</ul>` : ''}${counts}${similar ? `<ul>${similar}</ul>` : ''}${none}${backend}<p class="muted">${escape(view.label)}</p>${view.measured ? `<p class="measured-coverage muted">${escape(view.measured)}</p>` : ''}<p class="muted">Compared only with episodes the team had recorded before this one opened. Inferred from the evidence; not a confirmed cause.</p></section>`;
 }
 function likelyCausesSection(item) {
   const named = item.likely_causes;

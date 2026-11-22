@@ -108,9 +108,9 @@ def test_training_generates_fits_calibrates_and_measures_held_out_confidence_lev
     assert held_out["confidence_level"] == 0.9 and held_out["incidents"] == split["test"]
     # Regression bound, not a quality claim: quality is measured and reported (scorecard, notes), never asserted.
     # This only catches a broken pipeline (far below what the same seed gave when written).
-    assert held_out["covered"] >= 80
+    assert held_out["listed"] >= 80
     assert held_out["single"] >= 50
-    assert model.held_out(0.95)["covered"] >= model.held_out(0.8)["covered"]
+    assert model.held_out(0.95)["listed"] >= model.held_out(0.8)["listed"]
 
 
 def test_each_fault_incident_episode_gets_likely_causes_stored_as_an_inference(tmp_path, model_dir):
@@ -202,10 +202,10 @@ def test_a_line_speed_with_no_healthy_reference_is_named_in_the_likely_causes_no
     assert healthy["reference_fallbacks"] == []
 
 
-class SwappedDiagnosis:
-    """Another diagnosis model behind the small interface (`embodiq.likely_causes.DiagnosisModel`): no card, no
-    sklearn, no conformal internals. It always names guide friction."""
-    id, version, title, confidence_level = "swapped-diagnosis", "s1", "Swapped diagnosis · fixed answer", 0.8
+class SwappedLikelyCauses:
+    """Another likely-causes model behind the small interface (`embodiq.likely_causes.LikelyCausesModel`): no
+    card, no sklearn, no conformal internals. It always names guide friction."""
+    id, version, title, confidence_level = "swapped-likely-causes", "s1", "Swapped likely causes · fixed answer", 0.8
 
     def name(self, history, source):
         from embodiq.likely_causes import SOURCES, cause_view
@@ -220,23 +220,23 @@ class SwappedDiagnosis:
         return {"confidence_level": confidence_level or self.confidence_level, "incidents": 0}
 
 
-def test_the_dashboard_takes_any_diagnosis_model_behind_the_small_interface(tmp_path):
+def test_the_dashboard_takes_any_likely_causes_model_behind_the_small_interface(tmp_path):
     evidence, workflow, inferences = tmp_path / "evidence.sqlite", tmp_path / "workflow.sqlite", tmp_path / "i.sqlite"
     record(evidence, load_scenario("air-leak"))
-    with application(evidence, workflow, inference_path=inferences, likely_causes=SwappedDiagnosis()) as url:
+    with application(evidence, workflow, inference_path=inferences, likely_causes=SwappedLikelyCauses()) as url:
         while post(url, "/api/incidents/sync", {"limit": 2000})["sync"]["more"]:
             pass
         incident = next(i for i in get(url)["incidents"] if i["kind"] == "fault")
         wait_for(lambda: get(url, f"/api/incidents/{incident['id']}")["likely_causes"])
         named = get(url, f"/api/incidents/{incident['id']}")["likely_causes"]
     assert [c["cause"] for c in named["causes"]] == ["C"] and named["confidence_level"] == 0.8
-    assert named["model"]["version"] == "s1" and named["inference"] == "Swapped diagnosis · fixed answer"
+    assert named["model"]["version"] == "s1" and named["inference"] == "Swapped likely causes · fixed answer"
     assert read_model(inferences, "likely-causes", "s1")["params"]["measures"]["confidence_level"] == 0.8
 
 
-class BrokenDiagnosis(SwappedDiagnosis):
+class BrokenLikelyCauses(SwappedLikelyCauses):
     def name(self, history, source):
-        raise RuntimeError("diagnosis model crashed")
+        raise RuntimeError("likely-causes model crashed")
 
 
 def test_a_model_worker_error_is_logged_and_shown_on_the_agents_api_and_the_scorecard(tmp_path, caplog):
@@ -244,7 +244,7 @@ def test_a_model_worker_error_is_logged_and_shown_on_the_agents_api_and_the_scor
     scenario = load_scenario("air-leak")
     with TruthStore(truth_path) as truth, application(
             evidence, workflow, inference_path=tmp_path / "i.sqlite", truth_path=truth_path,
-            likely_causes=BrokenDiagnosis()) as url:
+            likely_causes=BrokenLikelyCauses()) as url:
         run = truth.start_run(scenario, seed=1, run_seconds=60)
         record(evidence, scenario)
         while post(url, "/api/incidents/sync", {"limit": 2000})["sync"]["more"]:
@@ -257,14 +257,14 @@ def test_a_model_worker_error_is_logged_and_shown_on_the_agents_api_and_the_scor
         truth.end_run(run)
         card = get(url, "/api/scorecard")
         page = urlopen(url + "/scorecard").read().decode()
-    assert worker["worker"] == "Likely causes" and "diagnosis model crashed" in worker["error"]
+    assert worker["worker"] == "Likely causes" and "likely-causes model crashed" in worker["error"]
     assert worker["errors"] >= 1 and worker["since"]
-    assert any("Likely causes" in r.getMessage() and "diagnosis model crashed" in r.getMessage()
+    assert any("Likely causes" in r.getMessage() and "likely-causes model crashed" in r.getMessage()
                for r in caplog.records)  # one log line, with the traceback
     [section] = [s for s in card["sections"] if s["id"] == "model-workers"]
     rows = {row["worker"]: row for row in section["rows"]}
-    assert rows["Likely causes"]["state"] == "error" and "diagnosis model crashed" in rows["Likely causes"]["error"]
-    assert "Model workers" in page and "diagnosis model crashed" in page
+    assert rows["Likely causes"]["state"] == "error" and "likely-causes model crashed" in rows["Likely causes"]["error"]
+    assert "Model workers" in page and "likely-causes model crashed" in page
 
 
 def wait_for(check, seconds=30):
@@ -308,15 +308,15 @@ def test_the_scorecard_counts_listed_single_two_or_fewer_misses_and_unfamiliar_c
     assert measures["Two or fewer"] == round(100 * sum(1 <= n <= 2 for n in sizes) / len(trained), 1)
     held = LikelyCauses(model_dir).held_out()
     assert measures["Held-out incidents (measured)"] == held["incidents"]
-    assert measures["Held-out known cause listed (measured)"] == held["covered"]
-    low, high = held["covered_ci"]
+    assert measures["Held-out known cause listed (measured)"] == held["listed"]
+    low, high = held["listed_ci"]
     assert measures["Held-out known cause listed, 95% interval"] == f"{low:g}–{high:g}%"
     # Top pick (the most supported cause, listed first) is computed on the same held-out incidents, with its N.
     assert measures["Held-out top pick (measured)"] == held["top_pick"]
     assert measures["Held-out top pick, 95% interval"] == "{:g}–{:g}%".format(*held["top_pick_ci"])
     # The nearest-centroid baseline side by side: on this run's episodes and on the same held-out incidents.
     simple_held = LikelyCauses(model_dir).held_out_baseline()
-    for label, key in (("listed", "covered"), ("single cause", "single"), ("top pick", "top_pick")):
+    for label, key in (("listed", "listed"), ("single cause", "single"), ("top pick", "top_pick")):
         assert measures[f"Nearest-centroid baseline held-out {label}"] == simple_held[key]
         assert measures[f"Nearest-centroid baseline held-out {label}, 95% interval"] == "{:g}–{:g}%".format(
             *simple_held[f"{key}_ci"])
@@ -385,8 +385,8 @@ def test_the_setting_is_shown_beside_what_it_measured_on_held_out_generated_inci
     named, held = found[0]["likely_causes"], LikelyCauses(model_dir, 0.8).held_out()
     assert named["label"] == "Likely causes · confidence level 80% (setting)"
     assert named["measured"]["incidents"] == held["incidents"] > 200
-    assert named["measured"]["covered"] == held["covered"]
-    assert named["measured"]["text"].startswith(f"Measured {held['covered']:g}% on {held['incidents']} held-out "
+    assert named["measured"]["listed"] == held["listed"]
+    assert named["measured"]["text"].startswith(f"Measured {held['listed']:g}% on {held['incidents']} held-out "
                                                 "generated incidents (95% CI ")
     # The registered held-out measures are at the configured level, not the training default.
     stored = read_model(inferences, "likely-causes", named["model"]["version"])["params"]["measures"]
@@ -516,10 +516,30 @@ def test_a_nearest_centroid_baseline_is_scored_on_the_same_held_out_incidents_wi
     assert "nearest" in model.card["cause_baseline"]["rule"].lower()
     assert simple["incidents"] == held["incidents"]  # the same held-out incidents, the same played-run split
     assert simple["confidence_level"] == held["confidence_level"] == 0.9
-    for key in ("covered", "covered_ci", "single", "single_ci", "top_pick", "top_pick_ci"):
+    for key in ("listed", "listed_ci", "single", "single_ci", "top_pick", "top_pick_ci"):
         assert key in simple
     assert model.held_out_baseline(0.8)["confidence_level"] == 0.8
     # Live, the baseline's list is computed beside the model's for the scorecard; it never changes what is listed.
     found, _ = episodes(tmp_path, load_scenario("air-leak"), model_dir=model_dir)
     baseline = found[0]["likely_causes"]["baseline_causes"]
     assert set(baseline) == {"rule", "causes"} and all(c in "ABCD" for c in baseline["causes"])
+
+
+def test_the_view_names_the_setting_only_confidence_level_and_reads_payloads_stored_under_the_old_names():
+    """GLOSSARY: "coverage" is about collection, never this setting. The view carries no "coverage" key; a payload
+    stored before #52 (`coverage`, measured `covered`) still reads under the current names."""
+    from embodiq.likely_causes import likely_causes_view
+    old = {"id": 1, "incident_id": "i1", "started_at": "2026-11-20T00:00:00+00:00", "evidence": {},
+           "model": {"id": "likely-causes", "version": "v0"},
+           "payload": {"coverage": 0.9, "causes": [], "missing_sensors": [], "shared_with": [], "features": {},
+                       "measured": {"incidents": 200, "covered": 95.0, "covered_ci": [91.2, 97.3]}}}
+    view = likely_causes_view(old)
+    assert "coverage" not in view and view["confidence_level"] == 0.9
+    assert view["measured"]["listed"] == 95.0 and "covered" not in view["measured"]
+    assert view["measured"]["text"].startswith("Measured 95% on 200 held-out generated incidents (95% CI 91–97%)")
+
+
+def test_the_demo_takes_no_coverage_alias_for_the_confidence_level():
+    result = subprocess.run([sys.executable, "-m", "embodiq", "demo", "--packaging", "--coverage", "0.8"],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 2 and "unrecognized arguments: --coverage" in result.stderr

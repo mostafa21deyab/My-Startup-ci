@@ -50,3 +50,27 @@ class Loop:
         self.stopped.set()
         if self.thread.is_alive():
             self.thread.join(timeout=10)
+
+
+class Worker:
+    """One inference layer's `runner` (an object with `step()`, and `close()` when it holds files) run by a `Loop`
+    on its own server thread. `thread` is started by the server; `error` and `status()` feed /api/agents and the
+    scorecard; `close()` stops the loop, then closes the runner. Open the runner's stores before the thread starts:
+    two first opens of one inference store at once can find it locked."""
+
+    def __init__(self, label, name, runner, interval=0.25, busy=lambda result: False):
+        self.runner, self.interval = runner, interval
+        self.loop = Loop(label, name, runner.step, interval, busy)
+        self.thread = self.loop.thread
+
+    @property
+    def error(self):
+        return self.loop.error
+
+    def status(self):
+        return self.loop.status()
+
+    def close(self):
+        self.loop.stop()
+        if hasattr(self.runner, "close"):
+            self.runner.close()

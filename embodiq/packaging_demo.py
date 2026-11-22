@@ -127,7 +127,7 @@ def likely_causes_line(url, incident):
     hint = "".join(f" {sensor['text']}" for sensor in named.get("separating_sensors", ()))
     hint += "".join(f" {fallback['text']}" for fallback in named.get("reference_fallbacks", ()))
     measured = named.get("measured")
-    held = (f" Measured {measured['covered']:g}% on {measured['incidents']} held-out generated incidents."
+    held = (f" Measured {measured['listed']:g}% on {measured['incidents']} held-out generated incidents."
             if measured else "")
     return (f"  {station} · {named['label']}: {causes}.{hint}{held} "
             "An inference from the evidence, not a confirmed cause.")
@@ -153,7 +153,8 @@ def case_memory_line(url, incident):
     if not view:
         return None
     station = STATIONS_BY_SOURCE.get(incident["source"], incident["source"])
-    parts = [f"matches case #{c['case']} ({'; '.join(c['causes'])}; fix: {c['fix']}; "
+    parts = [f"case matches not shown: {view['below_level_short']}"] if view.get("below_level_short") else []
+    parts += [f"matches case #{c['case']} ({'; '.join(c['causes'])}; fix: {c['fix']}; "
              f"{c['time_taken_minutes']} min)" for c in view["cases"]]
     if view["disagree"]:
         parts.append("the close cases disagree: " + ", ".join(f"{c['name']} × {c['count']}" for c in view["counts"]))
@@ -230,9 +231,10 @@ async def narrate(url, events, until, wait, likely_causes=False, case_memory=Fal
             await until(warning_or_stopped, f"{label} Faulted with fault 104", seconds)
             if warned:
                 step += 1
+                # The straight-line headline, then Chronos beside it as a comparison (owner decision Q3).
                 print(f"Step {step}: {warned['machine']['name']} is still Running, and the early warning forecasts "
-                      f"timeouts: {warned['warning']['label']}. A forecast of its stroke times, not a reported "
-                      "state.", flush=True)
+                      f"timeouts: {warned['warning']['label']}. {warned['warning']['detail']}. A forecast of its "
+                      "stroke times, not a reported state.", flush=True)
             await until(lambda: all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources),
                         f"{label} Faulted with fault 104", seconds)
             around = [spec["source"] for other, spec in STATIONS.items() if other not in (*stations, "air-line")]
@@ -309,8 +311,13 @@ def case_memory_model(health):
         print(f"Case memory: {card['failed']['text']} → evidence-feature fallback. TSPulse held-out (measured, "
               f"threshold {card['failed']['threshold']:g}): {measured_text(card['failed']['measured'])}",
               flush=True)
-    print(f"Case memory on: {card['backend']['title']}. Distance threshold {card['threshold']:g} (calibrated "
-          f"setting: at most {card['level']:.0%} wrong case matches). {measured_text(card['measured'])}", flush=True)
+    if card.get("below_level"):
+        print(f"Case memory on: {card['backend']['title']}. {card['below_level']['text']} Distance threshold "
+              f"{card['threshold']:g} (setting). {measured_text(card['measured'])}", flush=True)
+    else:
+        print(f"Case memory on: {card['backend']['title']}. Distance threshold {card['threshold']:g} (calibrated "
+              f"setting: at most {card['level']:.0%} wrong case matches). {measured_text(card['measured'])}",
+              flush=True)
     return memory
 
 
@@ -402,7 +409,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
     named = None
     if likely_causes:
         from .likely_causes import LikelyCauses, ModelMissing
-        try:  # loaded once here; the server takes the model object (the diagnosis-model interface)
+        try:  # loaded once here; the server takes the model object (the likely-causes model interface)
             named = LikelyCauses(likely_causes["model"], likely_causes.get("confidence_level", 0.9))
         except ModelMissing as error:
             print(f"Likely causes off: {error}", flush=True)

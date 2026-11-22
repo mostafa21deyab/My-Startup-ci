@@ -7,6 +7,7 @@ from local files only and skip with the reason when absent.
 """
 
 from datetime import datetime, timezone
+import re
 from urllib.request import urlopen
 
 import pytest
@@ -284,16 +285,26 @@ def test_the_tile_and_the_overview_show_the_early_warning_with_both_estimates_as
 
     assert machine["reported_state"] == "Running"  # a warning is not a fault
     warning = machine["early_warning"]
-    assert warning["label"].startswith("Early warning · timeouts likely in ~")
-    assert "chance within 4 h: " in warning["label"] and "%, within 8 h: " in warning["label"]
-    assert warning["detail"].startswith("Chronos median ~") and "(10–90%: " in warning["detail"]
-    assert "straight-line trend over the last 4 h: ~" in warning["detail"]
-    assert warning["methods"] == ["fake forecaster", "straight-line trend"]
+    # Owner decision Q3: the straight-line estimate is the headline; Chronos is beside it, as a comparison.
+    assert re.fullmatch(r"Early warning · timeouts in ~[\d.]+ h on the straight-line trend", warning["label"])
+    assert warning["detail"].startswith("Straight-line trend over the last 4 h: ~")
+    assert " · beside it, for comparison: Chronos median ~" in warning["detail"] and "(10–90%: " in warning["detail"]
+    assert "chance within 4 h: " in warning["detail"] and "%, within 8 h: " in warning["detail"]
+    # Code owns the note beside every Chronos chance: its quantiles are not calibrated.
+    assert warning["detail"].endswith("% (Chronos forecast, not calibrated)")
+    assert warning["methods"] == ["straight-line trend", "fake forecaster"]
     assert "fake forecaster" in warning["inference"] and "not a reported state" in warning["inference"]
     [asset] = [a for a in overview["assets"] if a["source"] == PUSHER]
     assert asset["early_warning"]["label"] == warning["label"]
     assert overview["metrics"]["forecast"] == {"state": "warning", "warnings": 1,
-                                               "label": "1 early warning · Chronos and straight-line trend"}
+                                               "label": "1 early warning · straight-line trend and Chronos"}
+
+
+def test_the_chronos_not_calibrated_note_is_kept_in_german():
+    from embodiq.language import phrase
+    german, done = phrase("Chronos forecast (comparison) · timeouts likely in ~2.4 h, chance within 4 h: 62%, "
+                          "within 8 h: 81% (Chronos forecast, not calibrated)", "de")
+    assert done and german.endswith("innerhalb von 8 h: 81 % (Chronos-Prognose, nicht kalibriert)"), german
 
 
 def test_without_the_early_warning_the_forecast_stays_unavailable(tmp_path):
@@ -319,8 +330,46 @@ def test_an_incident_episode_shows_the_early_warning_it_had_and_how_far_ahead(tm
     assert view["state"] == "warned"
     leads = {w["method"]: w["lead_hours"] for w in view["warnings"]}
     assert set(leads) == {"fake forecaster", "straight-line trend"} and all(h > 0 for h in leads.values())
-    assert view["label"].startswith("Early warning before this incident · ")
-    assert all(w["label"].startswith("Early warning · ") for w in view["warnings"])
+    assert view["label"].startswith("Early warning before this incident · straight-line trend ")
+    assert [w["method"] for w in view["warnings"]] == ["straight-line trend", "fake forecaster"]
+    trend, chronos = view["warnings"]
+    assert re.fullmatch(r"Early warning · timeouts in ~[\d.]+ h on the straight-line trend", trend["label"])
+    assert chronos["label"].startswith("Chronos forecast (comparison) · timeouts likely ")
+    assert chronos["label"].endswith("% (Chronos forecast, not calibrated)")
+    assert view["detail"].startswith("Straight-line trend over the last 4 h: ")
+
+
+def warning(model_id, trend_hours=None, chronos=True):
+    """A stored early-warning inference of one method, as `warning_view` reads it."""
+    return {"id": 1, "source": PUSHER, "started_at": "2026-11-22T10:00:00+00:00",
+            "evidence": {"first_observation_id": 1, "last_observation_id": 9},
+            "model": {"id": model_id, "title": "Chronos-Bolt tiny" if model_id != early_warning.TREND_ID else
+                      early_warning.TREND_TITLE},
+            "payload": {"signal": "StrokeTime", "value": 900.0, "limit": 1000.0, "unit": "ms", "line_speed": 20.0,
+                        "threshold": 0.5, "first_machine_at": "2026-11-22T10:00:00+00:00", "horizon_hours": 8,
+                        "near_hours": 4, "trend_window_hours": 4, "trend_hours": trend_hours, "likely_causes": None,
+                        "sop": None, "forecaster": "Chronos-Bolt tiny",
+                        "chronos": {"median_hours": 2.4, "range_hours": [1.2, 3.6], "warn": True,
+                                    "chance": {"4": 0.62, "8": 0.81}} if chronos else None}}
+
+
+def test_a_chronos_only_warning_still_heads_with_the_straight_line_estimate():
+    """When only Chronos warns (the gate is unchanged, #62), the headline still gives the straight-line estimate
+    first and calls Chronos the comparison; its chance stays beside it, marked not calibrated."""
+    view = early_warning.warning_view([warning("chronos-bolt-tiny", trend_hours=None)])
+    assert view["label"] == ("Early warning · straight-line trend: not rising (no warning) · Chronos forecast warns "
+                             "(comparison, not calibrated)")
+    assert view["detail"] == ("Straight-line trend over the last 4 h: not rising · beside it, for comparison: "
+                              "Chronos median ~2.4 h (10–90%: 1.2 h to 3.6 h), chance within 4 h: 62%, within 8 h: "
+                              "81% (Chronos forecast, not calibrated)")
+    both = early_warning.warning_view([warning("chronos-bolt-tiny", 3.0), warning(early_warning.TREND_ID, 3.0)])
+    assert both["label"] == "Early warning · timeouts in ~3 h on the straight-line trend"
+    assert both["methods"] == ["straight-line trend", "Chronos-Bolt tiny"]
+    alone = early_warning.warning_view([warning(early_warning.TREND_ID, 3.0, chronos=False)])
+    assert alone["detail"] == "Straight-line trend over the last 4 h: ~3 h · beside it, for comparison: Chronos off"
+    from embodiq.language import phrase
+    for text in (view["label"], view["detail"], both["label"], alone["detail"]):
+        assert phrase(text, "de")[1], text
 
 
 def rise(cell, count, per_sample=30.0):

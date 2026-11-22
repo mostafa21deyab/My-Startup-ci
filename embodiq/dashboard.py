@@ -47,14 +47,14 @@ def evidence_id(identifier):
 def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, procedure_catalog=None,
                 investigation_config=None, live_areas=None, truth_path=None, baseline=None, inference_path=None,
                 likely_causes=None, health=None, early_warning=None, explanations=False, case_memory=None,
-                language=None):
+                language=None, provider=None):
     """`truth_path`: the packaging demo's injected-fault truth store. Only the scorecard reads it, and only after
     the run ended; until then /scorecard and /api/scorecard answer like an unknown route.
     `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
     `health`: a TSPulse health model (`embodiq.tspulse.Health`) to score new observations with on its own thread.
     Deviations and health scores go to the inference store at `inference_path` (default beside the evidence file).
-    `likely_causes`: a diagnosis model (any object with the `embodiq.likely_causes.DiagnosisModel` interface, as
-    `health=` takes a TSPulse model), or {"model": trained model directory, "confidence_level": 0.9} for the shipped
+    `likely_causes`: a likely-causes model (any object with the `embodiq.likely_causes.LikelyCausesModel`
+    interface, as `health=` takes a TSPulse model), or {"model": trained model directory, "confidence_level": 0.9} for the shipped
     one; it names the likely causes of each fault incident episode on a server thread (`embodiq.likely_causes`),
     stored in the same inference store. An
     unfamiliar pattern shows the approved generic first-checks SOP from the procedure catalog, when one applies.
@@ -68,7 +68,10 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     stations with the earlier ones on its station on a server thread: case matches, similar episodes, recurrence.
     `language`: the site's default language for the incident explanation ("en" or "de"; default "en", #55). Each
     viewer may switch in the workspace header (`?lang=` on the incident detail). An explanation run words this
-    language; another one only when a viewer asks (`language` in the run request, #59)."""
+    language; another one only when a viewer asks (`language` in the run request, #59).
+    `provider`: the local language model at the writer seam (any object with `served_name`, `title` and `chat`,
+    like `local_model.LocalModel` or a test fake), as `health=`, `early_warning=` and `likely_causes=` take theirs;
+    default: the runtime `investigation_config` names. Passing one turns the investigator on."""
     from .language import DEFAULT_LANGUAGE, LANGUAGES, NAMES
     site_language = language or DEFAULT_LANGUAGE
     if site_language not in LANGUAGES:
@@ -77,7 +80,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     inference_path = inference_path or str(path) + ".inferences.sqlite"
     workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
     from .agent import Investigations
-    investigations = Investigations(workflow, investigation_config, explanations=explanations, languages=languages)
+    investigations = Investigations(workflow, investigation_config, explanations=explanations, languages=languages,
+                                    provider=provider)
     from .watch import Watch
     watch = Watch(workflow, investigations)
     from .baseline import Monitor, deviations_at
@@ -88,8 +92,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     from .unfamiliar import first_checks
     namer = model = None
     if likely_causes:
-        # A diagnosis model object (`likely_causes.DiagnosisModel`), or {"model": dir, "confidence_level"} for the
-        # shipped one, loaded here.
+        # A likely-causes model object (`likely_causes.LikelyCausesModel`), or {"model": dir, "confidence_level"}
+        # for the shipped one, loaded here.
         model = likely_causes if hasattr(likely_causes, "name") else LikelyCauses(
             likely_causes["model"], likely_causes.get("confidence_level", DEFAULT_CONFIDENCE_LEVEL))
         namer = Worker(workflow, path, inference_path, model)

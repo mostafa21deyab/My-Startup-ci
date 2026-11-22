@@ -209,7 +209,7 @@ def likely_causes_section(run):
     shares and misses count the trained known causes only. The unfamiliar one (E) is never trained: it counts as an
     unfamiliar catch when flagged. A trained cause flagged unfamiliar is a false unfamiliar flag (and a miss).
     Held-out measures come from the model."""
-    from .fault_scenarios import KNOWN_CAUSES
+    from .known_causes import KNOWN_CAUSES
     from .inferences import read_model
     from .likely_causes import MODEL_ID, for_incident
     rows, named, unseen, unseen_views, centroids = [], [], [], [], []
@@ -219,18 +219,18 @@ def likely_causes_section(run):
         trained = KNOWN_CAUSES[fault["cause"]].trained
         flagged = bool(view and view["unfamiliar"] and view["unfamiliar"]["flag"])
         letters = [c["cause"] for c in view["causes"]] if view else None
-        covered = fault["cause"] in letters if view and trained else None
+        in_list = fault["cause"] in letters if view and trained else None
         centroid = (view.get("baseline_causes") or {}).get("causes") if view else None
-        centroid_covered = fault["cause"] in centroid if centroid is not None and trained else None
+        centroid_in_list = fault["cause"] in centroid if centroid is not None and trained else None
         if view and trained:
-            named.append((view, covered, flagged))
+            named.append((view, in_list, flagged))
             if centroid is not None:
-                centroids.append((centroid, centroid_covered))
+                centroids.append((centroid, centroid_in_list))
         elif view:
             unseen.append(flagged)
             unseen_views.append(view)
         result = (None if not view else ("Unfamiliar pattern caught" if flagged else "Named a known cause")
-                  if not trained else "Listed" if covered else "Flagged unfamiliar" if flagged else "Missed")
+                  if not trained else "Listed" if in_list else "Flagged unfamiliar" if flagged else "Missed")
         rows.append({"fault": fault["id"], "known_cause": fault["known_cause"],
                      "trained": "Yes" if trained else "No (unfamiliar)",
                      "incident_episode": incident["id"] if incident else None,
@@ -241,8 +241,8 @@ def likely_causes_section(run):
                      "baseline": None if not view else "Yes" if baseline_flag(view) else "No",
                      "result": result,
                      "centroid_causes": None if centroid is None else ", ".join(centroid) or "None (unfamiliar)",
-                     "centroid_result": None if centroid_covered is None else
-                     "Listed" if centroid_covered else "Missed"})
+                     "centroid_result": None if centroid_in_list is None else
+                     "Listed" if centroid_in_list else "Missed"})
     count = len(named)
     share = (lambda n: round(100 * n / count, 1)) if count else (lambda n: None)
     views = [v for v, *_ in named]
@@ -281,8 +281,8 @@ def likely_causes_section(run):
                          measure("Baseline: unfamiliar episodes given a known cause",
                                  sum(not baseline_flag(v) for v in unseen_views)),
                          measure("Held-out incidents (measured)", held.get("incidents")),
-                         measure("Held-out known cause listed (measured)", held.get("covered"), "%"),
-                         measure("Held-out known cause listed, 95% interval", span(held.get("covered_ci"))),
+                         measure("Held-out known cause listed (measured)", held.get("listed"), "%"),
+                         measure("Held-out known cause listed, 95% interval", span(held.get("listed_ci"))),
                          measure("Held-out single cause", held.get("single"), "%"),
                          measure("Held-out single cause, 95% interval", span(held.get("single_ci"))),
                          measure("Held-out two or fewer", held.get("two_or_fewer"), "%"),
@@ -303,7 +303,7 @@ def likely_causes_section(run):
                                  centroid_share(sum(len(c) == 1 for c, _ in centroids)), "%"),
                          measure("Nearest-centroid baseline misses", sum(not c for _, c in centroids)),
                          measure("Nearest-centroid baseline held-out incidents", centroid.get("incidents")),
-                         *(m for label, key in (("listed", "covered"), ("single cause", "single"),
+                         *(m for label, key in (("listed", "listed"), ("single cause", "single"),
                                                 ("top pick", "top_pick"))
                            for m in (measure(f"Nearest-centroid baseline held-out {label}", centroid.get(key), "%"),
                                      measure(f"Nearest-centroid baseline held-out {label}, 95% interval",
@@ -437,7 +437,7 @@ def writer_path(record):
         return "Template only · model not asked"
     if record["writer"] == "model":
         return "Local model"
-    if record["error"] and "queue is full" in record["error"]:
+    if record.get("missed") == "not_asked":
         return "Template fallback · model not asked (queue full)"
     return "Template fallback · model did not answer" if record["error"] else "Template fallback · rejected by the check"
 
@@ -555,6 +555,12 @@ def follow_up_section(run):
             "rows": rows}
 
 
+def case_memory_level(view):
+    """Whether the case memory that ran reached its wrong-match level on calibration (`case_memory.below_level`)."""
+    short = view.get("below_level_short")
+    return measure("Wrong-match level reached on calibration", f"No: {short}" if short else "Yes")
+
+
 def case_memory_section(run):
     """For each injected fault, the case match shown for its incident episode and whether the matched case's
     injected fault had the same cause (Hit), another cause (Wrong match), no match although an earlier episode on
@@ -627,6 +633,7 @@ def case_memory_section(run):
             "measures": [measure("Backend", view["backend"]["title"]), *fallback,
                          measure("Distance threshold (calibrated setting)", view["threshold"]),
                          measure("Wrong-match level (setting)", round(view["level"] * 100), "%"),
+                         case_memory_level(view),
                          measure("Recurrence window (setting)", view["recurrence_hours"], "h"),
                          measure("Incident episodes compared", len(results)),
                          measure("Hits", count(results, "Hit")),

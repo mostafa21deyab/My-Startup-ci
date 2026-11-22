@@ -268,17 +268,17 @@ def evaluate_likely_causes(seeds=CAUSE_SEEDS, incidents=CAUSE_INCIDENTS, log=Non
             model = LikelyCauses(out)
             per_seed.append({"seed": seed, "model": _cause_row(model.held_out()),
                              "baseline": _cause_row(model.held_out_baseline())})
-    summary = {side: {key: spread([r[side][key] for r in per_seed]) for key in ("covered", "single", "top_pick")}
+    summary = {side: {key: spread([r[side][key] for r in per_seed]) for key in ("listed", "single", "top_pick")}
                for side in ("model", "baseline")}
     wins = [f"{key}: baseline median {summary['baseline'][key]['median']}% vs model {summary['model'][key]['median']}%"
-            for key in ("covered", "single", "top_pick")
+            for key in ("listed", "single", "top_pick")
             if _better(summary["baseline"][key]["median"], summary["model"][key]["median"], True)]
     return {"seeds": list(seeds), "incidents": incidents, "per_seed": per_seed, "summary": summary,
             "baseline_wins": wins}
 
 
 def _cause_row(held):
-    return {key: held[key] for key in ("incidents", "covered", "covered_ci", "single", "single_ci", "top_pick",
+    return {key: held[key] for key in ("incidents", "listed", "listed_ci", "single", "single_ci", "top_pick",
                                        "top_pick_ci")}
 
 

@@ -3,7 +3,8 @@ checks the result against the pack before anyone sees it. In English or German (
 
 The model seam is any object with `served_name`, `title` and `chat(messages, *, timeout, schema, max_tokens)`
 returning {content, tool_calls, finish_reason}: a `LocalModel` (Gemma or Qwen on the local runtime, ADR 0005) or a
-fake in tests. Nothing here imports a model runtime, the truth store or the fault scenarios.
+fake in tests. Nothing here, directly or through what it imports, loads a model runtime, the truth store or the
+fault scenarios: known causes come from the known cause list (`embodiq.known_causes`).
 
 1. `prompt(pack, language)`: fixed instructions plus the pack's displayable facts in that language
    (`view(pack, language)`, from `language.localize`). Every value in the prompt is the localized pack's own value
@@ -27,41 +28,37 @@ import json
 import re
 import time
 
-from .explanation import (CAUSAL, SECTIONS, TOKENS, allowed, score, strip_literals, template, unsupported, _texts)
-from .language import DEFAULT_LANGUAGE, convert, localize, name
-from .likely_causes import KNOWN_CAUSES
+from . import answer_check
+from .answer_check import (Rejected, causal_word, evidence_problem, line_schema, measure_pairs, number_problems,
+                           object_schema, other_causes, pack_pairs, wrong_components)
+from .explanation import SECTIONS, TOKENS, allowed, score, strip_literals, template, unsupported
+from .language import DEFAULT_LANGUAGE, convert, localize
 from .local_model import LocalModelError
-from .machine_map import COMPONENTS
 
 MAX_TOKENS = 1600  # four short sections plus the SOP steps copied (German SOP text tokenizes long)
 KEYS = {"what-happened": "what_happened", "likely-causes": "likely_causes", "where-to-fix": "where_to_fix",
         "checklist": "checklist"}
 LIMITS = {"lines": 12, "evidence": 8, "text": 600, "steps": 20}
-MEASURES = {"en": re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(packs/min|ms|bar|%)(?![A-Za-z])"),
-            "de": re.compile(r"(?<![\d.,])(\d+(?:,\d+)?)\s*(Packungen/min|packs/min|ms|bar|%)(?![^\W\d_])")}
 INFERENCE = {"en": "not a confirmed cause", "de": "keine bestätigte Ursache"}
 INFERENCE_LINE = "An inference from the evidence, not a confirmed cause."
 PLAIN_WORD = re.compile(r"[a-zäöüß]+(?:-[a-zäöüß]+)+")
 
-MESSAGES = {
+# The writer's own messages, beside the shared check's (`answer_check.MESSAGES`).
+MESSAGES = {language: answer_check.MESSAGES[language] | own for language, own in {
     "en": {
         "checks": {"sections": "sections", "evidence_ids": "citations", "numbers_units_ids": "numbers, units and IDs",
                    "components": "components", "known_causes": "causes", "confidence_labelled": "confidence level",
                    "no_causal_wording": "wording", "sop": "SOP", "steps": "steps", "safety_steps": "safety steps"},
         "sections": "the four sections are not all there, in order",
-        "uncited": "{n} line(s) cite no evidence", "unknown_ids": "evidence IDs not in the pack: {ids}",
-        "not_in_pack": "not in the pack: {items}", "wrong_components": "components not in the pack: {ids}",
         "unnamed": "where to fix does not name {ids} with its location",
-        "other_cause": "names a cause the likely causes do not list: {names}",
-        "confidence": "likely causes must state word for word: {texts}", "causal": "causal wording: {word}",
+        "confidence": "likely causes must state word for word: {texts}",
         "sop": "the checklist does not name SOP {id}", "steps": "the steps are not the SOP's steps in order: {ids}",
         "safety": "safety steps not word for word as approved: {ids}",
         "kept": "steps phrased without the SOP's numbers and units: {ids}",
         "empty": "steps without an instruction: {ids}",
-        "malformed": "the answer is not JSON", "schema": "the answer does not have the four sections and the steps",
+        "schema": "the answer does not have the four sections and the steps",
         "schema_section": "section {key} is not a list of cited lines",
-        "schema_steps": "steps are not a list of step ids and instructions", "tool": "the answer asked for a tool",
-        "cut": "the answer was cut at the output limit",
+        "schema_steps": "steps are not a list of step ids and instructions",
         "did_not_answer": "The local model did not answer: {error}",
         "late": "The local model did not word this explanation in time: {error}",
         "not_asked": "The local model was not asked: {error}",
@@ -81,21 +78,16 @@ MESSAGES = {
                    "no_causal_wording": "Wortwahl", "sop": "SOP", "steps": "Schritte",
                    "safety_steps": "Sicherheitsschritte"},
         "sections": "die vier Abschnitte fehlen oder stehen nicht in der Reihenfolge",
-        "uncited": "{n} Zeile(n) ohne Beleg", "unknown_ids": "Beleg-IDs nicht im Evidenzpaket: {ids}",
-        "not_in_pack": "nicht im Evidenzpaket: {items}", "wrong_components": "Bauteile nicht im Evidenzpaket: {ids}",
         "unnamed": "Wo beheben nennt {ids} nicht mit Ort",
-        "other_cause": "nennt eine Ursache, die nicht unter den wahrscheinlichen Ursachen steht: {names}",
         "confidence": "die wahrscheinlichen Ursachen müssen wörtlich nennen: {texts}",
-        "causal": "kausale Wortwahl: {word}", "sop": "die Checkliste nennt die SOP {id} nicht",
+        "sop": "die Checkliste nennt die SOP {id} nicht",
         "steps": "die Schritte sind nicht die Schritte der SOP in Reihenfolge: {ids}",
         "safety": "Sicherheitsschritte nicht wörtlich wie freigegeben: {ids}",
         "kept": "Schritte ohne die Zahlen und Einheiten der SOP formuliert: {ids}",
         "empty": "Schritte ohne Anweisung: {ids}",
-        "malformed": "die Antwort ist kein JSON",
         "schema": "die Antwort hat nicht die vier Abschnitte und die Schritte",
         "schema_section": "Abschnitt {key} ist keine Liste belegter Zeilen",
         "schema_steps": "die Schritte sind keine Liste aus Schritt-IDs und Anweisungen",
-        "tool": "die Antwort fordert ein Werkzeug an", "cut": "die Antwort wurde an der Ausgabegrenze abgeschnitten",
         "did_not_answer": "Das lokale Modell hat nicht geantwortet: {error}",
         "late": "Das lokale Modell hat diese Erklärung nicht rechtzeitig formuliert: {error}",
         "not_asked": "Das lokale Modell wurde nicht gefragt: {error}",
@@ -109,7 +101,7 @@ MESSAGES = {
         "not_shown": "Von einer festen Vorlage aus dem Evidenzpaket geschrieben. Der Text des lokalen Modells {title} "
                      "wird nicht gezeigt: {reason}",
     },
-}
+}.items()}
 CHECKS = MESSAGES["en"]["checks"]
 
 INSTRUCTIONS = """You word an incident explanation for a maintenance team. The user message is an evidence pack
@@ -219,41 +211,25 @@ def prompt(pack, language=DEFAULT_LANGUAGE):
             {"role": "user", "content": json.dumps(view(pack, language), ensure_ascii=False, separators=(",", ":"))}]
 
 
-def _object(properties):
-    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
-
-
 def schema(pack):
     """The answer's JSON schema for this pack: citations only from its evidence IDs, steps only its SOP step IDs.
     A safety step's instruction can only be empty: the model references it by ID, code inserts the wording."""
-    ids = [e["id"] for e in pack["evidence"]]
-    line = _object({"text": {"type": "string"},
-                    "evidence": {"type": "array", "minItems": 1, "items": {"type": "integer", "enum": ids}}})
-    lines = {"type": "array", "minItems": 1, "items": line}
+    lines = {"type": "array", "minItems": 1, "items": line_schema(pack)}
     sop = (pack["procedure"] or {}).get("steps", [])
     safety, other = ([s["id"] for s in sop if bool(s["safety"]) is flag] for flag in (True, False))
-    branches = [_object({"id": {"type": "string", "enum": safety}, "instruction": {"type": "string", "const": ""}})
+    branches = [object_schema({"id": {"type": "string", "enum": safety}, "instruction": {"type": "string", "const": ""}})
                 ] if safety else []
     if other:
-        branches.append(_object({"id": {"type": "string", "enum": other}, "instruction": {"type": "string"}}))
+        branches.append(object_schema({"id": {"type": "string", "enum": other}, "instruction": {"type": "string"}}))
     if not branches:
-        step = _object({"id": {"type": "string"}, "instruction": {"type": "string"}})
-        return _object({**{key: lines for key in KEYS.values()}, "steps": {"type": "array", "items": step,
+        step = object_schema({"id": {"type": "string"}, "instruction": {"type": "string"}})
+        return object_schema({**{key: lines for key in KEYS.values()}, "steps": {"type": "array", "items": step,
                                                                           "maxItems": 0}})
     items = branches[0] if len(branches) == 1 else {"anyOf": branches}
-    return _object({**{key: lines for key in KEYS.values()}, "steps": {"type": "array", "items": items}})
+    return object_schema({**{key: lines for key in KEYS.values()}, "steps": {"type": "array", "items": items}})
 
 
 # ---- From the answer to an explanation ----------------------------------------------------------------------------
-
-class Rejected(ValueError):
-    def __init__(self, failed, message, **parts):
-        super().__init__(message)
-        self.failed, self.key, self.parts = failed, message, parts
-
-    def reason(self, language):
-        return _say(language, self.key, **self.parts)
-
 
 def parse(content):
     """The model's answer as a dict of the schema's shape, or Rejected."""
@@ -328,22 +304,6 @@ def assemble(answer, pack, model, language=DEFAULT_LANGUAGE):
 
 # ---- The check ----------------------------------------------------------------------------------------------------
 
-def _pairs(text, language=DEFAULT_LANGUAGE):
-    return {f"{number} {unit}".replace(" %", "%") for number, unit in MEASURES[language].findall(text)}
-
-
-def _pack_pairs(pack, language=DEFAULT_LANGUAGE):
-    return {pair for text in _texts(localize(pack, language)) for pair in _pairs(text, language)}
-
-
-def _failures(pack, language):
-    """Known causes' failure names in `language`, lower case: letter -> name."""
-    return {letter: name(cause.failure, language).lower() for letter, cause in KNOWN_CAUSES.items()}
-
-
-FAILURES = _failures(None, DEFAULT_LANGUAGE)  # English, for follow-up answers (#56)
-
-
 def check(explanation, pack, language=DEFAULT_LANGUAGE):
     """The hard rules an incident explanation in `language` must pass to be shown. Returns {passes, failures:
     [{check, detail}]}. The same rules in English and German; numbers, names and texts are compared in that
@@ -355,7 +315,8 @@ def check(explanation, pack, language=DEFAULT_LANGUAGE):
     confidence_labelled: the configured and the measured confidence level, each word for word. no_causal_wording.
     sop: the SOP named in the checklist. steps: every SOP step, in order; a step not word for word keeps the SOP
     step's numbers and units and adds none. safety_steps: word for word as approved, in the SOP's language, in
-    every viewer's language (never reworded or translated)."""
+    every viewer's language (never reworded or translated). The rules shared with follow-up answers are
+    `embodiq.answer_check`'s."""
     known = allowed(pack, language)
     shown = localize(pack, language)
     failures = []
@@ -374,17 +335,9 @@ def check(explanation, pack, language=DEFAULT_LANGUAGE):
 
     if [s["id"] for s in explanation["sections"]] != list(SECTIONS):
         fail("sections", "sections")
-    ids = {e["id"] for e in pack["evidence"]}
-    uncited = sum(not line["evidence"] for line in every)
-    unknown = sorted({i for line in every for i in line["evidence"] if i not in ids})
-    if uncited or unknown:
-        failures.append({"check": "evidence_ids", "detail": "; ".join(filter(None, [
-            uncited and _say(language, "uncited", n=uncited),
-            unknown and _say(language, "unknown_ids", ids=", ".join(map(str, unknown)))]))})
-    found = unsupported(text, pack, language, known)
-    pairs = sorted(pair for pair in _pairs(strip_literals(text, known["literals"]), language)
-                   - _pack_pairs(pack, language)
-                   if re.match(r"[\d.,]+", pair)[0] not in found)  # a wrong unit on a number the pack holds
+    if cites := evidence_problem(every, pack, MESSAGES[language]):
+        failures.append({"check": "evidence_ids", "detail": cites})
+    found, pairs = number_problems(text, pack, language, known)
     # A step not word for word: checked against its own SOP step (its numbers, in the viewer's format).
     dropped = []
     for step in reworded:
@@ -397,16 +350,15 @@ def check(explanation, pack, language=DEFAULT_LANGUAGE):
         # A plain hyphenated word in a phrased step ("hand-tight") is a word, not an ID: only lower-case letters.
         found += [t for t in unsupported(step["instruction"], pack, language, own)
                   if t not in found and not PLAIN_WORD.fullmatch(t)]
-        pairs += sorted(_pairs(step["instruction"], language) - _pairs(original, language) - _pack_pairs(
-            pack, language) - set(pairs))
+        pairs += sorted(measure_pairs(step["instruction"], language) - measure_pairs(original, language)
+                        - pack_pairs(pack, language) - set(pairs))
         if not (numbers <= set(TOKENS[language].findall(step["instruction"]))
-                and _pairs(original, language) <= _pairs(step["instruction"], language)):
+                and measure_pairs(original, language) <= measure_pairs(step["instruction"], language)):
             dropped.append(step)
     if found or pairs:
         fail("numbers_units_ids", "not_in_pack", items=", ".join(dict.fromkeys([*found, *pairs])))
     rest = strip_literals(" ".join([text, *(s["instruction"] for s in reworded)]), known["literals"]).lower()
-    wrong = sorted({cid for cid, cname, _ in COMPONENTS.values() if cid not in known["components"]
-                    and (cid.lower() in rest or name(cname, language).lower() in rest)})
+    wrong = wrong_components(rest, known, language)
     unnamed = [w["id"] for w in shown["where_to_fix"]
                if w["id"] not in section_text.get("where-to-fix", "")
                or w["location"] not in section_text.get("where-to-fix", "")]
@@ -414,9 +366,7 @@ def check(explanation, pack, language=DEFAULT_LANGUAGE):
         failures.append({"check": "components", "detail": "; ".join(filter(None, [
             wrong and _say(language, "wrong_components", ids=", ".join(wrong)),
             unnamed and _say(language, "unnamed", ids=", ".join(unnamed))]))})
-    listed = {c["failure"].lower() for c in (shown["likely_causes"] or {}).get("causes", [])}
-    other = sorted({failure for failure in _failures(pack, language).values() if failure not in listed
-                    and failure in rest})
+    other = other_causes(rest, shown["likely_causes"], language)
     if other:
         fail("known_causes", "other_cause", names=", ".join(other))
     likely = shown["likely_causes"]
@@ -425,9 +375,9 @@ def check(explanation, pack, language=DEFAULT_LANGUAGE):
         missing = [t for t in need if t not in section_text.get("likely-causes", "")]
         if missing:
             fail("confidence_labelled", "confidence", texts=" | ".join(missing))
-    causal = CAUSAL.search(" ".join(line["text"] for line in every))
+    causal = causal_word(" ".join(line["text"] for line in every))
     if causal:
-        fail("no_causal_wording", "causal", word=causal.group(0))
+        fail("no_causal_wording", "causal", word=causal)
     if procedure and procedure["id"] not in section_text.get("checklist", ""):
         fail("sop", "sop", id=procedure["id"])
     if [s["id"] for s in steps] != [s["id"] for s in sop]:
@@ -457,13 +407,20 @@ def fallback(pack, model, failed, reason, language=DEFAULT_LANGUAGE):
                     "notice": _say(language, "not_shown", title=who["title"], reason=reason[0].lower() + reason[1:])}
 
 
-def missed(pack, model, error, language=DEFAULT_LANGUAGE):
+MISSED = ("late", "not_asked", "did_not_answer")
+
+
+def missed(pack, model, error, language=DEFAULT_LANGUAGE, why=None):
     """The record of a run that ended before the model answered in `language` (deadline, stop), or never got a queue
     place (queue full, owner decision 2026-11-22): the template, labelled as a fallback saying so (#59), never shown
-    as if the model had not been asked."""
-    key = "late" if "deadline" in error.lower() else "not_asked" if "queue is full" in error else "did_not_answer"
+    as if the model had not been asked. `why` (one of MISSED) is the typed outcome, kept as the record's `missed`:
+    the caller says "not_asked" for a refused queue place; otherwise a deadline error is "late", any other
+    "did_not_answer"."""
+    key = why or ("late" if "deadline" in error.lower() else "did_not_answer")
+    if key not in MISSED:
+        raise ValueError(f"Unknown missed outcome {key!r}")
     return {"pack_id": pack["id"], "language": language, "model": model_of(model), "model_explanation": None,
-            "check": None, "score": None, "error": error, "writer": "template", "seconds": None,
+            "check": None, "score": None, "error": error, "writer": "template", "seconds": None, "missed": key,
             "explanation": fallback(pack, model, ["model_run"], _say(language, key, error=error), language)}
 
 
@@ -492,7 +449,7 @@ def write(pack, model, *, timeout, max_tokens=MAX_TOKENS, language=DEFAULT_LANGU
         answer = parse(reply["content"])
     except Rejected as rejected:
         return done(fallback(pack, model, [rejected.failed],
-                             _say(language, "rejected_plain", why=rejected.reason(language)), language))
+                             _say(language, "rejected_plain", why=rejected.reason(MESSAGES[language])), language))
     written = assemble(answer, pack, model, language)
     result = check(written, pack, language)
     record.update(model_explanation=written, check=result, score=score(written, pack, language))

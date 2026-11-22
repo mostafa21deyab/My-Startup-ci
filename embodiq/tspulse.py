@@ -23,12 +23,12 @@ from contextlib import closing
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 
 from .baseline import SPEED, Monitor as _Monitor, banded_signals, healthy_bands
 from .fault_scenarios import load_scenario
 from .inferences import InferenceStore, latest_inference
+from .model_files import Unavailable as _Unavailable, Weights
 from .packaging import STATIONS, play
 from .store import connect_readonly, has_table
 
@@ -45,12 +45,16 @@ LIMITS_FILE = "embodiq-healthy-limits.json"
 SETUP = "uv run --group tspulse python -m embodiq setup-tspulse"
 
 
-class Unavailable(Exception):
+class Unavailable(_Unavailable):
     """TSPulse cannot run here; the message says what is missing and how to set it up."""
 
 
+WEIGHTS = Weights("TSPulse", REPO, REVISION, FILES, "EMBODIQ_TSPULSE_DIR", "data/models/tspulse-r1", SETUP, "tspulse",
+                  Unavailable)
+
+
 def model_dir(directory=None):
-    return Path(directory or os.environ.get("EMBODIQ_TSPULSE_DIR") or "data/models/tspulse-r1")
+    return WEIGHTS.directory(directory)
 
 
 def channels():
@@ -65,21 +69,15 @@ class TSPulseScorer:
     """The real model at the seam, from local files only."""
 
     def __init__(self, directory=None):
-        directory = model_dir(directory)
-        for name, (size, _) in FILES.items():
-            path = directory / name
-            if not path.is_file() or path.stat().st_size != size:
-                raise Unavailable(f"TSPulse weights missing in {directory} ({name}); download them once: {SETUP}")
-        os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        directory = WEIGHTS.check(directory)
         try:
             import torch
             from tsfm_public.models.tspulse import TSPulseForReconstruction
         except ImportError as error:
-            raise Unavailable(f"TSPulse needs torch and granite-tsfm ({error.name} missing): "
-                              "uv sync --group dev --group tspulse") from None
+            raise WEIGHTS.missing_runtime(error, "granite-tsfm") from None
         self.torch = torch
         self.model = TSPulseForReconstruction.from_pretrained(str(directory), local_files_only=True).eval()
-        self.id, self.version = REPO, FILES["model.safetensors"][1][:12]
+        self.id, self.version = REPO, WEIGHTS.version
         self.title = "IBM granite TSPulse r1"
         self.registers = self.model.config.patch_register_tokens
         self.width = self.model.config.d_model
