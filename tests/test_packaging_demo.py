@@ -172,7 +172,7 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     assert "Pusher P1 · fitting leak" in [cause["name"] for cause in named["causes"]]
     assert "  Pusher P1 · Likely causes · confidence level 90% (setting): " in log
     measured = named["measured"]  # what the setting gave on held-out generated incidents, labelled apart
-    assert f" Measured {measured['covered']:g}% on {measured['incidents']} held-out generated incidents." in log
+    assert f" Measured {measured['listed']:g}% on {measured['incidents']} held-out generated incidents." in log
     assert "An inference from the evidence, not a confirmed cause." in log
     # The early warning says which path runs: Chronos beside the straight-line trend, or the trend alone.
     assert re.search(r"^Chronos early warning (on: Chronos-Bolt tiny|off, straight-line trend only: )", log, re.M)

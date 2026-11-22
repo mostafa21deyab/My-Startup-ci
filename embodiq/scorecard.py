@@ -219,18 +219,18 @@ def likely_causes_section(run):
         trained = KNOWN_CAUSES[fault["cause"]].trained
         flagged = bool(view and view["unfamiliar"] and view["unfamiliar"]["flag"])
         letters = [c["cause"] for c in view["causes"]] if view else None
-        covered = fault["cause"] in letters if view and trained else None
+        in_list = fault["cause"] in letters if view and trained else None
         centroid = (view.get("baseline_causes") or {}).get("causes") if view else None
-        centroid_covered = fault["cause"] in centroid if centroid is not None and trained else None
+        centroid_in_list = fault["cause"] in centroid if centroid is not None and trained else None
         if view and trained:
-            named.append((view, covered, flagged))
+            named.append((view, in_list, flagged))
             if centroid is not None:
-                centroids.append((centroid, centroid_covered))
+                centroids.append((centroid, centroid_in_list))
         elif view:
             unseen.append(flagged)
             unseen_views.append(view)
         result = (None if not view else ("Unfamiliar pattern caught" if flagged else "Named a known cause")
-                  if not trained else "Listed" if covered else "Flagged unfamiliar" if flagged else "Missed")
+                  if not trained else "Listed" if in_list else "Flagged unfamiliar" if flagged else "Missed")
         rows.append({"fault": fault["id"], "known_cause": fault["known_cause"],
                      "trained": "Yes" if trained else "No (unfamiliar)",
                      "incident_episode": incident["id"] if incident else None,
@@ -241,8 +241,8 @@ def likely_causes_section(run):
                      "baseline": None if not view else "Yes" if baseline_flag(view) else "No",
                      "result": result,
                      "centroid_causes": None if centroid is None else ", ".join(centroid) or "None (unfamiliar)",
-                     "centroid_result": None if centroid_covered is None else
-                     "Listed" if centroid_covered else "Missed"})
+                     "centroid_result": None if centroid_in_list is None else
+                     "Listed" if centroid_in_list else "Missed"})
     count = len(named)
     share = (lambda n: round(100 * n / count, 1)) if count else (lambda n: None)
     views = [v for v, *_ in named]
@@ -281,8 +281,8 @@ def likely_causes_section(run):
                          measure("Baseline: unfamiliar episodes given a known cause",
                                  sum(not baseline_flag(v) for v in unseen_views)),
                          measure("Held-out incidents (measured)", held.get("incidents")),
-                         measure("Held-out known cause listed (measured)", held.get("covered"), "%"),
-                         measure("Held-out known cause listed, 95% interval", span(held.get("covered_ci"))),
+                         measure("Held-out known cause listed (measured)", held.get("listed"), "%"),
+                         measure("Held-out known cause listed, 95% interval", span(held.get("listed_ci"))),
                          measure("Held-out single cause", held.get("single"), "%"),
                          measure("Held-out single cause, 95% interval", span(held.get("single_ci"))),
                          measure("Held-out two or fewer", held.get("two_or_fewer"), "%"),
@@ -303,7 +303,7 @@ def likely_causes_section(run):
                                  centroid_share(sum(len(c) == 1 for c, _ in centroids)), "%"),
                          measure("Nearest-centroid baseline misses", sum(not c for _, c in centroids)),
                          measure("Nearest-centroid baseline held-out incidents", centroid.get("incidents")),
-                         *(m for label, key in (("listed", "covered"), ("single cause", "single"),
+                         *(m for label, key in (("listed", "listed"), ("single cause", "single"),
                                                 ("top pick", "top_pick"))
                            for m in (measure(f"Nearest-centroid baseline held-out {label}", centroid.get(key), "%"),
                                      measure(f"Nearest-centroid baseline held-out {label}, 95% interval",

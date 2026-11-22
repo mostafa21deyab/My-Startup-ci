@@ -181,7 +181,7 @@ def _measured(measured, language):
     if language == "en":
         return measured["text"]
     return decimal(f"gemessen an {measured['incidents']} zurückgehaltenen simulierten Störungen bei "
-                   f"{measured['confidence_level']:.0%}: {measured['covered']:g}% enthielten die wahre bekannte "
+                   f"{measured['confidence_level']:.0%}: {measured['listed']:g}% enthielten die wahre bekannte "
                    f"Ursache (KI 95%: {measured['ci_low']:g}–{measured['ci_high']:g}%)", language)
 
 

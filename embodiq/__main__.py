@@ -92,7 +92,7 @@ def main():
     walkthrough.add_argument("--likely-causes-model", default="data/models/likely-causes",
                              help="With --packaging: trained likely-causes model directory (default "
                                   "data/models/likely-causes; make it with train-likely-causes)")
-    walkthrough.add_argument("--confidence-level", "--coverage", dest="confidence_level", type=float, default=0.9,
+    walkthrough.add_argument("--confidence-level", dest="confidence_level", type=float, default=0.9,
                              help="With --packaging: likely-causes confidence level setting (default 0.9). It is a "
                                   "target, not a measurement; the share measured on held-out generated incidents "
                                   "is shown beside it")

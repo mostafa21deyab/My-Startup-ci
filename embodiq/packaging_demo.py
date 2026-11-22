@@ -127,7 +127,7 @@ def likely_causes_line(url, incident):
     hint = "".join(f" {sensor['text']}" for sensor in named.get("separating_sensors", ()))
     hint += "".join(f" {fallback['text']}" for fallback in named.get("reference_fallbacks", ()))
     measured = named.get("measured")
-    held = (f" Measured {measured['covered']:g}% on {measured['incidents']} held-out generated incidents."
+    held = (f" Measured {measured['listed']:g}% on {measured['incidents']} held-out generated incidents."
             if measured else "")
     return (f"  {station} · {named['label']}: {causes}.{hint}{held} "
             "An inference from the evidence, not a confirmed cause.")

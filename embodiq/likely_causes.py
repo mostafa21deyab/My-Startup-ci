@@ -1,6 +1,6 @@
 """Likely causes: the short list of known causes the evidence supports for one fault incident episode. The
 confidence level is a setting: the share of incidents like the generated ones whose true cause the list should
-hold (conformal "coverage" target). What it actually held is measured on held-out generated incidents and always
+hold (the conformal target). What it actually held is measured on held-out generated incidents and always
 shown beside it, labelled apart. It is an inference, never an observation (ADR 0001).
 
 How it works:
@@ -369,7 +369,7 @@ class NearestCentroid:
 
 def nonconformity(probabilities):
     """Hinge nonconformity, 1 - p(cause), rounded to 0.01: near-certain incidents tie at 0, so a clear one is never
-    left with an empty list. Coarser scores keep conformal coverage valid (only more conservative)."""
+    left with an empty list. Coarser scores keep the conformal guarantee valid (only more conservative)."""
     import numpy as np
     return np.round(1 - probabilities, 2)
 
@@ -399,18 +399,18 @@ def measure(p_values, labels, confidence_level, flagged=None):
     sets[np.flatnonzero(empty), p_values[empty].argmax(axis=1)] = True
     sets[flagged] = False
     sizes = sets.sum(axis=1)
-    covered = sets[range(len(labels)), labels]
+    listed = sets[range(len(labels)), labels]
     # Top pick: the most supported cause (highest p-value), listed first. A flagged incident has none.
     top = (p_values.argmax(axis=1) == labels) & ~flagged
     n = len(labels)
     return {"confidence_level": round(confidence_level, 3), "incidents": n,
-            "covered": round(float(covered.mean()) * 100, 1), "covered_ci": unfamiliar.wilson(int(covered.sum()), n),
+            "listed": round(float(listed.mean()) * 100, 1), "listed_ci": unfamiliar.wilson(int(listed.sum()), n),
             "top_pick": round(float(top.mean()) * 100, 1), "top_pick_count": int(top.sum()),
             "top_pick_ci": unfamiliar.wilson(int(top.sum()), n),
             "single_ci": unfamiliar.wilson(int((sizes == 1).sum()), n),
             "single": round(float((sizes == 1).mean()) * 100, 1),
             "two_or_fewer": round(float(((sizes >= 1) & (sizes <= 2)).mean()) * 100, 1),
-            "filled": int(empty.sum()), "unfamiliar": int(flagged.sum()), "misses": int(n - covered.sum())}
+            "filled": int(empty.sum()), "unfamiliar": int(flagged.sum()), "misses": int(n - listed.sum())}
 
 
 def separation(X, y):
@@ -547,7 +547,7 @@ class LikelyCauses:
         held = self.held_out()
         # What the configured confidence level gave on this model's own held-out simulated incidents: measured,
         # never the same thing as the setting.
-        self.measured = {"incidents": held["incidents"], "covered": held["covered"], "covered_ci": held["covered_ci"]}
+        self.measured = {"incidents": held["incidents"], "listed": held["listed"], "listed_ci": held["listed_ci"]}
 
     title = TITLE
 
@@ -767,12 +767,12 @@ class Worker:
 
 def likely_causes_view(inference):
     """One likely-causes inference as shown. `unfamiliar` is the unfamiliar-pattern check (flag, label, text,
-    p-value); `separating_sensors` the missing-sensor hint. `coverage` repeats `confidence_level` (older name)."""
-    p = inference["payload"]
-    level = p.get("confidence_level", p.get("coverage"))
+    p-value); `separating_sensors` the missing-sensor hint."""
+    p = _stored(inference["payload"])
+    level = p["confidence_level"]
     separating = [s | {"text": separating_text(s)} for s in p.get("separating_sensors", ())]
     return {"id": inference["id"], "incident_id": inference["incident_id"], "confidence_level": level,
-            "coverage": level, "label": f"Likely causes · confidence level {level:.0%} (setting)",
+            "label": f"Likely causes · confidence level {level:.0%} (setting)",
             "measured": measured_view(level, p.get("measured")), "causes": p["causes"],
             "set_size": len(p["causes"]), "missing_sensors": p["missing_sensors"], "separating_sensors": separating,
             "unfamiliar": unfamiliar.view(p), "shared_with": p["shared_with"],
@@ -780,6 +780,19 @@ def likely_causes_view(inference):
             "reference_fallbacks": [f | {"text": reference_text(f)} for f in p.get("reference_fallbacks", ())],
             "features": p["features"], "inference": inference["model"].get("title") or inference["model"]["id"],
             "model": inference["model"], "evidence": inference["evidence"], "recorded_at": inference["started_at"]}
+
+
+# Payloads stored before #52 named the confidence level "coverage" and the measured share "covered"; read them
+# under the current names (never shown or written under the old ones).
+_OLD_NAMES = {"coverage": "confidence_level"}
+_OLD_MEASURED = {"covered": "listed", "covered_ci": "listed_ci"}
+
+
+def _stored(payload):
+    payload = {_OLD_NAMES.get(key, key): value for key, value in payload.items()}
+    if payload.get("measured"):
+        payload["measured"] = {_OLD_MEASURED.get(k, k): v for k, v in payload["measured"].items()}
+    return payload
 
 
 def reference_text(fallback):
@@ -793,9 +806,9 @@ def measured_view(level, measured):
     """The configured confidence level beside what it gave on held-out simulated incidents, labelled apart."""
     if not measured:
         return None
-    ci = measured.get("covered_ci")
+    ci = measured.get("listed_ci")
     band = f" (95% CI {ci[0]:.0f}–{ci[1]:.0f}%)" if ci else ""
-    return measured | {"text": f"Measured {measured['covered']:g}% on {measured['incidents']} held-out generated "
+    return measured | {"text": f"Measured {measured['listed']:g}% on {measured['incidents']} held-out generated "
                                f"incidents{band}: the share whose true known cause was listed at this setting. "
                                "Simulated incidents, not a real factory."}
 

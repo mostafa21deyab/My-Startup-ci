@@ -186,15 +186,16 @@ def _deviation(deviation, evidence, machine, source):
 
 
 def _measured(measures):
-    """The model's measured held-out coverage (from its model card, on generated simulated incidents), or None."""
+    """The model's measured confidence level (held out, from its model card, on generated simulated incidents), or
+    None."""
     if not measures or not measures.get("incidents"):
         return None
-    n, level = measures["incidents"], measures.get("confidence_level", measures.get("coverage"))
-    low, high = measures.get("covered_ci") or wilson(round(measures["covered"] / 100 * n), n)
-    return {"confidence_level": level, "incidents": n, "covered": measures["covered"],
+    n, level = measures["incidents"], measures["confidence_level"]
+    low, high = measures.get("listed_ci") or wilson(round(measures["listed"] / 100 * n), n)
+    return {"confidence_level": level, "incidents": n, "listed": measures["listed"],
             "ci_low": low, "ci_high": high,
             "text": (f"measured on {n} held-out simulated incidents at {percent(level)}: "
-                     f"{measures['covered']:g}% listed the true known cause (95% CI {low:g}–{high:g}%)")}
+                     f"{measures['listed']:g}% listed the true known cause (95% CI {low:g}–{high:g}%)")}
 
 
 def _likely_causes(named, measures=None):

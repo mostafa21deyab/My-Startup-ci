@@ -158,7 +158,7 @@ def test_an_air_leak_episode_gets_an_evidence_pack_and_a_template_explanation(tm
     # Configured and measured confidence are separate, each labelled as what it is.
     assert pack["likely_causes"]["configured_text"] == "configured: 90%"
     held = pack["likely_causes"]["measured"]
-    assert held["incidents"] == 240 and held["ci_low"] < held["covered"] < held["ci_high"]
+    assert held["incidents"] == 240 and held["ci_low"] < held["listed"] < held["ci_high"]
     assert held["text"].startswith("measured on 240 held-out simulated incidents at 90%: ")
     assert [c["cause"] for c in pack["likely_causes"]["causes"]] == ["A"]
     assert pack["where_to_fix"] == [{"cause": "A", "id": "P1-F2", "name": "fitting P1-F2",
