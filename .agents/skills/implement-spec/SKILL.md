@@ -34,6 +34,7 @@ Communication to and from subagents should be sparse. Communicate primarily thro
 
 5. Once an **implementer subagent** completes, merge its work to the integration branch with a **merger subagent**.
    - A merge is done only when the push's GitHub CI run is green: `gh run watch <run-id> --exit-status`. If it is red, fix, push and watch again.
+   - After a fix, rerun only the failed tests (`pytest --lf`). Run the full suite once before pushing.
    - To reproduce CI before pushing (Python 3.12, fresh venv, no model files), run `scripts/ci-local.sh`.
 
 6. If this changes the **frontier** of available tickets, kick off more **implementer subagents** to work on the new tickets. This allows for maximum concurrency.

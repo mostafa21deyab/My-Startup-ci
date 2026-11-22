@@ -29,6 +29,8 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]
+# `-m "not slow"` is the fast local lane; the default run and CI include slow tests.
+markers = ["slow: a demo end-to-end run against real processes (about a minute each)"]
 
 [tool.ruff.lint]
 # Instant checks only, no style rules: `uv run ruff check .` (also in CI and .githooks/pre-commit).

@@ -75,6 +75,7 @@ def hidden(url, route):
         return error.code, error.read().decode()
 
 
+@pytest.mark.slow
 def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_fault(tmp_path, model_dir):
     output = tmp_path / "demo.log"
     with output.open("w") as out:
@@ -313,6 +314,7 @@ def status(url, route, method="GET"):
         return error.code
 
 
+@pytest.mark.slow
 def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incident_episode(tmp_path, model_dir):
     output = tmp_path / "demo.log"
     with output.open("w") as out:

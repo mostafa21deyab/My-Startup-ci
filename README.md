@@ -112,6 +112,8 @@ uv run python -m pytest -q
 uv run python scripts/experiment.py
 ```
 
+For a fast local lane, skip the demo end-to-end runs with `uv run python -m pytest -q -m "not slow"`. The default run and CI include them. To match CI exactly (Python 3.12, fresh venv, no model files), run `scripts/ci-local.sh`.
+
 Instant checks (ruff with pyflakes rules, `node --check` on the browser JS) run first in CI. Run them with `scripts/quick-check.sh`. To run them before every commit, turn on the repo's hook once per clone:
 
 ```sh
