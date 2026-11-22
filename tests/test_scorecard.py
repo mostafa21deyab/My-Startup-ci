@@ -101,3 +101,17 @@ def test_an_air_line_fault_is_one_fault_detected_by_either_station_and_each_faul
     assert {m["label"]: m["value"] for m in section["measures"]} == {
         "Injected faults": 3, "Detected as an incident episode": 2, "Missed": 1,
         "Incident episodes with no injected fault": 0}
+
+
+def test_the_writer_section_counts_a_queue_full_refusal_as_not_asked_like_its_label():
+    """Found in the #60 rehearsal: the page labels a queue-full refusal "the local model was not asked", but the
+    scorecard counted it as "model did not answer". Each path is counted as the page labels it."""
+    from embodiq.scorecard import writer_path
+    refused = {"writer": "template", "error": "Investigation queue is full; try after active work finishes"}
+    late = {"writer": "template", "error": "Investigation deadline exceeded"}
+    rejected = {"writer": "template", "error": None}
+    assert writer_path(refused) == "Template fallback · model not asked (queue full)"
+    assert writer_path(late) == "Template fallback · model did not answer"
+    assert writer_path(rejected) == "Template fallback · rejected by the check"
+    assert writer_path({"writer": "model", "error": None}) == "Local model"
+    assert writer_path(None) == "Template only · model not asked"

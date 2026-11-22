@@ -429,6 +429,19 @@ def early_warning_section(run):
             "rows": rows}
 
 
+def writer_path(record):
+    """Which path showed an explanation, as the page labels it: the model's text, the template as a fallback (the
+    model's text rejected, the model asked but not answering in time, or the claim refused because the investigator
+    queue was full, labelled "not asked"), or the template alone (no run for that language)."""
+    if not record:
+        return "Template only · model not asked"
+    if record["writer"] == "model":
+        return "Local model"
+    if record["error"] and "queue is full" in record["error"]:
+        return "Template fallback · model not asked (queue full)"
+    return "Template fallback · model did not answer" if record["error"] else "Template fallback · rejected by the check"
+
+
 def writer_section(run):
     """The incident explanation of each fault incident episode: which path was shown (the local model's text, or
     the template as a fallback, or the template alone when the model was not asked), and the model's text and the
@@ -455,9 +468,7 @@ def writer_section(run):
         fallback = record and record["explanation"].get("fallback")
         rows.append({"fault": faults.get(incident["id"]), "machine": pack["machine"], "language": language,
                      "recorded_at": incident["recorded_at"],
-                     "path": ("Local model" if record and record["writer"] == "model" else
-                              "Template fallback · model did not answer" if record and record["error"] else
-                              "Template fallback · rejected by the check" if record else "Template only · model not asked"),
+                     "path": writer_path(record),
                      "reason": fallback and fallback["reason"], "model_score": scored(mine),
                      "template_score": scored(base), "seconds": record and record.get("seconds"),
                      "_scores": (mine and mine["passed"], base["passed"], base["total"])})
@@ -470,6 +481,8 @@ def writer_section(run):
         measure("Shown as written by the local model", sum(r["path"] == "Local model" for r in rows)),
         measure("Template fallbacks · rejected by the check", sum(r["path"].endswith("rejected by the check") for r in rows)),
         measure("Template fallbacks · model did not answer", sum(r["path"].endswith("did not answer") for r in rows)),
+        measure("Template fallbacks · model not asked (queue full)",
+                sum(r["path"].endswith("(queue full)") for r in rows)),
         measure("Template only · model not asked", sum(r["path"].startswith("Template only") for r in rows)),
         measure("Checks met · local model text",
                 f"{sum(r['_scores'][0] for r in answered)} of {sum(r['_scores'][2] for r in answered)}"
