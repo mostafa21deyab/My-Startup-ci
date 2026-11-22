@@ -203,7 +203,7 @@ GAP_LABELS = {"robot_death": "Robot collection gap: reports unavailable (robot d
                                            "stopped without recording a stop; not a robot event)"}
 COLLECTOR_DETAIL = {
     "collector_interrupted": "Embodiq's own broker connection was lost; the robot may have kept reporting. "
-                             "This is not robot offline.",
+                             "This is Embodiq not listening, not a robot state.",
     "collector_stopped": "Embodiq was stopped; the robot may have kept reporting. Reports it held and sent "
                          "later arrive late and do not fill this gap.",
     "collector_stop_unrecorded": "Embodiq's previous session ended without recording a stop (for example a "

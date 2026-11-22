@@ -278,7 +278,7 @@ class Recorder:
             for node in self.nodes.values():
                 node.forget_hole()
             self.diagnostic(kinds.HOST_INTERRUPTED, "Embodiq lost its broker connection and stopped listening. "
-                            "This is a collector interruption, not robot offline.", reason=reason)
+                            "This is a collector interruption (Embodiq not listening), not a robot state.", reason=reason)
 
     def stopped(self):
         with self.lock:

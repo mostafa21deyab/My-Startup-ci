@@ -343,7 +343,7 @@ function caseMemorySection(item) {
   const none = !view.cases.length && !view.similar_episodes.length ? `<p>${view.fingerprint ? 'No earlier episode on this station is close enough.' : 'No fingerprint: too few reports before this episode.'}</p>` : '';
   const backend = `<small class="case-backend">${escape(view.backend.title)}${view.fallback ? ' · fallback: ' + escape(view.fallback_reason || 'TSPulse not loaded') : ''}</small>`;
   const below = view.below_level ? `<p class="below-level notice">${escape(view.below_level)}</p>` : '';
-  return `<section class="deviations case-memory"><div class="section-label"><h3>Case memory</h3>${badge('Inference','amber')}</div>${below}${recurrence}${cases ? `<ul>${cases}</ul>` : ''}${counts}${similar ? `<ul>${similar}</ul>` : ''}${none}${backend}<p class="muted">${escape(view.label)}</p>${view.measured ? `<p class="measured-coverage muted">${escape(view.measured)}</p>` : ''}<p class="muted">Compared only with episodes the team had recorded before this one opened. Inferred from the evidence; not a confirmed cause.</p></section>`;
+  return `<section class="deviations case-memory"><div class="section-label"><h3>Case memory</h3>${badge('Inference','amber')}</div>${below}${recurrence}${cases ? `<ul>${cases}</ul>` : ''}${counts}${similar ? `<ul>${similar}</ul>` : ''}${none}${backend}<p class="muted">${escape(view.label)}</p>${view.measured ? `<p class="measured-confidence muted">${escape(view.measured)}</p>` : ''}<p class="muted">Compared only with episodes the team had recorded before this one opened. Inferred from the evidence; not a confirmed cause.</p></section>`;
 }
 function likelyCausesSection(item) {
   const named = item.likely_causes;
@@ -357,7 +357,7 @@ function likelyCausesSection(item) {
   const causes = named.causes.length ? `<ul>${named.causes.map(c => `<li><p>${escape(c.name)}</p><small title="Conformal p-value: how typical this evidence is of the incidents of that known cause the model was calibrated on. Not the chance that this is the cause.">conformal p-value ${escape(c.p_value)} (not the chance this is the cause)${c.below_level ? ' · the most supported cause; below the confidence level' : ''}${c.shared ? ' · one shared cause for ' + c.stations.map(escape).join(' and ') : ''}</small></li>`).join('')}</ul>` : '<p>No known cause reaches this confidence level.</p>';
   const missing = named.missing_sensors.length ? `<p class="muted">Not reported here: ${named.missing_sensors.map(escape).join(', ')}. Named from the other signals.</p>` : '';
   const separating = (named.separating_sensors || []).map(s => `<p class="separating-sensor">${escape(s.text)}</p>`).join('');
-  const measured = named.measured ? `<p class="measured-coverage muted">${escape(named.measured.text)}</p>` : '';
+  const measured = named.measured ? `<p class="measured-confidence muted">${escape(named.measured.text)}</p>` : '';
   return `<section class="deviations likely-causes"><div class="section-label"><h3>${escape(named.label)}</h3>${badge('Inference','amber')}</div>${measured}${causes}${separating}${missing}<p class="muted">${escape(named.inference)} · reports #${named.evidence.first_observation_id}–#${named.evidence.last_observation_id}. Inferred from the evidence; not a confirmed cause.</p></section>`;
 }
 function renderInvestigation(item, full) {

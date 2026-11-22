@@ -259,7 +259,7 @@ def test_our_broker_disconnect_is_a_collector_interruption_not_robot_offline(tmp
     assert found == [HOST_CONNECTED, ROBOT_BIRTH, HOST_INTERRUPTED, HOST_CONNECTED]
     [gap] = data["robot_coverage"]["gaps"]
     assert gap["scope"] == "collector" and gap["cause"] == "collector_interrupted"
-    assert "not robot offline" in gap["detail"] and not gap["open"]
+    assert "not a robot state" in gap["detail"] and not gap["open"]
     assert gap["edge_node"] is None
 
 

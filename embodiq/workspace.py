@@ -34,7 +34,7 @@ def recorded_workspace(evidence):
                                "title": f"{row['signal']} report requires quality review",
                                "recorded_at": row["received_at"], "evidence_ids": [row["id"]],
                                "summary": "A missing, bad or uncertain report cannot establish usable machine state.",
-                               "explanation": "Reported quality is source evidence, not a physical-cause diagnosis.",
+                               "explanation": "Reported quality is source evidence, not proof of a physical cause.",
                                "missing": "A usable report is needed for this signal."})
             if (row["signal"] == "FaultCode" and type(value) is int and value > 0
                     and row["status_code"] is not None and row["status_code"] >> 30 == 0):
