@@ -14,8 +14,9 @@ from embodiq.robot_store import (DATA_WITHOUT_BIRTH, HOST_CONNECTED, HOST_INTERR
 from embodiq.simulator import NAMESPACE
 from embodiq.store import Store
 from test_dashboard import dashboard
-from test_robot_reports import (HOST, ROBOT, broker, embodiq, evidence, free_port, publish_as_robot, robot, running,
-                                start_broker, wait_until)  # noqa: F401  (broker is a fixture)
+from test_robot_reports import broker  # noqa: F401 (broker is a fixture)
+from test_robot_reports import (HOST, ROBOT, embodiq, evidence, free_port, publish_as_robot, robot, running,
+                                start_broker, wait_until)
 
 
 def recorder(path, broker_address, *args):

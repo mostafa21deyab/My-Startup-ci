@@ -15,7 +15,7 @@ from embodiq.simulator import conveyor
 from embodiq.simulator import NAMESPACE
 from embodiq.store import Store
 from test_dashboard import dashboard
-from test_observations import endpoint, eventually
+from test_observations import endpoint, eventually  # noqa: F401 (endpoint is a fixture)
 
 
 def read_live(url):

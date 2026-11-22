@@ -339,7 +339,7 @@ def test_no_layer_that_words_or_names_an_episode_loads_the_fault_scenarios_or_th
 def test_the_pack_holds_case_memory_as_known_when_the_episode_opened(tmp_path):
     """Case memory fills the pack's case-match slot: only cases confirmed before the episode opened, from evidence
     up to its fault report. A later correction of that case, or the reports after the fault, change nothing."""
-    from test_case_memory import Recording, VALVE, valve_sticking
+    from test_case_memory import Recording, valve_sticking
     from embodiq.case_memory import FeatureBackend, calibrate
     from embodiq.packaging import TRANSFER_TIMEOUT
     memory = calibrate(FeatureBackend())

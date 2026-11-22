@@ -4,7 +4,6 @@ episodes Embodiq opened (measured values only)."""
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-import pytest
 
 from embodiq.fault_scenarios import load_scenario
 from embodiq.store import Store, utc_now

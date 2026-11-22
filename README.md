@@ -110,6 +110,12 @@ uv run python -m pytest -q
 uv run python scripts/experiment.py
 ```
 
+Instant checks (ruff with pyflakes rules, `node --check` on the browser JS) run first in CI. Run them with `scripts/quick-check.sh`. To run them before every commit, turn on the repo's hook once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
 The automated two-minute experiment uses separate simulator and collector processes and a fresh database under `data/experiments/`. It stops the simulator around 40 seconds, restarts around 45 seconds, then restarts the collector around 85 seconds. It verifies no invented observations during detected downtime, recovery, retained evidence, and scripted fault reports. A timestamped `summary.json`, database, and process logs remain for review. It selects an unused local port and stops its processes at the end. The test suite also uses real OPC UA connections on temporary ports.
 
 To examine an experiment in the dashboard, pass its database path:

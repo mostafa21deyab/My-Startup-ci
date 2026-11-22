@@ -48,7 +48,6 @@ def test_watch_is_explicit_defaults_off_and_detects_without_browser_or_provider(
 
 @pytest.mark.parametrize("failure", ["runtime_error", "invalid_citation"])
 def test_automatic_attempt_is_facts_first_once_and_budget_survives_failure_and_restart(tmp_path, failure):
-    import json
     from threading import Event
     from urllib.error import HTTPError
     import pytest
@@ -148,7 +147,6 @@ async def test_real_collected_fault_to_report_checklist_team_recovery_and_reopen
     from test_checklists import catalog_file
     from test_observations import eventually
     from test_investigation_transport import interruptible_link
-    from urllib.parse import urlsplit
     # Use an owned real OPC transport, with a cuttable network boundary.
     upstream_port = unused_tcp_port
     endpoint = f'opc.tcp://127.0.0.1:{upstream_port}/embodiq/'
@@ -289,7 +287,6 @@ def test_automatic_active_run_is_interrupted_on_shutdown_and_not_retried(tmp_pat
     def respond(body, number):
         entered.set()
         release.wait(4)
-        import json
         return 200, message(final_report(manifest(body)))
     with closing(Store(path)) as store, provider(respond) as (config, requests):
         report(store, 0)
