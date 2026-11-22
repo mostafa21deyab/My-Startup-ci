@@ -15,7 +15,7 @@ import pytest
 
 from embodiq import follow_up
 from embodiq.fault_scenarios import load_scenario
-from embodiq.local_model import LocalModelError
+from conftest import FakeChatModel
 from test_agent_runs import completion
 from test_evidence_browser import playwright, run_check
 from test_incident_explanation import explained
@@ -49,22 +49,14 @@ def grounded(question, view):
     return {"status": "not_in_evidence", "lines": [], "steps": []}
 
 
-class Fake:
-    """A fake local model at the seam (the same `chat` a LocalModel offers): it answers each request with
-    `answer(question, view)`, the view being the prompt's JSON (question and evidence pack)."""
-    served_name, title = "fake-writer", "Fake local model (tests)"
+class Fake(FakeChatModel):
+    """The shared fake local model (`conftest.FakeChatModel`) answering follow-ups: `answer(question, view)`."""
 
     def __init__(self, answer=grounded, error=None):
-        self.answer, self.error, self.requests = answer, error, []
+        super().__init__(answer, error)
 
-    def chat(self, messages, *, timeout, tools=None, schema=None, max_tokens=2400):
-        self.requests.append({"messages": messages, "tools": tools, "schema": schema, "max_tokens": max_tokens})
-        if self.error:
-            raise LocalModelError(self.error)
-        view = json.loads(messages[-1]["content"])
-        result = self.answer(view["question"], view)
-        return {"content": result if isinstance(result, str) else json.dumps(result), "tool_calls": [],
-                "finish_reason": "stop"}
+    def reply(self, view):
+        return self.answer(view["question"], view)
 
 
 def said(shown):

@@ -14,6 +14,7 @@ from embodiq import language, writer
 from embodiq.explanation import score, template
 from embodiq.fault_scenarios import load_scenario
 from embodiq.language import localize
+from conftest import FakeChatModel
 from test_model_explanation import air_leak, model_dir, worded_de  # noqa: F401  (module fixtures)
 
 
@@ -69,19 +70,7 @@ def test_the_check_applies_in_german(air_leak):
 
 # ---- The writer in German, at the fake local model seam ------------------------------------------------------------
 
-class Fake:
-    """A fake local model at the writer seam: it answers each request with `answer(view)`."""
-    served_name, title = "fake-writer", "Fake local model (tests)"
-
-    def __init__(self, answer):
-        self.answer, self.requests, self.schemas = answer, [], []
-
-    def chat(self, messages, *, timeout, tools=None, schema=None, max_tokens=2400):
-        self.requests.append(messages)
-        self.schemas.append(schema)
-        answer = self.answer(json.loads(messages[-1]["content"]))
-        return {"content": answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False),
-                "tool_calls": [], "finish_reason": "stop"}
+Fake = FakeChatModel  # the shared fake local model at the writer seam
 
 
 def test_a_correct_german_answer_is_shown_labelled_as_model_written(air_leak):
@@ -95,7 +84,7 @@ def test_a_correct_german_answer_is_shown_labelled_as_model_written(air_leak):
     assert [s["heading"] for s in shown["sections"]] == [s["heading"] for s in template(air_leak, "de")["sections"]]
     assert shown["notice"].startswith("Vom lokalen Modell Fake local model (tests) aus dem Evidenzpaket formuliert.")
     # The prompt asked for German and gave the German texts to copy, with the decimal comma.
-    system, user = model.requests[0]
+    system, user = model.requests[0]["messages"]
     assert "German" in system["content"] and "decimal comma" in system["content"]
     assert "eingestellt: 90 %" in user["content"] and "Verschraubung P1-F2" in user["content"]
     assert record["score"]["passes"], record["score"]
@@ -207,7 +196,7 @@ def test_the_german_prompt_holds_only_the_evidence_pack_in_german(air_leak):
     shown = localize(air_leak, "de")
     assert json.dumps(air_leak, sort_keys=True) == before, "localize does not change the pack"
     # Every value in the German prompt is the German pack's value at the same place.
-    view = json.loads(model.requests[0][1]["content"])
+    view = json.loads(model.requests[0]["messages"][1]["content"])
     for path, value in leaves(view):
         assert at(shown, path) == value, path
     # The German pack is the same pack: same places, same values, only the shown words and number formats differ.
@@ -218,7 +207,7 @@ def test_the_german_prompt_holds_only_the_evidence_pack_in_german(air_leak):
     assert shown["id"] == air_leak["id"] and shown["evidence"][0]["id"] == air_leak["evidence"][0]["id"]
     # No injected fault, scenario or truth: language.py reads nothing but the pack.
     scenario = load_scenario("air-leak")
-    prompt = json.dumps(model.requests[0], ensure_ascii=False)
+    prompt = json.dumps(model.requests[0]["messages"], ensure_ascii=False)
     assert scenario["name"] not in prompt and scenario["title"] not in prompt
     imported = {node.module for node in ast.walk(ast.parse(Path(language.__file__).read_text()))
                 if isinstance(node, ast.ImportFrom)} | {alias.name for node in ast.walk(ast.parse(
@@ -267,7 +256,7 @@ def test_an_english_viewer_gets_non_safety_steps_in_english_and_safety_steps_onl
         else:
             assert step["instruction"] == TRANSLATED[step["id"]] and step["language"] == "en"
     assert "safety steps are shown only in the SOP's approved wording (de)" in shown["notice"]
-    request = model.requests[0][0]["content"]
+    request = model.requests[0]["messages"][0]["content"]
     assert "in English, translated faithfully" in request and "safety step (safety: true) by its id only" in request
     assert record["score"]["passes"], record["score"]
 
@@ -408,7 +397,7 @@ def test_code_inserts_each_safety_step_in_the_approved_wording_the_model_referen
             assert "language" not in step and step["instruction"].startswith("SICHERHEIT")
     assert record["score"]["passes"], record["score"]
     # The request tells the model to reference safety steps by ID only, never to write them.
-    request = model.requests[0]
+    request = model.requests[0]["messages"]
     assert "by its id only" in request[0]["content"]
     assert "Copy each safety step" not in request[0]["content"]
     # The answer schema leaves no room for safety-step text: a safety step's instruction can only be empty.

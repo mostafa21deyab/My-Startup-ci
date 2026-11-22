@@ -18,9 +18,9 @@ from embodiq.explanation import score, template
 from embodiq.language import localize
 from embodiq.fault_scenarios import load_scenario
 from embodiq.likely_causes import train
-from embodiq.local_model import LocalModelError
 from embodiq.packaging_demo import workspace
 from embodiq.truth import read_run
+from conftest import FakeChatModel
 from test_agent_runs import completion, provider, wait_run
 from test_evidence_browser import playwright, run_check
 from test_incident_explanation import ENDPOINTS, explained
@@ -109,21 +109,11 @@ def in_german(messages):
     return "German sentences" in messages[0]["content"]
 
 
-class Fake:
-    """A fake local model at the writer seam (the same `chat` a LocalModel offers): it answers each request with
-    `answer(view)`, the view being the evidence pack the prompt holds."""
-    served_name, title = "fake-writer", "Fake local model (tests)"
+class Fake(FakeChatModel):
+    """The shared fake local model (`conftest.FakeChatModel`) wording the evidence pack, `worded` by default."""
 
     def __init__(self, answer=worded, error=None):
-        self.answer, self.error, self.requests = answer, error, []
-
-    def chat(self, messages, *, timeout, tools=None, schema=None, max_tokens=2400):
-        self.requests.append({"messages": messages, "tools": tools, "schema": schema, "max_tokens": max_tokens})
-        if self.error:
-            raise LocalModelError(self.error)
-        answer = self.answer(json.loads(messages[-1]["content"]))
-        return {"content": answer if isinstance(answer, str) else json.dumps(answer), "tool_calls": [],
-                "finish_reason": "stop"}
+        super().__init__(answer, error)
 
 
 def text(explanation):
