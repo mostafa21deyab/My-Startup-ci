@@ -143,6 +143,24 @@ def main():
                                         "(35 MB, pinned revision; needs the chronos dependency group)")
     chronos_setup.add_argument("--models-dir", help="Where the Chronos files are kept "
                                "(default: EMBODIQ_CHRONOS_DIR or data/models/chronos-bolt-tiny)")
+    rehearse = commands.add_parser("rehearse", help="Full-story offline rehearsal (#60): checks every one-time setup "
+                                   "piece, blocks outbound network at OS level (macOS sandbox-exec), plays the full "
+                                   "story with the real local models and writes a pass/fail checklist and a log")
+    rehearse.add_argument("--out", help="Rehearsal directory (default data/rehearsals/<time>)")
+    rehearse.add_argument("--run-seconds", type=positive, default=60.0, help="Playback seconds (default 60)")
+    rehearse.add_argument("--language", choices=LANGUAGES, default="de",
+                          help="Site language (default de); the other language is worded on request")
+    rehearse.add_argument("--seed", type=int, help="Seed for the run (default: the scenario's)")
+    rehearse.add_argument("--likely-causes-model", default="data/models/likely-causes",
+                          help="Trained likely-causes model directory (default data/models/likely-causes)")
+    rehearse.add_argument("--tspulse-dir", help="TSPulse files (default: EMBODIQ_TSPULSE_DIR or data/models/tspulse-r1)")
+    rehearse.add_argument("--chronos-dir", help="Chronos files (default: EMBODIQ_CHRONOS_DIR or "
+                          "data/models/chronos-bolt-tiny)")
+    rehearse.add_argument("--check-only", action="store_true", help="Only check the setup pieces and the network "
+                          "block method; start nothing")
+    rehearse.add_argument("--no-sandbox", action="store_true", help="Use the weaker in-process network guard "
+                          "instead of sandbox-exec")
+    rehearse.add_argument("--inside", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if hasattr(args, "endpoint"):
         endpoint = urlparse(args.endpoint)
@@ -178,6 +196,9 @@ def main():
             from .likely_causes import train
             train(args.incidents, args.seed, args.out, log=lambda message: print(message, flush=True))
             return
+        if args.command == "rehearse":
+            from .rehearsal import main as rehearse_main
+            raise SystemExit(rehearse_main(args))
         if args.command == "evaluate-seeds":
             from .multi_seed import main as evaluate_seeds
             evaluate_seeds(args, lambda message: print(message, flush=True))

@@ -7,36 +7,9 @@ import time
 
 from test_agent_runs import completion, final_report, manifest, message, provider
 
-# Loaded by every Python process started with this directory on PYTHONPATH. Loopback stays open;
-# any other address, or a lookup of any other name, is refused and logged.
-GUARD = '''
-import os, socket
-LOOPBACK = {'127.0.0.1', '::1', 'localhost'}
-def refuse(target):
-    with open(os.environ['EMBODIQ_BLOCK_LOG'], 'a') as log:
-        log.write(repr(target) + '\\n')
-    raise PermissionError('outbound network blocked by test: %r' % (target,))
-def checked(original):
-    def call(self, address, *args):
-        if self.family in (socket.AF_INET, socket.AF_INET6) and address[0] not in LOOPBACK:
-            refuse(address)
-        return original(self, address, *args)
-    return call
-socket.socket.connect = checked(socket.socket.connect)
-socket.socket.connect_ex = checked(socket.socket.connect_ex)
-lookup = socket.getaddrinfo
-def getaddrinfo(host, *args, **kwargs):
-    if host not in LOOPBACK and host is not None:
-        refuse(host)
-    return lookup(host, *args, **kwargs)
-socket.getaddrinfo = getaddrinfo
-def sendto(self, data, *args):
-    if args[-1][0] not in LOOPBACK:
-        refuse(args[-1])
-    return send(self, data, *args)
-send = socket.socket.sendto
-socket.socket.sendto = sendto
-'''
+# Loaded by every Python process started with this directory on PYTHONPATH (the rehearsal's weaker fallback,
+# `embodiq.offline`). Loopback stays open; any other address, or a lookup of any other name, is refused and logged.
+from embodiq.offline import GUARD
 
 
 def offline(tmp_path, config):
@@ -53,7 +26,7 @@ def test_network_guard_refuses_outbound_connections(tmp_path):
     for target in ("('203.0.113.1', 80)", "('huggingface.co', 443)"):
         result = subprocess.run([sys.executable, '-c', f'import socket; socket.create_connection({target}, timeout=1)'],
                                 env=environment, capture_output=True, text=True, timeout=20)
-        assert result.returncode != 0 and 'outbound network blocked by test' in result.stderr
+        assert result.returncode != 0 and 'outbound network blocked' in result.stderr
     assert '203.0.113.1' in log.read_text() and 'huggingface.co' in log.read_text()
 
 

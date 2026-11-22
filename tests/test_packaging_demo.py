@@ -19,6 +19,7 @@ import pytest
 from embodiq import machine_map
 from embodiq.explanation import score
 from embodiq.fault_scenarios import load_scenario
+from embodiq.leak_check import everything_shown, fetch, get, stored_text, truth_shown, visible  # noqa: F401
 from embodiq.likely_causes import train
 from embodiq.truth import read_run
 
@@ -36,76 +37,12 @@ def model_dir(tmp_path_factory):
     return str(out)
 
 
-# What only the truth store knows: the scenario played, that faults were injected, which ones (their ids, such as
-# A1 or E2), their components and the truth's own fields (onsets, repairs). None may appear while the run is live.
-# Cause names may: likely causes are an inference Embodiq makes from the evidence, checked separately below, and
-# the known causes a person picks from are each station's fixed list.
-TRUTH_KEYS = ("injected", "scenario", "onset_hours", "began_machine_hours", "repaired_machine_hours", "repaired_at",
-              "ramp_hours")
-MACHINE_IDS = re.compile(r"(conveyor C1|Pusher P1|sealer S1|robot R1)")  # machine names, not fault ids
-
-
-def truth_shown(text, scenario):
-    """The pieces of the injected-fault truth found in `text`. The machine map's component names and locations are
-    left out: like each station's known-cause list, the map is static config naming every component a known cause
-    can hit, the same whatever was injected. Where to fix is checked separately to follow the shown likely causes."""
-    for entry in machine_map.all_text():
-        text = re.sub(re.escape(entry), "", text, flags=re.IGNORECASE)
-    words = {scenario["name"], scenario["title"].lower(), *TRUTH_KEYS,
-             *(fault["component"].lower() for fault in scenario["faults"]),
-             *(fault["component"].split()[-1].lower() for fault in scenario["faults"])}
-    found = [word for word in words if word in text.lower()]
-    ids = {fault["id"] for fault in scenario["faults"]}
-    return found + sorted(set(re.findall(r"\b[A-E][0-9]\b", MACHINE_IDS.sub("", text))) & ids)
-
-
-def fetch(url, route):
-    with urlopen(url + route, timeout=10) as response:
-        return response.read().decode()
-
-
-def get(url, route):
-    return json.loads(fetch(url, route))
-
-
-def visible(value):
-    """What a page could show: drop raw encoded bytes (base64/hex fields), which no reader sees as text, and the
-    known-cause list for the confirmed-cause form. That list names every cause a station can have, the same on every
-    incident on that station whatever was injected (`known_causes_by_station` checks it), so it gives nothing away."""
-    if isinstance(value, dict):
-        return {k: visible(v) for k, v in value.items()
-                if not k.endswith(("_base64", "_hex")) and k != "known_causes"}
-    if isinstance(value, list):
-        return [visible(v) for v in value]
-    return value
-
-
 def wait_for(output, process, text, seconds):
     deadline = time.monotonic() + seconds
     while text not in output.read_text():
         assert process.poll() is None, output.read_text() + process.stderr.read()
         assert time.monotonic() < deadline, f"no {text!r} in time:\n" + output.read_text()
         time.sleep(0.1)
-
-
-def everything_shown(url):
-    """Every page and API response a viewer can reach in this demo, as text."""
-    shown = {route: fetch(url, route) for route in ("/", "/evidence", "/live", "/investigate", "/workspace.js", "/workspace.css",
-                                                     "/live.js", "/investigate.js", "/board.js")}
-    for route in ("/api/live", "/api/evidence", "/api/workspace", "/api/timeline?limit=2000", "/api/incidents",
-                  "/api/overview", "/api/agents", "/api/procedures"):
-        shown[route] = json.dumps(visible(get(url, route)))
-    board = get(url, "/api/live")
-    for incident in get(url, "/api/incidents")["incidents"]:
-        detail = get(url, f"/api/incidents/{incident['id']}")
-        shown[f"/api/incidents/{incident['id']}"] = json.dumps(visible(detail))
-    for machine in board["machines"]:
-        for change in machine["strip"][-3:]:
-            route = f"/api/investigate?machine={machine['id']}&at={change['changed_at'].replace('+', '%2B')}"
-            shown[route] = json.dumps(visible(get(url, route)))
-    for row in get(url, "/api/evidence")["recent"]:
-        shown[f"/api/observations/{row['id']}"] = json.dumps(visible(get(url, f"/api/observations/{row['id']}")))
-    return shown
 
 
 KNOWN_CAUSES = {
@@ -128,16 +65,6 @@ def post(url, route, body):
                       "X-Embodiq-Token": token, "Origin": url}, method="POST")
     with urlopen(request, timeout=10) as response:
         return json.load(response)
-
-
-def stored_text(path, human_records=()):
-    """Every text value in an SQLite file (blobs are raw protocol bytes, decoded nowhere as words), except tables of
-    human records: a confirmed cause a person recorded may name a known cause; it is not the injected fault."""
-    with sqlite3.connect(path) as db:
-        tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
-                  if row[0] not in human_records]
-        return " ".join(str(value) for table in tables for row in db.execute(f'SELECT * FROM "{table}"')
-                        for value in row if isinstance(value, str))
 
 
 def hidden(url, route):
