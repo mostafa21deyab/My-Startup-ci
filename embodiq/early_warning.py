@@ -152,6 +152,9 @@ CONSUMER = "early-warning"
 TREND_ID = "straight-line-trend"
 TREND_TITLE = f"Straight-line trend · Theil-Sen over the last {TREND_HOURS} h"
 SIGNAL, UNIT = "StrokeTime", "ms"
+# Code-owned, beside every Chronos chance shown: its quantiles were never calibrated on this cell (no measured
+# coverage of its 10-90% band), so a "chance" from it is the model's, not a measured frequency.
+NOT_CALIBRATED = "(Chronos forecast, not calibrated)"
 MISSES = 2  # assessments in a row that no longer warn before a warning closes
 
 
@@ -401,7 +404,8 @@ def warning_view(warnings):
         when = f"in ~{_h(chronos['median_hours'])} h" if chronos["median_hours"] is not None else \
             f"within {horizon} h"
         label = (f"Early warning · timeouts likely {when}, chance within {near} h: "
-                 f"{round(chance[str(near)] * 100)}%, within {horizon} h: {round(chance[str(horizon)] * 100)}%")
+                 f"{round(chance[str(near)] * 100)}%, within {horizon} h: {round(chance[str(horizon)] * 100)}% "
+                 f"{NOT_CALIBRATED}")
     else:
         label = f"Early warning · timeouts in ~{_h(trend)} h on the straight-line trend"
     if chronos is None:
@@ -412,7 +416,8 @@ def warning_view(warnings):
             f"> {horizon} h"
         chronos_text = f"Chronos median {median_text} (10–90%: {low} to {high})"
         if not by_chronos:
-            chronos_text += f", chance within {horizon} h {round(chronos['chance'][str(horizon)] * 100)}%"
+            chronos_text += (f", chance within {horizon} h {round(chronos['chance'][str(horizon)] * 100)}% "
+                             f"{NOT_CALIBRATED}")
     trend_text = f"~{_h(trend)} h" if trend is not None else "not rising"
     detail = f"{chronos_text} · straight-line trend over the last {p['trend_window_hours']} h: {trend_text}"
     cause = None

@@ -154,7 +154,7 @@ Evidence for an incident episode that resembles neither a known cause nor any ca
 _Avoid_: Unknown fault, new fault
 
 **Early warning**:
-A forecast that a known kind of incident is likely within a stated horizon, such as "timeouts likely within 4 h". Like any forecast, it is an inference.
+A forecast that a known kind of incident is likely within a stated horizon, such as "timeouts likely within 4 h". Like any forecast, it is an inference. A chance from the Chronos forecast is always shown marked "(Chronos forecast, not calibrated)": its quantiles were never calibrated on the cell, so the chance is the model's, not a measured frequency.
 _Avoid_: Alarm, prediction
 
 **Incident explanation**:

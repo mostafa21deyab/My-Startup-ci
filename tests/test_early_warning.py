@@ -286,6 +286,8 @@ def test_the_tile_and_the_overview_show_the_early_warning_with_both_estimates_as
     warning = machine["early_warning"]
     assert warning["label"].startswith("Early warning · timeouts likely in ~")
     assert "chance within 4 h: " in warning["label"] and "%, within 8 h: " in warning["label"]
+    # Code owns the note beside every Chronos chance: its quantiles are not calibrated.
+    assert warning["label"].endswith("% (Chronos forecast, not calibrated)")
     assert warning["detail"].startswith("Chronos median ~") and "(10–90%: " in warning["detail"]
     assert "straight-line trend over the last 4 h: ~" in warning["detail"]
     assert warning["methods"] == ["fake forecaster", "straight-line trend"]
@@ -294,6 +296,13 @@ def test_the_tile_and_the_overview_show_the_early_warning_with_both_estimates_as
     assert asset["early_warning"]["label"] == warning["label"]
     assert overview["metrics"]["forecast"] == {"state": "warning", "warnings": 1,
                                                "label": "1 early warning · Chronos and straight-line trend"}
+
+
+def test_the_chronos_not_calibrated_note_is_kept_in_german():
+    from embodiq.language import phrase
+    german, done = phrase("Early warning · timeouts likely in ~2.4 h, chance within 4 h: 62%, within 8 h: 81% "
+                          "(Chronos forecast, not calibrated)", "de")
+    assert done and german.endswith("innerhalb von 8 h: 81 % (Chronos-Prognose, nicht kalibriert)"), german
 
 
 def test_without_the_early_warning_the_forecast_stays_unavailable(tmp_path):

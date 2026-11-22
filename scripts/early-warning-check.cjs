@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 const {guard} = require('./page-guard.cjs');
 const {run} = require('./check-runner.cjs');
-const LABEL = /^Early warning · timeouts likely in ~\d+(\.\d)? h, chance within 4 h: \d+%, within 8 h: \d+%$/;
+const LABEL = /^Early warning · timeouts likely in ~\d+(\.\d)? h, chance within 4 h: \d+%, within 8 h: \d+% \(Chronos forecast, not calibrated\)$/;
 const DETAIL = /^Chronos median ~\d+(\.\d)? h \(10–90%: .+\) · straight-line trend over the last 4 h: ~\d+(\.\d)? h$/;
 run(async (browser, [slowing, faulted, incident]) => {
   for (const viewport of [{width: 1440, height: 1000}, {width: 390, height: 844}]) {
