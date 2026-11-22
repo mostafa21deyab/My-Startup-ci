@@ -303,13 +303,14 @@ ALL_UNITS = {*UNITS, "Packungen/min"}
 CONFIGURED = {"en": "configured", "de": "eingestellt"}
 
 
-def _texts(value, key=""):
+def pack_texts(value, key=""):
+    """Every shown text in `value` (a pack or part of one): each "text" or "*_text" string, in order."""
     if isinstance(value, dict):
         for k, v in value.items():
-            yield from _texts(v, k)
+            yield from pack_texts(v, k)
     elif isinstance(value, list):
         for v in value:
-            yield from _texts(v, key)
+            yield from pack_texts(v, key)
     elif isinstance(value, str) and (key == "text" or key.endswith("_text")):
         yield value
 
@@ -332,11 +333,11 @@ def allowed(pack, language=DEFAULT_LANGUAGE):
                 *(w[key] for w in pack["where_to_fix"] for key in ("id", "name", "location", "machine")),
                 *(procedure.get(key) for key in ("id", "version", "title", "language") if procedure.get(key)),
                 *(s["id"] for s in steps), *(s["instruction"] for s in steps),
-                *(t for t in _texts(pack.get("forecast") or {}) if t),
-                *(t for t in _texts([pack.get("case_matches"), pack.get("similar_episodes")]) if t),
+                *(t for t in pack_texts(pack.get("forecast") or {}) if t),
+                *(t for t in pack_texts([pack.get("case_matches"), pack.get("similar_episodes")]) if t),
                 *((pack.get("unfamiliar_pattern") or {}).get(key) for key in ("label", "text") if pack.get(
                     "unfamiliar_pattern"))}
-    return {"numbers": {n for text in _texts(pack) for n in NUMBERS[language].findall(text)},
+    return {"numbers": {n for text in pack_texts(pack) for n in NUMBERS[language].findall(text)},
             "units": {unit(u, language) for u in units},
             "components": {w["id"] for w in pack["where_to_fix"]},
             "procedures": {procedure["id"]} if procedure else set(), "steps": {s["id"] for s in steps},

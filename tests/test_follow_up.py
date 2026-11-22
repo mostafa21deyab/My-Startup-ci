@@ -162,6 +162,21 @@ def test_malformed_answers_fall_back_to_retrieval(air_leak, reply, reason):
     assert shown["answerer"] == "retrieval" and reason in shown["fallback"]["reason"]
 
 
+@pytest.mark.parametrize("content, said", [
+    ("not json", "the answer is not JSON"),
+    ('{"status": "maybe", "lines": [], "steps": []}', "the answer does not have a status, lines and steps"),
+    ('{"status": "answered", "lines": [{"text": "x"}], "steps": []}', "the lines are not a list of cited lines"),
+    ('{"status": "answered", "lines": [], "steps": [1]}', "steps are not a list of step ids"),
+    ('{"status": "answered", "lines": [], "steps": []}', "an answer needs at least one cited line"),
+])
+def test_a_refused_answer_carries_a_message_key_like_the_writers(content, said):
+    """`Rejected` takes a message key (the writer's contract), never English text: its reason reads it from the
+    follow-up messages."""
+    with pytest.raises(follow_up.Rejected) as refused:
+        follow_up.parse(content)
+    assert refused.value.key in follow_up.MESSAGES and refused.value.reason(follow_up.MESSAGES) == said
+
+
 def test_a_model_that_does_not_answer_falls_back_visibly(air_leak):
     record = follow_up.answer(air_leak, "What fault code was reported?", Fake(error="Local model request timed out"),
                               timeout=5)
