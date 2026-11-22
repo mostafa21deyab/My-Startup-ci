@@ -5,6 +5,10 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+# CI tests on 3.12; .python-version pins 3.10.20 for local work only.
+env:
+  UV_PYTHON: '3.12'
+
 jobs:
   # Instant checks (ruff pyflakes rules, node --check); the suite waits for them.
   quick-check:

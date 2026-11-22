@@ -14,7 +14,7 @@ Run these once, with the network on, from the repository folder. Sizes are measu
 | # | Step | Command | Download / disk |
 |---|---|---|---|
 | 1 | Install Homebrew tools | `brew install uv mosquitto ollama` | Mosquitto ~3 MB, Ollama ~64 MB |
-| 2 | Python with `lzma` | `uv python install 3.10` | ~40 MB |
+| 2 | Python with `lzma` (pinned in `.python-version`: uv's 3.10.20) | `uv python install` | ~40 MB |
 | 3 | Python packages, with the TSPulse and Chronos groups | `uv sync --group dev --group tspulse --group chronos` | ~850 MB `.venv` (torch ~340 MB) |
 | 4 | Local language model file | `uv run python -m embodiq setup-model` | 5.2 GB (Gemma 4 E4B, 4-bit) |
 | 5 | Serve it from Ollama | see below | ~5.2 GB more: Ollama keeps its own copy |
@@ -31,9 +31,9 @@ Step 5, serve the model from Ollama (once):
 2. Write a file `data/models/Modelfile.gemma` with two lines: `FROM ./gemma-4-E4B_q4_0-it.gguf` and `PARAMETER num_ctx 8192`.
 3. Run `ollama create gemma-4-e4b-it-q4_0 -f data/models/Modelfile.gemma` from `data/models`.
 
-⚠️ Python `lzma`: TSPulse setup and loading need Python's `lzma` module. A pyenv Python built without `xz` (seen with pyenv 3.10.3) lacks it, and `setup-tspulse` then fails. Use uv's own Python (step 2). Check: `uv run python -c "import lzma"`. The rehearsal checks it too.
+⚠️ Python `lzma`: TSPulse setup and loading need Python's `lzma` module. A pyenv Python built without `xz` (seen with pyenv 3.10.3) lacks it, and `setup-tspulse` then fails. Use uv's own Python (step 2). `.python-version` pins `3.10.20`, which only uv's build matches, so `uv sync` and `uv run` pick it. Check: `uv run python -c "import lzma"`. The rehearsal checks it too.
 
-Model files may live in another checkout. Point at them with `--tspulse-dir`, `--chronos-dir` and `--likely-causes-model` (or `EMBODIQ_TSPULSE_DIR`, `EMBODIQ_CHRONOS_DIR`).
+Model files may live in another checkout. Point at them with `--tspulse-dir`, `--chronos-dir` and `--likely-causes-model` (or `EMBODIQ_TSPULSE_DIR`, `EMBODIQ_CHRONOS_DIR`, `EMBODIQ_LIKELY_CAUSES_DIR`). A git worktree without `data/models/` reads the main checkout's copy.
 
 ## What `rehearse` does
 
