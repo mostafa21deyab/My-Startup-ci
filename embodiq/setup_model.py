@@ -78,6 +78,21 @@ def setup_model(profile, models_dir=MODELS_DIR, base_url=None, check_only=False,
     return 0 if ready else 1
 
 
+def _weights(weights, directory, hub, out):
+    """Download a time-series model's pinned weight files (`model_files.Weights`) once, checking each. Returns
+    False when one could not be fetched or checked (already reported)."""
+    for name, (size, sha256) in weights.files.items():
+        target = directory / name
+        if target.is_file() and target.stat().st_size == size and \
+                hashlib.sha256(target.read_bytes()).hexdigest() == sha256:
+            out(f'✅ Already present: {target}')
+            continue
+        file = SimpleNamespace(file=name, size=size, sha256=sha256, repo=weights.repo, revision=weights.revision)
+        if not download(file, target, hub, out):
+            return False
+    return True
+
+
 def setup_tspulse(directory=None, hub=None, out=print):
     """Download the TSPulse weights once at their pinned revision, check them, and fit the healthy limits beside
     them. Returns 0 when TSPulse is ready to score on this machine, else 1. Every problem is reported."""
@@ -86,15 +101,8 @@ def setup_tspulse(directory=None, hub=None, out=print):
     hub = (hub or os.environ.get('EMBODIQ_MODEL_HUB') or HUB).rstrip('/')
     out(f'TSPulse health score: {tspulse.REPO} at {tspulse.REVISION[:12]} (Apache-2.0)')
     directory.mkdir(parents=True, exist_ok=True)
-    for name, (size, sha256) in tspulse.FILES.items():
-        target = directory / name
-        if target.is_file() and target.stat().st_size == size and \
-                hashlib.sha256(target.read_bytes()).hexdigest() == sha256:
-            out(f'✅ Already present: {target}')
-            continue
-        file = SimpleNamespace(file=name, size=size, sha256=sha256, repo=tspulse.REPO, revision=tspulse.REVISION)
-        if not download(file, target, hub, out):
-            return 1
+    if not _weights(tspulse.WEIGHTS, directory, hub, out):
+        return 1
     try:
         out('Fitting healthy limits on the simulated healthy runs (seeds 1–12) ...')
         tspulse.load(directory)
@@ -113,16 +121,8 @@ def setup_chronos(directory=None, hub=None, out=print):
     hub = (hub or os.environ.get('EMBODIQ_MODEL_HUB') or HUB).rstrip('/')
     out(f'Chronos early warning: {early_warning.REPO} at {early_warning.REVISION[:12]} (Apache-2.0)')
     directory.mkdir(parents=True, exist_ok=True)
-    for name, (size, sha256) in early_warning.FILES.items():
-        target = directory / name
-        if target.is_file() and target.stat().st_size == size and \
-                hashlib.sha256(target.read_bytes()).hexdigest() == sha256:
-            out(f'✅ Already present: {target}')
-            continue
-        file = SimpleNamespace(file=name, size=size, sha256=sha256, repo=early_warning.REPO,
-                               revision=early_warning.REVISION)
-        if not download(file, target, hub, out):
-            return 1
+    if not _weights(early_warning.WEIGHTS, directory, hub, out):
+        return 1
     try:
         early_warning.ChronosForecaster(directory)
     except early_warning.Unavailable as reason:

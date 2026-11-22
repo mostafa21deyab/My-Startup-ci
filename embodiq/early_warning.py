@@ -29,9 +29,10 @@ from collections import deque
 import copy
 import hashlib
 import json
-import os
 from pathlib import Path
 from statistics import median
+
+from .model_files import Unavailable as _Unavailable, Weights
 
 TIMEOUT_MS = 1000.0
 STEP_HOURS = 0.2  # forecast step in machine hours (one simulated sample)
@@ -49,12 +50,16 @@ FILES = {"config.json": (1120, "278f0086733031635fb1c861cb01c1bad6477420c7fcb193
 SETUP = "uv run --group chronos python -m embodiq setup-chronos"
 
 
-class Unavailable(Exception):
+class Unavailable(_Unavailable):
     """Chronos cannot run here; the message says what is missing and how to set it up."""
 
 
+WEIGHTS = Weights("Chronos", REPO, REVISION, FILES, "EMBODIQ_CHRONOS_DIR", "data/models/chronos-bolt-tiny", SETUP,
+                  "chronos", Unavailable)
+
+
 def model_dir(directory=None):
-    return Path(directory or os.environ.get("EMBODIQ_CHRONOS_DIR") or "data/models/chronos-bolt-tiny")
+    return WEIGHTS.directory(directory)
 
 
 class ChronosForecaster:
@@ -62,21 +67,15 @@ class ChronosForecaster:
     only."""
 
     def __init__(self, directory=None):
-        directory = model_dir(directory)
-        for name, (size, _) in FILES.items():
-            path = directory / name
-            if not path.is_file() or path.stat().st_size != size:
-                raise Unavailable(f"Chronos weights missing in {directory} ({name}); download them once: {SETUP}")
-        os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        directory = WEIGHTS.check(directory)
         try:
             import torch
             from chronos import BaseChronosPipeline
         except ImportError as error:
-            raise Unavailable(f"Chronos needs torch and chronos-forecasting ({error.name} missing): "
-                              "uv sync --group dev --group chronos") from None
+            raise WEIGHTS.missing_runtime(error, "chronos-forecasting") from None
         self.torch = torch
         self.pipeline = BaseChronosPipeline.from_pretrained(str(directory), device_map="cpu")
-        self.id, self.version = REPO, FILES["model.safetensors"][1][:12]
+        self.id, self.version = REPO, WEIGHTS.version
         self.title = "Chronos-Bolt tiny"
 
     def forecast(self, context, steps):
