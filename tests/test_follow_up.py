@@ -197,9 +197,12 @@ def test_retrieval_returns_the_cited_pack_lines_sharing_the_questions_words(air_
 # ---- Suggested questions and the fixed question set ----------------------------------------------------------------
 
 def test_three_suggested_questions_come_from_the_evidence_pack(air_leak):
-    assert follow_up.suggest(air_leak) == ["Why not extended end sensor dead or shifted?",
+    # No "Why not X?" suggestion (owner decision 2026-11-22: the local model never answered it); free text still
+    # takes it.
+    assert follow_up.suggest(air_leak) == ["How sure is the list of likely causes?",
                                            "How far was StrokeTime outside its healthy band?",
                                            "What are the safety steps?"]
+    assert not any(q.startswith("Why not") for q in follow_up.suggest(air_leak))
     # Each is answered by the fake model, and passes the check.
     for question in follow_up.suggest(air_leak)[::2]:
         assert follow_up.answer(air_leak, question, Fake(), timeout=5)["shown"]["answerer"] == "model"
@@ -293,7 +296,7 @@ def test_suggested_and_typed_questions_are_answered_with_citations(tmp_path, mod
         typed = ask(url, fault["id"], "What fault code was reported?")
         refused = ask(url, fault["id"], "What was the motor temperature?")
         after = get(url, f"/api/incidents/{fault['id']}")["follow_up"]
-    assert before == {"suggested": ["Why not extended end sensor dead or shifted?",
+    assert before == {"suggested": ["How sure is the list of likely causes?",
                                     "How far was StrokeTime outside its healthy band?",
                                     "What are the safety steps?"], "answers": []}
     assert clicked["answer"]["answerer"] == "model"
