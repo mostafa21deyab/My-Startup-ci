@@ -62,7 +62,7 @@ It takes about 10 to 15 minutes. Exit code 0 means every checklist line passed.
 10. Check "Gaps seen": expect 1–2 episodes with a labelled "not asked: queue is full" fallback at 60 s playback (known, issue register G7).
 11. For the live demo, run `uv run python -m embodiq demo --packaging --live-investigation --language de --likely-causes-model data/models/likely-causes`.
 12. Open the printed live board URL in the browser.
-13. Narrate each step only after the terminal prints it: the terminal waits for the dashboard to show its evidence.
+13. Narrate each step only after the terminal prints it: the terminal waits for the dashboard to show its evidence. Before the first stop it prints the deviation, then the early warning, when the board shows them.
 14. After "(3 of 6)", record the sealer's confirmed cause in the workspace: valve sticking, fix "Cleaned and lubricated the valve", 25 min. Case memory needs this case for the last stop.
 15. After "Run ended", open the printed Scorecard URL.
 16. Press Ctrl-C to stop the demo.

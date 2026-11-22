@@ -2,7 +2,6 @@
 demo's public HTTP API against real processes (OPC UA servers and collectors, Mosquitto, the MQTT recorder, the
 simulated robot and the dashboard)."""
 
-import base64
 import json
 from pathlib import Path
 import re

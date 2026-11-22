@@ -106,7 +106,7 @@ def readiness(likely_causes_dir, tspulse_dir=None, chronos_dir=None, environ=os.
                   "torch, about 1 GB on disk)")
         elif importlib.util.find_spec(package) is None:
             check(name, False, f"weights in {directory}, but the {group} Python packages are not installed",
-                  f"uv sync --group dev --group tspulse --group chronos (torch, about 1 GB on disk)")
+                  "uv sync --group dev --group tspulse --group chronos (torch, about 1 GB on disk)")
         else:
             check(name, True, f"{directory} ({size})")
     from .likely_causes import LikelyCauses, ModelMissing
@@ -432,7 +432,7 @@ def render(record, lines):
     out += [f"- Loopback {loop['target']}: {'answered' if loop['reached'] else loop['error']}"]
     scale = record.get("machine_hours_per_second")
     out += ["", "## Layers: where and when", "",
-            "t = seconds after Step 1 (playback start); ≈ machine hours from the playback rate.", "",
+            "t = seconds after Step 1 (playback start); ≈ machine hours from the playback rate. The API is polled every 1.5 s, so a first-shown time can be up to ~2 s late (narration lines are checked at once).", "",
             "| Layer | First shown | ≈ machine h | Where | What |", "|---|---|---|---|---|"]
     for name in LAYERS:
         found = record["layers"].get(name)
@@ -633,7 +633,7 @@ class Driver:
 
     # -- the run --
 
-    def run(self, likely_causes_flag=True):
+    def run(self):
         command = [sys.executable, "-m", "embodiq", "demo", "--packaging", "--live-investigation",
                    "--language", self.language, "--run-seconds", f"{self.run_seconds:g}", "--duration", "3600",
                    "--likely-causes-model", str(self.likely_causes_dir)]
