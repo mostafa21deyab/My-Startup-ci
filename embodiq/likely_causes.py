@@ -72,8 +72,8 @@ class ModelMissing(LookupError):
     pass
 
 
-class DiagnosisModel:
-    """The small interface any likely-causes (diagnosis) model offers, so one can be swapped without touching its
+class LikelyCausesModel:
+    """The small interface any likely-causes model offers, so one can be swapped without touching its
     callers (`Namer`, the dashboard, the early warning). `LikelyCauses` is the shipped one; tests swap in others.
 
     - `version` (str) and `title` (str): stored with every inference it writes.
@@ -667,7 +667,7 @@ class Namer:
         self.workflow, self.evidence_path, self.model, self.settle = workflow, evidence_path, model, settle
         self.inference_path = inference_path
         self.store = InferenceStore(inference_path)
-        # Only the DiagnosisModel interface: any model behind it can be named here.
+        # Only the LikelyCausesModel interface: any model behind it can be named here.
         self.store.register_model(MODEL_ID, model.version, KIND, model.title, model.params())
 
     def close(self):

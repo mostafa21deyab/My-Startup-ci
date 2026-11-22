@@ -53,8 +53,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     `baseline`: healthy-baseline bands (`embodiq.baseline`) to judge new observations against on a server thread.
     `health`: a TSPulse health model (`embodiq.tspulse.Health`) to score new observations with on its own thread.
     Deviations and health scores go to the inference store at `inference_path` (default beside the evidence file).
-    `likely_causes`: a diagnosis model (any object with the `embodiq.likely_causes.DiagnosisModel` interface, as
-    `health=` takes a TSPulse model), or {"model": trained model directory, "confidence_level": 0.9} for the shipped
+    `likely_causes`: a likely-causes model (any object with the `embodiq.likely_causes.LikelyCausesModel`
+    interface, as `health=` takes a TSPulse model), or {"model": trained model directory, "confidence_level": 0.9} for the shipped
     one; it names the likely causes of each fault incident episode on a server thread (`embodiq.likely_causes`),
     stored in the same inference store. An
     unfamiliar pattern shows the approved generic first-checks SOP from the procedure catalog, when one applies.
@@ -88,8 +88,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     from .unfamiliar import first_checks
     namer = model = None
     if likely_causes:
-        # A diagnosis model object (`likely_causes.DiagnosisModel`), or {"model": dir, "confidence_level"} for the
-        # shipped one, loaded here.
+        # A likely-causes model object (`likely_causes.LikelyCausesModel`), or {"model": dir, "confidence_level"}
+        # for the shipped one, loaded here.
         model = likely_causes if hasattr(likely_causes, "name") else LikelyCauses(
             likely_causes["model"], likely_causes.get("confidence_level", DEFAULT_CONFIDENCE_LEVEL))
         namer = Worker(workflow, path, inference_path, model)

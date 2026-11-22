@@ -202,10 +202,10 @@ def test_a_line_speed_with_no_healthy_reference_is_named_in_the_likely_causes_no
     assert healthy["reference_fallbacks"] == []
 
 
-class SwappedDiagnosis:
-    """Another diagnosis model behind the small interface (`embodiq.likely_causes.DiagnosisModel`): no card, no
-    sklearn, no conformal internals. It always names guide friction."""
-    id, version, title, confidence_level = "swapped-diagnosis", "s1", "Swapped diagnosis · fixed answer", 0.8
+class SwappedLikelyCauses:
+    """Another likely-causes model behind the small interface (`embodiq.likely_causes.LikelyCausesModel`): no
+    card, no sklearn, no conformal internals. It always names guide friction."""
+    id, version, title, confidence_level = "swapped-likely-causes", "s1", "Swapped likely causes · fixed answer", 0.8
 
     def name(self, history, source):
         from embodiq.likely_causes import SOURCES, cause_view
@@ -220,23 +220,23 @@ class SwappedDiagnosis:
         return {"confidence_level": confidence_level or self.confidence_level, "incidents": 0}
 
 
-def test_the_dashboard_takes_any_diagnosis_model_behind_the_small_interface(tmp_path):
+def test_the_dashboard_takes_any_likely_causes_model_behind_the_small_interface(tmp_path):
     evidence, workflow, inferences = tmp_path / "evidence.sqlite", tmp_path / "workflow.sqlite", tmp_path / "i.sqlite"
     record(evidence, load_scenario("air-leak"))
-    with application(evidence, workflow, inference_path=inferences, likely_causes=SwappedDiagnosis()) as url:
+    with application(evidence, workflow, inference_path=inferences, likely_causes=SwappedLikelyCauses()) as url:
         while post(url, "/api/incidents/sync", {"limit": 2000})["sync"]["more"]:
             pass
         incident = next(i for i in get(url)["incidents"] if i["kind"] == "fault")
         wait_for(lambda: get(url, f"/api/incidents/{incident['id']}")["likely_causes"])
         named = get(url, f"/api/incidents/{incident['id']}")["likely_causes"]
     assert [c["cause"] for c in named["causes"]] == ["C"] and named["confidence_level"] == 0.8
-    assert named["model"]["version"] == "s1" and named["inference"] == "Swapped diagnosis · fixed answer"
+    assert named["model"]["version"] == "s1" and named["inference"] == "Swapped likely causes · fixed answer"
     assert read_model(inferences, "likely-causes", "s1")["params"]["measures"]["confidence_level"] == 0.8
 
 
-class BrokenDiagnosis(SwappedDiagnosis):
+class BrokenLikelyCauses(SwappedLikelyCauses):
     def name(self, history, source):
-        raise RuntimeError("diagnosis model crashed")
+        raise RuntimeError("likely-causes model crashed")
 
 
 def test_a_model_worker_error_is_logged_and_shown_on_the_agents_api_and_the_scorecard(tmp_path, caplog):
@@ -244,7 +244,7 @@ def test_a_model_worker_error_is_logged_and_shown_on_the_agents_api_and_the_scor
     scenario = load_scenario("air-leak")
     with TruthStore(truth_path) as truth, application(
             evidence, workflow, inference_path=tmp_path / "i.sqlite", truth_path=truth_path,
-            likely_causes=BrokenDiagnosis()) as url:
+            likely_causes=BrokenLikelyCauses()) as url:
         run = truth.start_run(scenario, seed=1, run_seconds=60)
         record(evidence, scenario)
         while post(url, "/api/incidents/sync", {"limit": 2000})["sync"]["more"]:
@@ -257,14 +257,14 @@ def test_a_model_worker_error_is_logged_and_shown_on_the_agents_api_and_the_scor
         truth.end_run(run)
         card = get(url, "/api/scorecard")
         page = urlopen(url + "/scorecard").read().decode()
-    assert worker["worker"] == "Likely causes" and "diagnosis model crashed" in worker["error"]
+    assert worker["worker"] == "Likely causes" and "likely-causes model crashed" in worker["error"]
     assert worker["errors"] >= 1 and worker["since"]
-    assert any("Likely causes" in r.getMessage() and "diagnosis model crashed" in r.getMessage()
+    assert any("Likely causes" in r.getMessage() and "likely-causes model crashed" in r.getMessage()
                for r in caplog.records)  # one log line, with the traceback
     [section] = [s for s in card["sections"] if s["id"] == "model-workers"]
     rows = {row["worker"]: row for row in section["rows"]}
-    assert rows["Likely causes"]["state"] == "error" and "diagnosis model crashed" in rows["Likely causes"]["error"]
-    assert "Model workers" in page and "diagnosis model crashed" in page
+    assert rows["Likely causes"]["state"] == "error" and "likely-causes model crashed" in rows["Likely causes"]["error"]
+    assert "Model workers" in page and "likely-causes model crashed" in page
 
 
 def wait_for(check, seconds=30):

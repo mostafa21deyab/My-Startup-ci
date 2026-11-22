@@ -402,7 +402,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
     named = None
     if likely_causes:
         from .likely_causes import LikelyCauses, ModelMissing
-        try:  # loaded once here; the server takes the model object (the diagnosis-model interface)
+        try:  # loaded once here; the server takes the model object (the likely-causes model interface)
             named = LikelyCauses(likely_causes["model"], likely_causes.get("confidence_level", 0.9))
         except ModelMissing as error:
             print(f"Likely causes off: {error}", flush=True)
