@@ -120,8 +120,9 @@ class Investigations:
         language, the site's default first): the site's, or the one a run request names (#59: one ~50 s request
         per run keeps 6 episodes on 2 slots inside the run deadline). A run that ends before the model answered
         records a labelled template fallback (`missed`). An explanation run claims its queue place only once the
-        episode's evidence pack exists; a refused claim also records a labelled fallback (`refused`). `provider`: the local model seam (any object with
-        `served_name`, `title` and `chat`, like `LocalModel`); default the configured local runtime."""
+        episode's evidence pack exists; a refused claim also records a labelled fallback (`missed`, "not asked").
+        `provider`: the local model seam (any object with `served_name`, `title` and `chat`, like `LocalModel`);
+        default the configured local runtime."""
         from .language import LANGUAGES
         self.workflow, self.explanations = workflow, explanations
         self.languages = tuple(languages or LANGUAGES)

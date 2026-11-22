@@ -375,6 +375,22 @@ def explain(url, fault):
     return wait_run(url, run["id"]), get(url, f"/api/incidents/{fault['id']}")
 
 
+def test_the_server_takes_any_local_model_behind_the_writer_seam_like_the_other_models(tmp_path, model_dir):
+    """Modular (owner rule 4): `make_server(provider=...)` takes a chat model object at the writer seam, as it takes
+    a TSPulse, Chronos or likely-causes object; no runtime, no HTTP."""
+    workflow, [fault] = explained(tmp_path, load_scenario("air-leak"), model_dir)
+    model = Fake()
+    with application(workflow.evidence_path, workflow.path, workspace_config=workspace(ENDPOINTS),
+                     procedure_catalog=tmp_path / "p.json", inference_path=tmp_path / "inferences.sqlite",
+                     explanations=True, provider=model) as url:
+        assert get(url, "/api/agents")["availability"] == "configured"
+        run, detail = explain(url, fault)
+    assert run["status"] == "completed" and detail["explanation"]["writer"] == "model"
+    assert detail["explanation"]["model"] == {"served_name": "fake-writer", "title": "Fake local model (tests)"}
+    [request] = model.requests
+    assert json.loads(request["messages"][-1]["content"]) == writer.view(detail["evidence_pack"])
+
+
 def test_an_investigation_run_on_a_fault_episode_writes_its_incident_explanation(tmp_path, model_dir):
     stack, url, fault, requests = served(tmp_path, model_dir, http_answer())
     with stack:
