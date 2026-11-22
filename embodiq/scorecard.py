@@ -209,7 +209,7 @@ def likely_causes_section(run):
     shares and misses count the trained known causes only. The unfamiliar one (E) is never trained: it counts as an
     unfamiliar catch when flagged. A trained cause flagged unfamiliar is a false unfamiliar flag (and a miss).
     Held-out measures come from the model."""
-    from .fault_scenarios import KNOWN_CAUSES
+    from .known_causes import KNOWN_CAUSES
     from .inferences import read_model
     from .likely_causes import MODEL_ID, for_incident
     rows, named, unseen, unseen_views, centroids = [], [], [], [], []

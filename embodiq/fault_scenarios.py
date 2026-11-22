@@ -20,39 +20,21 @@ An injected fault is the experiment's ground truth. The scenario and the faults 
 to the workflow store; the demo records them in the separate truth store (`embodiq.truth`) for the scorecard.
 """
 
-from dataclasses import dataclass
 import json
 from pathlib import Path
+
+from .known_causes import KNOWN_CAUSES, PNEUMATIC, KnownCause  # noqa: F401 - re-exported for scenario readers
 
 SCENARIO_DIR = Path(__file__).with_name("scenarios")
 DEFAULT_SCENARIO = "full-story"  # what `demo --packaging` plays unless the presenter names another
 STATIONS = ("infeed", "pusher", "sealer", "palletizer", "air-line")
-PNEUMATIC = ("pusher", "sealer")
 
 
 class ScenarioError(ValueError):
     pass
 
 
-@dataclass(frozen=True)
-class KnownCause:
-    """A known cause the cell can be scripted to produce, from spec #43. `stations` are where it can be injected.
-    `trained` is False for the unfamiliar fault, which likely-causes training must leave out."""
-    letter: str
-    failure: str
-    development: str  # "gradual", "sudden", "random", or "ramp" (gradual or sudden by its ramp_hours)
-    stations: tuple
-    trained: bool = True
-
-
-# Their effects on the cell are in `embodiq.packaging.conditions`.
-KNOWN_CAUSES = {
-    "A": KnownCause("A", "fitting leak", "gradual", PNEUMATIC),
-    "B": KnownCause("B", "extended end sensor dead or shifted", "sudden", PNEUMATIC),
-    "C": KnownCause("C", "guide friction", "gradual", PNEUMATIC),
-    "D": KnownCause("D", "compressor pressure drop", "ramp", ("air-line",)),
-    "E": KnownCause("E", "valve sticking", "random", PNEUMATIC, trained=False),
-}
+# The known causes a scenario can script are the known cause list (`embodiq.known_causes`).
 SENSOR_MODES = ("dead", "shifted")
 SUDDEN_RAMP_HOURS = 1  # a drop that reaches full severity faster than this gives no advance warning
 SCENARIO_FIELDS = {"name", "title", "machine_hours", "seed", "faults"}

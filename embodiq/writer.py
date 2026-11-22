@@ -3,7 +3,8 @@ checks the result against the pack before anyone sees it. In English or German (
 
 The model seam is any object with `served_name`, `title` and `chat(messages, *, timeout, schema, max_tokens)`
 returning {content, tool_calls, finish_reason}: a `LocalModel` (Gemma or Qwen on the local runtime, ADR 0005) or a
-fake in tests. Nothing here imports a model runtime, the truth store or the fault scenarios.
+fake in tests. Nothing here, directly or through what it imports, loads a model runtime, the truth store or the
+fault scenarios: known causes come from the known cause list (`embodiq.known_causes`).
 
 1. `prompt(pack, language)`: fixed instructions plus the pack's displayable facts in that language
    (`view(pack, language)`, from `language.localize`). Every value in the prompt is the localized pack's own value
@@ -29,7 +30,7 @@ import time
 
 from .explanation import (CAUSAL, SECTIONS, TOKENS, allowed, score, strip_literals, template, unsupported, _texts)
 from .language import DEFAULT_LANGUAGE, convert, localize, name
-from .likely_causes import KNOWN_CAUSES
+from .known_causes import KNOWN_CAUSES
 from .local_model import LocalModelError
 from .machine_map import COMPONENTS
 

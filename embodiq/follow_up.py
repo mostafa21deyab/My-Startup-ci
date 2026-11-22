@@ -2,7 +2,8 @@
 evidence pack alone, with citations, and code checks the answer before anyone sees it.
 
 The model seam is the writer's (#54): any object with `served_name`, `title` and `chat(messages, *, timeout, schema,
-max_tokens)`. Nothing here imports a model runtime, the truth store, the fault scenarios or the scorecard.
+max_tokens)`. Nothing here, directly or through what it imports, loads a model runtime, the truth store, the fault
+scenarios or the scorecard.
 
 1. `prompt(pack, question)`: fixed instructions plus {evidence_pack: writer.view(pack), question}. The pack holds
    only what was known when the fault was reported, so the answer can rest on nothing later, and on no truth.
@@ -22,7 +23,7 @@ import re
 import time
 
 from .explanation import CAUSAL, STATION_OF, _texts, allowed, strip_literals, template, unsupported
-from .likely_causes import KNOWN_CAUSES
+from .known_causes import KNOWN_CAUSES
 from .local_model import LocalModelError
 from .machine_map import COMPONENTS
 from .writer import FAILURES, Rejected, _pack_pairs, _pairs, model_of, view

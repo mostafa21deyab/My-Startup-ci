@@ -159,7 +159,7 @@ MISSES = 2  # assessments in a row that no longer warn before a warning closes
 def gradual(letter):
     """A known cause that slows strokes for hours before fault 104. D counts: a slow pressure drop is a ramp
     (a fast one gives no trend, so nothing warns)."""
-    from .fault_scenarios import KNOWN_CAUSES
+    from .known_causes import KNOWN_CAUSES
     return KNOWN_CAUSES[letter].development in ("gradual", "ramp")
 
 

@@ -322,6 +322,20 @@ def test_the_pack_holds_only_what_was_known_when_the_fault_was_reported(tmp_path
     assert not imported & {"truth", "fault_scenarios", "scorecard"}, imported
 
 
+def test_no_layer_that_words_or_names_an_episode_loads_the_fault_scenarios_or_the_truth():
+    """No leakage (owner rule 2), through any import: the writer, the follow-up answerer, the explanation, likely
+    causes, case memory and confirmed causes read the known cause list (`embodiq.known_causes`), never the module
+    that scripts injected faults, and never the truth store."""
+    import subprocess
+    import sys
+    code = ("import sys; import embodiq.writer, embodiq.follow_up, embodiq.explanation, embodiq.likely_causes, "
+            "embodiq.case_memory, embodiq.confirmed_causes; "
+            "print(sorted(m for m in ('embodiq.fault_scenarios', 'embodiq.truth', 'embodiq.scorecard') "
+            "if m in sys.modules))")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=True)
+    assert result.stdout.strip() == "[]"
+
+
 def test_the_pack_holds_case_memory_as_known_when_the_episode_opened(tmp_path):
     """Case memory fills the pack's case-match slot: only cases confirmed before the episode opened, from evidence
     up to its fault report. A later correction of that case, or the reports after the fault, change nothing."""

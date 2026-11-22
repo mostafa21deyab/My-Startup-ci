@@ -28,7 +28,8 @@ Known cause D (compressor pressure drop) acts on the shared air line. It is one 
 stations: each station's incident episode lists it once, as the air line's, and names the other's episode.
 
 `Namer` writes one "likely_causes" inference per fault incident episode on a pneumatic station (with its
-`incident_id`); `for_incident` is the read API for later layers.
+`incident_id`); `for_incident` is the read API for later layers. Naming reads the known cause list
+(`embodiq.known_causes`); only training scripts its generated incidents through the fault scenarios.
 """
 
 from contextlib import closing
@@ -40,7 +41,7 @@ import pickle
 import random
 
 from . import unfamiliar
-from .fault_scenarios import KNOWN_CAUSES, parse_scenario
+from .known_causes import KNOWN_CAUSES
 from .inferences import InferenceStore, read_inferences
 from .packaging import PERIOD, PNEUMATIC, STATIONS, TIMEOUT_MS, TRANSFER_TIMEOUT, play
 from .store import connect_readonly, has_table, instant
@@ -243,6 +244,7 @@ def features(history, source, ref, fallbacks=None):
 # ---- Generated incidents -----------------------------------------------------------------------------------------
 
 def _scenario(rng, index, causes=CAUSES):
+    from .fault_scenarios import parse_scenario  # training only: naming a live episode never loads it
     cause = rng.choice(causes)
     station = "air-line" if cause in SHARED else rng.choice(PNEUMATIC)
     fault = {"id": "F1", "cause": cause, "station": station, "component": "generated",

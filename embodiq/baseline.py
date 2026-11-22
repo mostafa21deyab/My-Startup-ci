@@ -24,7 +24,6 @@ from statistics import median
 from contextlib import closing
 from pathlib import Path
 
-from .fault_scenarios import load_scenario
 from .inferences import InferenceStore, read_inferences
 from .packaging import STATIONS, play
 from .store import connect_readonly, has_table, instant
@@ -66,6 +65,7 @@ def fit(rows, units, k=K, persist=PERSIST):
 
 def simulated_healthy(seeds=FIT_SEEDS):
     """Healthy rows from the simulated cell's `healthy` scenario, one per banded signal per running sample."""
+    from .fault_scenarios import load_scenario  # fitting only; judging live reports never loads the scenarios
     scenario, banded = load_scenario("healthy"), banded_signals()
     for seed in seeds:
         for sample in play(scenario, seed):

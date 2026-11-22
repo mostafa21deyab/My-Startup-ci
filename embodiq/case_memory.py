@@ -43,7 +43,7 @@ from pathlib import Path
 import random
 
 from .baseline import healthy_bands
-from .fault_scenarios import KNOWN_CAUSES, parse_scenario
+from .known_causes import KNOWN_CAUSES
 from .inferences import InferenceStore, read_inferences
 from .likely_causes import (AIR_LINE, FEATURES, SOURCES, WINDOW_HOURS, features, history_from_evidence,
                             history_from_samples, reference, split_by_run)
@@ -230,6 +230,7 @@ def first_deviation(history, source, bands=None):
 # ---- Generated incidents, calibration and held-out measures ------------------------------------------------------
 
 def _generated_scenario(rng, index, causes):
+    from .fault_scenarios import parse_scenario  # calibration only: comparing live episodes never loads it
     cause = rng.choice(causes)
     station = "air-line" if KNOWN_CAUSES[cause].stations == ("air-line",) else rng.choice(PNEUMATIC)
     fault = {"id": "F1", "cause": cause, "station": station, "component": "generated",
