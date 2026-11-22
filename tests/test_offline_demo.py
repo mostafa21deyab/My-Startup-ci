@@ -1,11 +1,14 @@
-"""The existing conveyor demo, investigated by a local model with outbound network blocked (ADR 0005)."""
+"""The conveyor demo and the packaging demo, with the local model, with outbound network blocked (ADR 0005)."""
+import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
 import time
 
 from test_agent_runs import completion, final_report, manifest, message, provider
+from test_packaging_demo import model_dir  # noqa: F401  (module fixture)
 
 # Loaded by every Python process started with this directory on PYTHONPATH (the rehearsal's weaker fallback,
 # `embodiq.offline`). Loopback stays open; any other address, or a lookup of any other name, is refused and logged.
@@ -76,3 +79,74 @@ def test_live_demo_without_a_local_runtime_fails_clearly_and_names_the_setup_com
     assert 'uv run python -m embodiq setup-model --model qwen3-4b-instruct-2507' in result.stderr
     assert 'Traceback' not in result.stderr
     assert log.read_text() == ''
+
+
+# The packaging demo as `python -m embodiq demo --packaging ...`, with TSPulse and Chronos swapped for the tests'
+# fakes at their seams (the default suite has no weights). A canary first: the guard refuses an outbound connection
+# inside this very process (not logged, so the run's block log stays the proof).
+PACKAGING = '''
+import os, socket, sys
+sys.path.insert(0, {tests!r})
+log = os.environ.pop("EMBODIQ_BLOCK_LOG")
+try:
+    socket.create_connection(("203.0.113.1", 9), timeout=1)
+except PermissionError:
+    print("Network guard active in the demo process", flush=True)
+os.environ["EMBODIQ_BLOCK_LOG"] = log
+from embodiq import packaging_demo
+from test_early_warning import FakeForecaster
+from test_tspulse import HEALTH
+
+def health_model():
+    print("TSPulse health score on: fake scorer (tests), at its seam.", flush=True)
+    return HEALTH
+
+def forecaster():
+    print("Chronos early warning on: fake forecaster (tests), at its seam.", flush=True)
+    return FakeForecaster()
+
+packaging_demo.health_model, packaging_demo.forecaster = health_model, forecaster
+sys.argv = ["embodiq", *{argv!r}]
+from embodiq.__main__ import main
+main()
+'''
+
+
+def test_the_packaging_full_story_runs_every_model_layer_with_outbound_network_blocked(tmp_path, model_dir):
+    """ADR 0005: "a test with the network blocked proves it", for the packaging demo. The default full story plays
+    with every layer on (bands, TSPulse, likely causes, early warning with Chronos, case memory, the incident
+    explanation by the local model, the scorecard), every Python process started with the in-process guard. No
+    connection left loopback. The guard does not cover Mosquitto (not Python); `embodiq rehearse` blocks at the OS
+    level."""
+    from test_model_explanation import worded
+
+    def respond(body, _):
+        if body['max_tokens'] == 1:
+            return 200, completion({'content': 'OK'})
+        return 200, completion({'content': json.dumps(worded(json.loads(body['messages'][-1]['content'])))})
+    argv = ['demo', '--packaging', '--run-seconds', '30', '--duration', '8', '--likely-causes-model', model_dir,
+            '--live-investigation']
+    with provider(respond) as (config, requests):
+        environment, log = offline(tmp_path, config)
+        output, errors = tmp_path / 'demo.log', tmp_path / 'demo-errors.log'
+        code = PACKAGING.format(tests=str(Path(__file__).parent), argv=argv)
+        with output.open('w') as out, errors.open('w') as err:
+            process = subprocess.Popen([sys.executable, '-c', code], env=environment, stdout=out, stderr=err)
+            try:
+                process.wait(timeout=420)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+        stdout, stderr = output.read_text(), errors.read_text()
+    assert process.returncode == 0, stdout + stderr
+    assert 'Traceback' not in stderr, stderr
+    assert 'Network guard active in the demo process' in stdout
+    for layer in ('TSPulse health score on: fake scorer', 'Chronos early warning on: fake forecaster',
+                  'Case memory on: ', 'Loading local model gemma-4-e4b-it-q4_0', 'Fault scenario: full-story',
+                  '(6 of 6)', 'Run ended', 'Scorecard: ', 'Demo stopped'):
+        assert layer in stdout, (layer, stdout)
+    assert stdout.count('An inference from the evidence, not a confirmed cause.') == 6  # likely causes, each episode
+    assert stdout.count('written by the local model') >= 1
+    assert any(body['max_tokens'] != 1 for body in requests), 'the local model was asked over loopback'
+    assert log.read_text() == '', 'no outbound connection at runtime: ' + log.read_text()
