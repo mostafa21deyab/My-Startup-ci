@@ -5,10 +5,39 @@ download them once (`embodiq.setup_model`)."""
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import subprocess
 
 
 class Unavailable(Exception):
     """A model cannot run here; the message says what is missing and how to set it up."""
+
+
+def default_dir(env, relative):
+    """A model directory: `env` when set; else `relative` (under the repo's data/). In a git worktree that lacks
+    it, the main checkout's copy, so worktrees share one set of model files."""
+    if os.environ.get(env):
+        return Path(os.environ[env])
+    path = Path(relative)
+    if not path.exists():
+        main = _main_checkout()
+        if main is not None and (main / relative).exists():
+            return main / relative
+    return path
+
+
+def _main_checkout():
+    """The main checkout of the git repo here (the parent of `git rev-parse --git-common-dir`), or None."""
+    try:
+        common = subprocess.run(["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True,
+                                timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return Path(common).resolve().parent if common else None
+
+
+def likely_causes_dir():
+    """The trained likely-causes model's default directory (EMBODIQ_LIKELY_CAUSES_DIR moves it)."""
+    return default_dir("EMBODIQ_LIKELY_CAUSES_DIR", "data/models/likely-causes")
 
 
 @dataclass(frozen=True)
@@ -31,7 +60,7 @@ class Weights:
         return self.files["model.safetensors"][1][:12]
 
     def directory(self, directory=None):
-        return Path(directory or os.environ.get(self.env) or self.default_dir)
+        return Path(directory) if directory else default_dir(self.env, self.default_dir)
 
     def check(self, directory=None):
         """The weight directory, after checking every file is there at its pinned size (raises `unavailable`).

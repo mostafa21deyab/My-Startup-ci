@@ -15,7 +15,7 @@ from embodiq.robot_store import ROBOT_DEATH
 from embodiq.store import Store
 from test_combined_timeline import observe
 from test_dashboard import dashboard
-from test_live_board import CONVEYOR_ENDPOINT, RUNNING_BOTH, Clock, diagnose, our_outage, record
+from test_live_board import RUNNING_BOTH, Clock, diagnose, our_outage, record
 
 
 def investigate(url, machine, at, **extra):

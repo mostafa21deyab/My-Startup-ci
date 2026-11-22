@@ -3,7 +3,6 @@ about 50 s on the demo Mac, not one per language); another language is worded on
 model did not word in time shows the template labelled as a fallback, with the reason, never as if the model had
 not been asked. Tested at the HTTP boundary with a fake local model runtime."""
 from contextlib import ExitStack
-import json
 import time
 
 from embodiq.fault_scenarios import load_scenario

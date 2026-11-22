@@ -673,7 +673,7 @@ def workers_section(workers):
                          measure("Workers in error now", sum(w["state"] == "error" for w in workers)),
                          measure("Errors seen", sum(w["errors"] for w in workers))],
             "columns": [column("worker", "Layer"), column("state", "State"), column("errors", "Errors seen"),
-                        column("since", "Last error", "time"), column("error", "Last error message")],
+                        column("since", "Last error", "time"), column("error", "Last error text")],
             "rows": workers}
 
 

@@ -14,8 +14,9 @@ from embodiq.robot_store import (DATA_WITHOUT_BIRTH, HOST_CONNECTED, HOST_INTERR
 from embodiq.simulator import NAMESPACE
 from embodiq.store import Store
 from test_dashboard import dashboard
-from test_robot_reports import (HOST, ROBOT, broker, embodiq, evidence, free_port, publish_as_robot, robot, running,
-                                start_broker, wait_until)  # noqa: F401  (broker is a fixture)
+from test_robot_reports import broker  # noqa: F401 (broker is a fixture)
+from test_robot_reports import (HOST, ROBOT, embodiq, evidence, free_port, publish_as_robot, robot, running,
+                                start_broker, wait_until)
 
 
 def recorder(path, broker_address, *args):
@@ -258,7 +259,7 @@ def test_our_broker_disconnect_is_a_collector_interruption_not_robot_offline(tmp
     assert found == [HOST_CONNECTED, ROBOT_BIRTH, HOST_INTERRUPTED, HOST_CONNECTED]
     [gap] = data["robot_coverage"]["gaps"]
     assert gap["scope"] == "collector" and gap["cause"] == "collector_interrupted"
-    assert "not robot offline" in gap["detail"] and not gap["open"]
+    assert "not a robot state" in gap["detail"] and not gap["open"]
     assert gap["edge_node"] is None
 
 

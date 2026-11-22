@@ -13,7 +13,6 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
-import os
 from threading import Thread
 from urllib.request import urlopen
 

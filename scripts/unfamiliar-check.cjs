@@ -36,7 +36,7 @@ run(async (browser, [approved, first, withdrawn, second, known, third]) => {
     await section.waitFor();
     text = await section.innerText();
     assert.match(text, /Likely causes · confidence level 90% \(setting\)/);
-    assert.match(await section.locator('.measured-coverage').innerText(), MEASURED);
+    assert.match(await section.locator('.measured-confidence').innerText(), MEASURED);
     assert.match(text, /Pusher P1 · fitting leak/);
     assert.doesNotMatch(text, /Unfamiliar pattern/);
     // The per-cause p-value is glossed: a conformal p-value, not the chance that this is the cause.

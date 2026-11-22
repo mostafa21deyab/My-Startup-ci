@@ -9,7 +9,7 @@ from embodiq.simulator import NAMESPACE, conveyor, update
 from embodiq.store import Store
 import embodiq.store as storage
 from test_dashboard import dashboard
-from test_observations import endpoint, eventually
+from test_observations import endpoint, eventually  # noqa: F401 (endpoint is a fixture)
 
 
 def evidence(url):

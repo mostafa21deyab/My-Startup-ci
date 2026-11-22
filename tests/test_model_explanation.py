@@ -457,6 +457,7 @@ def test_the_incident_shows_which_path_wrote_its_explanation(tmp_path, model_dir
 
 # ---- The whole demo run: the automatic investigation flow, outbound network blocked --------------------------------
 
+@pytest.mark.slow
 def test_the_packaging_demo_words_each_episode_through_the_automatic_flow_offline(tmp_path, model_dir):
     """Full story, 6 fault episodes, German as the site's default language (#55), the investigator on a fake local
     model that invents a number in every second answer in each language: half are shown as model-written, half fall

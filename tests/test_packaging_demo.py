@@ -75,6 +75,7 @@ def hidden(url, route):
         return error.code, error.read().decode()
 
 
+@pytest.mark.slow
 def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_fault(tmp_path, model_dir):
     output = tmp_path / "demo.log"
     with output.open("w") as out:
@@ -267,8 +268,41 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     measures = {m["label"]: m["value"] for m in causes["measures"]}
     assert measures["Confidence level (configured)"] == 90 and measures["Misses"] == 0
     assert "Single cause" in page and "Two or fewer" in page
-    for word in ("target", "pass", "fail", "goal"):
-        assert word not in page.lower() and word not in json.dumps(card).lower(), word
+    assert verdicts(card, page) == []
+
+
+# Spec #43: the scorecard is "measured only, no pass targets" (story 78: so the demo reports honestly instead of
+# being tuned to pass). So no pass mark and no verdict on the run or demo. Saying what a model did ("did not
+# calibrate", "failed the check") is honest reporting and allowed.
+PASS_MARK = re.compile(r"\b(targets?|goals?|pass(ing)? marks?|pass/fail|pass or fail)\b", re.I)
+RUN_VERDICT = re.compile(r"\b(run|demo|scenario|scorecard|embodiq) (passed|failed|passes|fails)\b", re.I)
+VERDICT = {"pass", "passed", "fail", "failed", "ok", "success", "met", "not met"}
+
+
+def verdicts(card, page):
+    """Pass marks and verdicts in a scorecard: its JSON and its page."""
+    def values(item):
+        if isinstance(item, dict):
+            for value in item.values():
+                yield from values(value)
+        elif isinstance(item, list):
+            for value in item:
+                yield from values(value)
+        else:
+            yield item
+    found = [f"verdict value {v!r}" for v in values(card) if isinstance(v, str) and v.strip().lower() in VERDICT]
+    for text in (json.dumps(card), page):
+        found += [m.group() for pattern in (PASS_MARK, RUN_VERDICT) for m in pattern.finditer(text)]
+    return found
+
+
+def test_the_scorecard_check_allows_model_status_but_no_pass_mark_or_verdict():
+    honest = {"sections": [{"note": "Chronos did not calibrate; the local model failed the check 2 times.",
+                            "rows": [{"result": "Detected"}, {"result": "Missed"}]}]}
+    assert verdicts(honest, "<p>Template fallback: the model's text failed the check.</p>") == []
+    assert verdicts({"rows": [{"result": "Pass"}]}, "") == ["verdict value 'Pass'"]
+    assert verdicts({"note": "Lead time target: 2 h"}, "") == ["target"]
+    assert verdicts({}, "<h1>Demo passed</h1>") == ["Demo passed"]
 
 
 def status(url, route, method="GET"):
@@ -280,6 +314,7 @@ def status(url, route, method="GET"):
         return error.code
 
 
+@pytest.mark.slow
 def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incident_episode(tmp_path, model_dir):
     output = tmp_path / "demo.log"
     with output.open("w") as out:

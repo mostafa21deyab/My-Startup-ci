@@ -38,7 +38,7 @@ def downstream_interlock(observations):
         return None
     return {"kind": "downstream_interlock", "label": "Downstream blocked (simulator rule)",
             "detail": "Reported downstream unavailability and stopped state are consistent with the declared "
-                      "simulator interlock. These are separate reports, not an atomic snapshot or a physical-cause diagnosis.",
+                      "simulator interlock. These are separate reports, not an atomic snapshot or proof of a physical cause.",
             "evidence_ids": [row["id"] for row in reports.values()]}
 
 

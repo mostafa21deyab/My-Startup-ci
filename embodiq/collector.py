@@ -65,7 +65,7 @@ async def collect(path, endpoint=ENDPOINT, source="conveyor-sim", stop=None, nam
                             queuesize=100, sampling_interval=50)
                     store.diagnostic(source, endpoint, "subscribed",
                                      "100 ms requested publishing; 50 ms sampling; queue 100 per signal. "
-                                     "No backfill or completeness guarantee.", session_id)
+                                     "Missed reports are never filled in; no completeness guarantee.", session_id)
                     logger.info("Subscribed to %s", endpoint)
                     next_heartbeat = 0
                     while not stop.is_set():
