@@ -432,7 +432,8 @@ def render(record, lines):
     out += [f"- Loopback {loop['target']}: {'answered' if loop['reached'] else loop['error']}"]
     scale = record.get("machine_hours_per_second")
     out += ["", "## Layers: where and when", "",
-            "t = seconds after Step 1 (playback start); ≈ machine hours from the playback rate. The API is polled every 1.5 s, so a first-shown time can be up to ~2 s late (narration lines are checked at once).", "",
+            "t = seconds after Step 1 (playback start); ≈ machine hours from the playback rate. The API is polled "
+            "every 1.5 s, so a first-shown time can be up to ~2 s late (narration lines are checked at once).", "",
             "| Layer | First shown | ≈ machine h | Where | What |", "|---|---|---|---|---|"]
     for name in LAYERS:
         found = record["layers"].get(name)
