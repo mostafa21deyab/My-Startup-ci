@@ -407,13 +407,20 @@ def fallback(pack, model, failed, reason, language=DEFAULT_LANGUAGE):
                     "notice": _say(language, "not_shown", title=who["title"], reason=reason[0].lower() + reason[1:])}
 
 
-def missed(pack, model, error, language=DEFAULT_LANGUAGE):
+MISSED = ("late", "not_asked", "did_not_answer")
+
+
+def missed(pack, model, error, language=DEFAULT_LANGUAGE, why=None):
     """The record of a run that ended before the model answered in `language` (deadline, stop), or never got a queue
     place (queue full, owner decision 2026-11-22): the template, labelled as a fallback saying so (#59), never shown
-    as if the model had not been asked."""
-    key = "late" if "deadline" in error.lower() else "not_asked" if "queue is full" in error else "did_not_answer"
+    as if the model had not been asked. `why` (one of MISSED) is the typed outcome, kept as the record's `missed`:
+    the caller says "not_asked" for a refused queue place; otherwise a deadline error is "late", any other
+    "did_not_answer"."""
+    key = why or ("late" if "deadline" in error.lower() else "did_not_answer")
+    if key not in MISSED:
+        raise ValueError(f"Unknown missed outcome {key!r}")
     return {"pack_id": pack["id"], "language": language, "model": model_of(model), "model_explanation": None,
-            "check": None, "score": None, "error": error, "writer": "template", "seconds": None,
+            "check": None, "score": None, "error": error, "writer": "template", "seconds": None, "missed": key,
             "explanation": fallback(pack, model, ["model_run"], _say(language, key, error=error), language)}
 
 

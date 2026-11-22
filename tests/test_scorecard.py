@@ -105,12 +105,17 @@ def test_an_air_line_fault_is_one_fault_detected_by_either_station_and_each_faul
 
 def test_the_writer_section_counts_a_queue_full_refusal_as_not_asked_like_its_label():
     """Found in the #60 rehearsal: the page labels a queue-full refusal "the local model was not asked", but the
-    scorecard counted it as "model did not answer". Each path is counted as the page labels it."""
+    scorecard counted it as "model did not answer". Each path is counted as the page labels it, by the record's
+    typed outcome (`missed`), never by matching its error text."""
     from embodiq.scorecard import writer_path
-    refused = {"writer": "template", "error": "Investigation queue is full; try after active work finishes"}
-    late = {"writer": "template", "error": "Investigation deadline exceeded"}
+    refused = {"writer": "template", "error": "Investigation queue is full; try after active work finishes",
+               "missed": "not_asked"}
+    late = {"writer": "template", "error": "Investigation deadline exceeded", "missed": "late"}
     rejected = {"writer": "template", "error": None}
     assert writer_path(refused) == "Template fallback · model not asked (queue full)"
+    # The same words in another error are not a queue-full refusal.
+    assert writer_path({"writer": "template", "error": "queue is full", "missed": "did_not_answer"}) == (
+        "Template fallback · model did not answer")
     assert writer_path(late) == "Template fallback · model did not answer"
     assert writer_path(rejected) == "Template fallback · rejected by the check"
     assert writer_path({"writer": "model", "error": None}) == "Local model"

@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 import pytest
 
 from embodiq.store import Store, utc_now
+from embodiq.workflow import Workflow, WorkflowError
 from test_agent_runs import completion, provider, wait_run
 from test_incidents import application, get, post, report
 from test_operations_loop import CONFIG, live_fault
@@ -112,6 +113,15 @@ def test_a_rejected_claim_shows_the_template_labelled_with_the_reason(tmp_path):
     assert explanation["fallback"]["failed"] == ["model_run"]
     assert "queue is full" in explanation["fallback"]["reason"]
     assert len([r for r in requests if r["max_tokens"] != 1]) == 1  # never asked
+    # The refusal is typed: the record says "not asked" in a code, not only in its words.
+    assert Workflow(path, workflow).explanation_record(refused["incident_id"])["missed"] == "not_asked"
+
+
+def test_a_full_queue_is_a_typed_refusal():
+    from embodiq.agent import QueueFull
+    refused = QueueFull()
+    assert isinstance(refused, WorkflowError) and refused.status == 409
+    assert str(refused) == "Investigation queue is full; try after active work finishes"
 
 
 def test_a_manual_explanation_run_before_the_pack_exists_is_refused_without_a_queue_place(tmp_path):

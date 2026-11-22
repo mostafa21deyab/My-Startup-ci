@@ -437,7 +437,7 @@ def writer_path(record):
         return "Template only · model not asked"
     if record["writer"] == "model":
         return "Local model"
-    if record["error"] and "queue is full" in record["error"]:
+    if record.get("missed") == "not_asked":
         return "Template fallback · model not asked (queue full)"
     return "Template fallback · model did not answer" if record["error"] else "Template fallback · rejected by the check"
 

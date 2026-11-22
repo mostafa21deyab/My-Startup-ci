@@ -17,6 +17,13 @@ class InvestigationFailure(ValueError):
     """Safe, application-owned error text; never a raw model output."""
 
 
+class QueueFull(WorkflowError):
+    """A run refused a queue place: `max_pending` runs are already queued or running."""
+
+    def __init__(self):
+        super().__init__('Investigation queue is full; try after active work finishes', 409)
+
+
 def object_schema(properties):
     return {'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False}
 
@@ -252,8 +259,8 @@ class Investigations:
         run_id = str(uuid4())
         try:
             return self.claim(identifier, body, context, run_id)
-        except WorkflowError as error:
-            if self.explains(incident) and error.status == 409 and 'queue is full' in str(error):
+        except QueueFull as error:
+            if self.explains(incident):
                 self.refused(identifier, language, str(error), run_id)
             raise
 
@@ -270,7 +277,8 @@ class Investigations:
         record = self.workflow.explanation_record(identifier, language)
         if pack is None or record and record['pack_id'] == pack['id'] and record['writer'] == 'model':
             return
-        self.workflow.record_explanation(identifier, run_id, writer.missed(pack, self.provider, error, language))
+        self.workflow.record_explanation(identifier, run_id,
+                                         writer.missed(pack, self.provider, error, language, why="not_asked"))
 
     def claim(self, identifier, body, context, run_id):
         with self.lock:
@@ -287,7 +295,7 @@ class Investigations:
                 if any(row['incident_id'] == identifier for row in active):
                     raise WorkflowError('An investigation is already queued or running for this incident', 409)
                 if len(active) >= self.limits['max_pending']:
-                    raise WorkflowError('Investigation queue is full; try after active work finishes', 409)
+                    raise QueueFull()
                 if db.execute('SELECT version FROM incidents WHERE id=?', (identifier,)).fetchone()[0] != body['version']:
                     raise WorkflowError('Incident changed. Refresh and review before starting', 409)
                 db.execute('INSERT INTO investigation_runs(id,incident_id,provider,environment,model,status,created_at,context,constraints,activity) VALUES(?,?,?,?,?,?,?,?,?,?)',
