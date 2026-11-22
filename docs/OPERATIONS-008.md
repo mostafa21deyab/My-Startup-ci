@@ -10,7 +10,7 @@ Continue the real simulator/collector workflow in OPERATIONS-015/016, with an op
 
 1. Download the model file once and check the local runtime serves it: `uv run python -m embodiq setup-model` (add `--check-only` to only report what is missing).
 2. Start a local OpenAI-compatible runtime on loopback: Ollama, or llama.cpp `llama-server --port 11434`.
-3. Pick the model with `EMBODIQ_MODEL`: `gemma-4-e4b` (default) or the backup `qwen3-4b-instruct-2507`. Set `EMBODIQ_MODEL_URL` only for a non-default loopback runtime (default `http://127.0.0.1:11434/v1`).
+3. Pick the model with `EMBODIQ_MODEL`: `gemma-4-e4b` (default) or the backup `qwen3-4b-instruct-2507`. Set `EMBODIQ_MODEL_URL` only for a non-default loopback runtime (default `http://127.0.0.1:11434/v1`). Set `EMBODIQ_MODEL_CONCURRENCY` (1..4, default 1) to the number of requests the runtime answers at once: Ollama answers one at a time by default (`OLLAMA_NUM_PARALLEL=1`). With one slot a second run waits for the slot before its request starts, so the wait counts against the run deadline, not the request time-out.
 4. Start the dashboard:
 
 ```sh

@@ -57,10 +57,20 @@ def profile(model_id):
     return MODELS[model_id]
 
 
+# Requests the runtime answers at once. Ollama's default (OLLAMA_NUM_PARALLEL=1) answers one at a time: a second
+# request waits inside the runtime, and that wait would count against its request time-out. With one slot the
+# investigator queues it instead, before the request starts (owner decision 2026-11-22).
+DEFAULT_CONCURRENCY, MAX_CONCURRENCY = 1, 4
+
+
 def settings(environ=os.environ):
-    """Runtime URL and model profile from configuration (EMBODIQ_MODEL_URL, EMBODIQ_MODEL)."""
+    """Runtime URL, model profile and concurrency from configuration (EMBODIQ_MODEL_URL, EMBODIQ_MODEL,
+    EMBODIQ_MODEL_CONCURRENCY: requests the runtime answers at once, 1..4, default 1)."""
+    raw = environ.get('EMBODIQ_MODEL_CONCURRENCY') or str(DEFAULT_CONCURRENCY)
+    if not raw.isdigit() or not 1 <= int(raw) <= MAX_CONCURRENCY:
+        raise ValueError(f'EMBODIQ_MODEL_CONCURRENCY must be a whole number from 1 to {MAX_CONCURRENCY}')
     return {'base_url': environ.get('EMBODIQ_MODEL_URL') or DEFAULT_URL,
-            'model': environ.get('EMBODIQ_MODEL') or DEFAULT_MODEL}
+            'model': environ.get('EMBODIQ_MODEL') or DEFAULT_MODEL, 'max_concurrent': int(raw)}
 
 
 def loopback_url(base_url):

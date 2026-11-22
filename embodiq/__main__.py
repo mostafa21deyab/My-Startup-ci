@@ -74,7 +74,7 @@ def main():
         command.add_argument("--username", default=user)
         command.add_argument("--password", default=user + "-demo", help="Demo credential from examples/mosquitto")
     walkthrough = commands.add_parser("demo", help="One owned fictional simulator/collector/workspace walkthrough (investigator off by default)")
-    walkthrough.add_argument("--live-investigation", action="store_true", help="Explicit opt-in to the local model investigator (EMBODIQ_MODEL_URL, EMBODIQ_MODEL), with one automatic attempt. With --packaging: the local model words each fault incident episode's explanation (one automatic attempt each); the template shows when its text fails the check")
+    walkthrough.add_argument("--live-investigation", action="store_true", help="Explicit opt-in to the local model investigator (EMBODIQ_MODEL_URL, EMBODIQ_MODEL, EMBODIQ_MODEL_CONCURRENCY: requests the runtime answers at once, default 1), with one automatic attempt. With --packaging: the local model words each fault incident episode's explanation (one automatic attempt each); the template shows when its text fails the check")
     walkthrough.add_argument("--duration", type=positive, help="Stop this owned demo after this many seconds (default: Ctrl-C)")
     walkthrough.add_argument("--with-robot", action="store_true", help="Five-step conveyor + simulated robot story "
                              "over a local Mosquitto broker (needs mosquitto installed)")

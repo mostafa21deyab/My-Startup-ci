@@ -8,7 +8,7 @@ from threading import Event, Lock, Semaphore, Thread, Timer
 import time
 from uuid import uuid4
 
-from .local_model import LocalModel, LocalModelError, settings
+from .local_model import MAX_CONCURRENCY, LocalModel, LocalModelError, settings
 from .store import utc_now
 from .workflow import WorkflowError, encode
 
@@ -130,10 +130,13 @@ class Investigations:
         self.model = self.provider.served_name
         # Sized for a 4-bit 4B model on a busy 16 GB laptop (Apple M4): a tool round takes 2-15 s, the structured
         # report 30-60 s, and the first request after the runtime unloaded the model also loads it.
+        # One slot by default: the local runtime answers one request at a time (Ollama), and a request's time-out
+        # starts only once it holds a slot, so waiting for one counts against the run deadline, not the request.
         self.limits = {'max_rounds': 6, 'max_tools': 8, 'deadline_seconds': 180,
-                       'request_timeout': 90, 'max_output_tokens': 2400, 'max_concurrent': 2, 'max_pending': 4}
+                       'request_timeout': 90, 'max_output_tokens': 2400, 'max_concurrent': MAX_CONCURRENCY,
+                       'max_pending': 4}
         for key, maximum in self.limits.copy().items():
-            value = config.get(key, maximum)
+            value = config.get(key, defaults['max_concurrent'] if key == 'max_concurrent' else maximum)
             if type(value) not in (int, float) or not 0 < value <= maximum or key not in ('deadline_seconds', 'request_timeout') and type(value) is not int:
                 raise ValueError('Investigator limits must be positive and no higher than bounded defaults')
             self.limits[key] = value
