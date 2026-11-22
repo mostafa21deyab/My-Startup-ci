@@ -74,10 +74,11 @@ class Fake:
     served_name, title = "fake-writer", "Fake local model (tests)"
 
     def __init__(self, answer):
-        self.answer, self.requests = answer, []
+        self.answer, self.requests, self.schemas = answer, [], []
 
     def chat(self, messages, *, timeout, tools=None, schema=None, max_tokens=2400):
         self.requests.append(messages)
+        self.schemas.append(schema)
         answer = self.answer(json.loads(messages[-1]["content"]))
         return {"content": answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False),
                 "tool_calls": [], "finish_reason": "stop"}
@@ -267,7 +268,7 @@ def test_an_english_viewer_gets_non_safety_steps_in_english_and_safety_steps_onl
             assert step["instruction"] == TRANSLATED[step["id"]] and step["language"] == "en"
     assert "safety steps are shown only in the SOP's approved wording (de)" in shown["notice"]
     request = model.requests[0][0]["content"]
-    assert "in English, translated faithfully" in request and "Copy each safety step" in request
+    assert "in English, translated faithfully" in request and "safety step (safety: true) by its id only" in request
     assert record["score"]["passes"], record["score"]
 
 
@@ -313,7 +314,10 @@ def test_the_viewer_switches_language_in_the_header_and_the_site_default_applies
     from test_model_explanation import http_answer
     workflow, [fault] = explained(tmp_path, load_scenario("air-leak"), model_dir)
     with ExitStack() as stack:
-        config, requests = stack.enter_context(provider(http_answer(translated, worded_de)))
+        # The model references safety steps by ID only; code inserts the approved German wording (owner decision
+        # 2026-11-22), which the English page labels "Safety step — approved wording (German)".
+        config, requests = stack.enter_context(provider(http_answer(lambda view: by_reference(view, english=True),
+                                                                    by_reference)))
         url = stack.enter_context(application(
             workflow.evidence_path, workflow.path, workspace_config=workspace(ENDPOINTS),
             procedure_catalog=tmp_path / "p.json", inference_path=tmp_path / "inferences.sqlite", explanations=True,
@@ -374,3 +378,54 @@ def test_a_phrased_step_may_use_plain_hyphenated_words(air_leak):
         return result
     record = writer.write(air_leak, Fake(hyphenated), timeout=5)
     assert record["check"] == {"passes": True, "failures": []}, record["check"]
+
+
+# ---- Code-owned safety steps (owner decision 2026-11-22) -----------------------------------------------------------
+
+def by_reference(view, english=False):
+    """The model's answer as the schema now asks: each safety step by its ID only (no instruction text), every other
+    step with its instruction (phrased in English for an English viewer)."""
+    result = translated(view) if english else worded_de(view)
+    result["steps"] = [{"id": s["id"], "instruction": "" if s["safety"] else
+                        (TRANSLATED[s["id"]] if english else s["instruction"])} for s in view["procedure"]["steps"]]
+    return result
+
+
+@pytest.mark.parametrize("viewer", ["en", "de"])
+def test_code_inserts_each_safety_step_in_the_approved_wording_the_model_references_it_by_id(air_leak, viewer):
+    model = Fake(lambda view: by_reference(view, english=viewer == "en"))
+    record = writer.write(air_leak, model, timeout=5, language=viewer)
+    shown = record["explanation"]
+    assert record["check"] == {"passes": True, "failures": []}, record["check"]
+    assert shown["writer"] == "model" and shown["fallback"] is None
+    [checklist] = [s for s in shown["sections"] if s["id"] == "checklist"]
+    approved = {s["id"]: s for s in air_leak["procedure"]["steps"]}
+    assert [s["id"] for s in checklist["steps"]] == list(approved)
+    for step in checklist["steps"]:
+        if approved[step["id"]]["safety"]:
+            # The SOP's approved wording, verbatim, in the SOP's language (German), whatever the viewer's.
+            assert step["instruction"] == approved[step["id"]]["instruction"] and step["safety"]
+            assert "language" not in step and step["instruction"].startswith("SICHERHEIT")
+    assert record["score"]["passes"], record["score"]
+    # The request tells the model to reference safety steps by ID only, never to write them.
+    request = model.requests[0]
+    assert "by its id only" in request[0]["content"]
+    assert "Copy each safety step" not in request[0]["content"]
+    # The answer schema leaves no room for safety-step text: a safety step's instruction can only be empty.
+    branches = model.schemas[0]["schema"]["properties"]["steps"]["items"]["anyOf"]
+    safety = sorted(i for i, s in approved.items() if s["safety"])
+    [owned] = [b for b in branches if sorted(b["properties"]["id"]["enum"]) == safety]
+    assert owned["properties"]["instruction"] == {"type": "string", "const": ""}
+    [rest] = [b for b in branches if b is not owned]
+    assert sorted(rest["properties"]["id"]["enum"]) == sorted(set(approved) - set(safety))
+
+
+@pytest.mark.parametrize("viewer", ["en", "de"])
+def test_a_non_safety_step_with_no_instruction_is_rejected(air_leak, viewer):
+    def empty(view):
+        result = by_reference(view, english=viewer == "en")
+        next(s for s in result["steps"] if s["id"] == "lecksuche")["instruction"] = ""
+        return result
+    shown = writer.write(air_leak, Fake(empty), timeout=5, language=viewer)["explanation"]
+    assert shown["writer"] == "template" and "steps" in shown["fallback"]["failed"]
+    assert "lecksuche" in shown["fallback"]["reason"]

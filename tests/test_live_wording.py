@@ -110,3 +110,45 @@ def test_a_run_that_misses_its_deadline_in_the_queue_shows_the_template_labelled
     assert "nicht rechtzeitig" in shown[1]["fallback"]["reason"]
     # The other language was not asked for: the template, with no fallback label.
     assert (english["writer"], english["fallback"]) == ("template", None)
+
+
+def test_one_model_slot_by_default_so_waiting_for_it_does_not_count_against_a_request_timeout(tmp_path, model_dir):
+    """The local runtime answers one request at a time (Ollama, OLLAMA_NUM_PARALLEL=1). With one investigator slot
+    (the default, owner decision 2026-11-22) the second run waits for the slot, not inside the runtime, so its 3.5 s
+    request time-out covers only its own 2 s answer. With two slots it would wait 2 s inside the runtime first."""
+    import threading
+    serial = threading.Lock()
+
+    def respond(body, number):
+        if body["max_tokens"] == 1:
+            return 200, completion({"content": "OK"})
+        with serial:
+            time.sleep(2)
+            return http_answer()(body, number)
+    stack, url, faults, requests = served(tmp_path, model_dir, respond, scenario="full-story",
+                                          request_timeout=3.5, deadline_seconds=60)
+    first, second = faults[:2]
+    with stack:
+        limits = get(url, "/api/agents")["limits"]
+        runs = [post(url, f"/api/incidents/{f['id']}/investigations", {"version": f["version"]})
+                for f in (first, second)]
+        runs = [wait_run(url, run["id"]) for run in runs]
+        shown = [get(url, f"/api/incidents/{f['id']}")["explanation"] for f in (first, second)]
+    assert [run["status"] for run in runs] == ["completed", "completed"], [run["error"] for run in runs]
+    assert limits["max_concurrent"] == 1
+    assert [e["writer"] for e in shown] == ["model", "model"]
+
+
+def test_model_concurrency_is_a_setting(tmp_path):
+    import pytest
+    from embodiq.agent import Investigations
+    from embodiq.local_model import settings
+    from embodiq.workflow import Workflow
+    assert settings({})["max_concurrent"] == 1
+    assert settings({"EMBODIQ_MODEL_CONCURRENCY": "2"})["max_concurrent"] == 2
+    for bad in ("0", "x", "9"):
+        with pytest.raises(ValueError):
+            settings({"EMBODIQ_MODEL_CONCURRENCY": bad})
+    workflow = Workflow(tmp_path / "evidence.sqlite", tmp_path / "workflow.sqlite")
+    assert Investigations(workflow, {"model": "gemma-4-e4b", "max_concurrent": 2}).limits["max_concurrent"] == 2
+    assert Investigations(workflow, {"model": "gemma-4-e4b"}).limits["max_concurrent"] == 1

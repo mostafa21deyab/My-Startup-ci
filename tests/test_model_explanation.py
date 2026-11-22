@@ -337,8 +337,9 @@ def test_the_prompt_holds_only_the_evidence_pack_and_no_injected_fault(air_leak)
     schema = request["schema"]["schema"]
     line = schema["properties"]["what_happened"]["items"]
     assert set(line["properties"]["evidence"]["items"]["enum"]) == {e["id"] for e in air_leak["evidence"]}
-    assert schema["properties"]["steps"]["items"]["properties"]["id"]["enum"] == [
-        s["id"] for s in air_leak["procedure"]["steps"]]
+    steps = schema["properties"]["steps"]["items"]["anyOf"]
+    assert sorted(i for branch in steps for i in branch["properties"]["id"]["enum"]) == sorted(
+        s["id"] for s in air_leak["procedure"]["steps"])
 
 
 def test_scored_against_the_template_on_the_same_pack(air_leak):

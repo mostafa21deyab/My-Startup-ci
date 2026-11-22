@@ -14,7 +14,7 @@ run(async (browser, [base, incident, path]) => {
     await panel.waitFor();
     // Three suggested questions from the evidence pack, each one click.
     const suggested = panel.locator('.suggested button');
-    assert.deepEqual(await suggested.allInnerTexts(), ['Why not extended end sensor dead or shifted?',
+    assert.deepEqual(await suggested.allInnerTexts(), ['How sure is the list of likely causes?',
       'How far was StrokeTime outside its healthy band?', 'What are the safety steps?']);
     const answers = () => page.locator('#follow-up-questions .follow-up-answer');
     const before = await answers().count();

@@ -122,11 +122,12 @@ def questions(pack):
 
 
 def suggest(pack):
-    """The three suggested follow-up questions shown under the incident explanation, from the pack alone: why not
-    another known cause, how far the first deviation went, the safety steps (or the SOP, or where to fix). Fewer
-    than three of those: filled from the rest of the answerable fixed set, in order."""
-    answerable = {q["id"]: q["text"] for q in questions(pack) if q["expect"] == "answer"}
-    picks = [answerable.get("why-not") or answerable.get("confidence"),
+    """The three suggested follow-up questions shown under the incident explanation, from the pack alone: how sure
+    the likely causes are, how far the first deviation went, the safety steps (or the SOP, or where to fix). Fewer
+    than three of those: filled from the rest of the answerable fixed set, in order. Never "Why not X?" (owner
+    decision 2026-11-22: the local model never answered it); a viewer can still type it."""
+    answerable = {q["id"]: q["text"] for q in questions(pack) if q["expect"] == "answer" and q["id"] != "why-not"}
+    picks = [answerable.get("confidence"),
              answerable.get("deviation") or answerable.get("fault-code"),
              answerable.get("safety") or answerable.get("sop") or answerable.get("where")]
     picks = [p for p in dict.fromkeys(picks) if p]
