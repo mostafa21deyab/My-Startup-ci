@@ -5,7 +5,9 @@ What is forecast: the station's StrokeTime in machine time (the source timestamp
 fault 104 when a stroke takes longer than TIMEOUT_MS. Reports are put on a grid of STEP_HOURS (the last stroke in
 each step) while the station reports Running with no fault code; a stop or a fault starts the series again.
 
-Two methods, side by side on the same series:
+Two methods on the same series. The straight-line trend is the main warning, its estimate the headline everywhere
+(owner decision Q3, 2026-11-22); Chronos is shown beside it as a comparison, every chance marked "(Chronos
+forecast, not calibrated)". Which methods open a warning is unchanged (pending #62):
 1. Straight-line trend: a Theil-Sen line (the median of pairwise slopes, robust to one late stroke) through the last
    TREND_HOURS. Its estimate is when that line reaches TIMEOUT_MS. It warns when that is within the horizon.
 2. Chronos: a zero-shot quantile forecast (10th to 90th percentile) of the next HORIZON_HOURS, from local files
@@ -391,35 +393,50 @@ def _method(inference):
     return "straight-line trend" if inference["model"]["id"] == TREND_ID else inference["payload"].get("forecaster")
 
 
+def _chronos_text(chronos, horizon, near):
+    """Chronos's estimate as shown beside the straight line: median, 10-90% range and chances, marked not
+    calibrated."""
+    if chronos is None:
+        return "Chronos off"
+    low, high = (f"{_h(h)} h" if h is not None else f"> {horizon} h" for h in chronos["range_hours"])
+    median_text = f"~{_h(chronos['median_hours'])} h" if chronos["median_hours"] is not None else f"> {horizon} h"
+    chance = chronos["chance"]
+    return (f"Chronos median {median_text} (10–90%: {low} to {high}), chance within {near} h: "
+            f"{round(chance[str(near)] * 100)}%, within {horizon} h: {round(chance[str(horizon)] * 100)}% "
+            f"{NOT_CALIBRATED}")
+
+
+def method_label(warning):
+    """One method's warning as shown on its own (an incident episode lists each): the straight line's estimate, or
+    Chronos's, named a comparison and marked not calibrated."""
+    p = warning["payload"]
+    if warning["model"]["id"] == TREND_ID:
+        return f"Early warning · timeouts in ~{_h(p['trend_hours'])} h on the straight-line trend"
+    chronos, horizon, near = p["chronos"], p["horizon_hours"], p["near_hours"]
+    when = f"in ~{_h(chronos['median_hours'])} h" if chronos["median_hours"] is not None else f"within {horizon} h"
+    return (f"Chronos forecast (comparison) · timeouts likely {when}, chance within {near} h: "
+            f"{round(chronos['chance'][str(near)] * 100)}%, within {horizon} h: "
+            f"{round(chronos['chance'][str(horizon)] * 100)}% {NOT_CALIBRATED}")
+
+
 def warning_view(warnings):
-    """One station's early warnings (one per method that warns, same series) as one view: Chronos first."""
-    warnings = sorted(warnings, key=lambda w: w["model"]["id"] == TREND_ID)
+    """One station's early warnings (one per method that warns, same series) as one view. The straight-line trend
+    is the headline (owner decision Q3, 2026-11-22); Chronos is shown beside it, as a comparison, its chance marked
+    not calibrated. When only Chronos warns, the headline still states the straight-line estimate first. Which
+    methods open a warning is unchanged (#62)."""
+    warnings = sorted(warnings, key=lambda w: w["model"]["id"] != TREND_ID)  # the straight line first
     first = warnings[0]
     p = first["payload"]
     chronos, trend = p["chronos"], p["trend_hours"]
     horizon, near = p["horizon_hours"], p["near_hours"]
-    by_chronos = first["model"]["id"] != TREND_ID
-    if by_chronos:
-        chance = chronos["chance"]
-        when = f"in ~{_h(chronos['median_hours'])} h" if chronos["median_hours"] is not None else \
-            f"within {horizon} h"
-        label = (f"Early warning · timeouts likely {when}, chance within {near} h: "
-                 f"{round(chance[str(near)] * 100)}%, within {horizon} h: {round(chance[str(horizon)] * 100)}% "
-                 f"{NOT_CALIBRATED}")
-    else:
-        label = f"Early warning · timeouts in ~{_h(trend)} h on the straight-line trend"
-    if chronos is None:
-        chronos_text = "Chronos off"
-    else:
-        low, high = (f"{_h(h)} h" if h is not None else f"> {horizon} h" for h in chronos["range_hours"])
-        median_text = f"~{_h(chronos['median_hours'])} h" if chronos["median_hours"] is not None else \
-            f"> {horizon} h"
-        chronos_text = f"Chronos median {median_text} (10–90%: {low} to {high})"
-        if not by_chronos:
-            chronos_text += (f", chance within {horizon} h {round(chronos['chance'][str(horizon)] * 100)}% "
-                             f"{NOT_CALIBRATED}")
     trend_text = f"~{_h(trend)} h" if trend is not None else "not rising"
-    detail = f"{chronos_text} · straight-line trend over the last {p['trend_window_hours']} h: {trend_text}"
+    if first["model"]["id"] == TREND_ID:
+        label = method_label(first)
+    else:
+        label = (f"Early warning · straight-line trend: {trend_text} (no warning) · Chronos forecast warns "
+                 "(comparison, not calibrated)")
+    detail = (f"Straight-line trend over the last {p['trend_window_hours']} h: {trend_text} · beside it, for "
+              f"comparison: {_chronos_text(chronos, horizon, near)}")
     cause = None
     if p["likely_causes"] is not None:
         gradual_causes = [c for c in p["likely_causes"] if gradual(c["cause"])]
@@ -469,7 +486,7 @@ def open_warnings(inference_path, source=None):
 
 def forecast_metric(warnings):
     """The overview's forecast metric while the early warning runs."""
-    methods = sorted({m for w in warnings.values() for m in w["methods"]}, key=lambda m: m == "straight-line trend")
+    methods = sorted({m for w in warnings.values() for m in w["methods"]}, key=lambda m: m != "straight-line trend")
     names = " and ".join("Chronos" if m != "straight-line trend" else m for m in methods)
     count = len(warnings)
     label = f"{count} early warning{'s' * (count != 1)} · {names}" if count else "No early warning holds"
@@ -490,11 +507,12 @@ def for_incident(inference_path, incident, likely=None):
     ended = [w for w in read_inferences(inference_path, kind=KIND, source=incident.get("source"), limit=100000)
              if w["payload"].get("fault_observation_id") in rows] if rows and Path(inference_path).exists() else []
     if ended:
-        warnings = sorted(({"method": _method(w), "model": w["model"], "label": warning_view([w])["label"],
+        # The straight line first (owner decision Q3); Chronos beside it, as a comparison.
+        warnings = sorted(({"method": _method(w), "model": w["model"], "label": method_label(w),
                             "detail": warning_view([w])["detail"], "since": w["started_at"],
                             "lead_hours": _hours_between(w["payload"]["first_machine_at"],
                                                          w["payload"]["fault_machine_at"])} for w in ended),
-                          key=lambda w: w["method"] == "straight-line trend")
+                          key=lambda w: w["method"] != "straight-line trend")
         ahead = " · ".join(f"{w['method']} {_h(w['lead_hours'])} h ahead" for w in warnings)
         return {"state": "warned", "label": f"Early warning before this incident · {ahead}",
                 "detail": warning_view(ended)["detail"], "warnings": warnings, "sop_checks": False}

@@ -117,17 +117,20 @@ PATTERNS = [
                                                     "Prognose."),
     (r"Early warning · timeouts in ~(?P<n1>[\d.]+) h on the straight-line trend",
      "Frühwarnung · Zeitüberschreitungen in ~{n1} h laut Geradentrend"),
-    (r"Early warning · timeouts likely (?P<when>in ~[\d.]+ h|within [\d.]+ h), chance within (?P<n1>[\d.]+) h: "
-     r"(?P<n2>\d+)%, within (?P<n3>[\d.]+) h: (?P<n4>\d+)% \(Chronos forecast, not calibrated\)",
-     "Frühwarnung · Zeitüberschreitungen wahrscheinlich {when}, Wahrscheinlichkeit innerhalb von {n1} h: {n2} %, "
-     "innerhalb von {n3} h: {n4} % (Chronos-Prognose, nicht kalibriert)"),
-    (r"(?P<chronos>.+) · straight-line trend over the last (?P<n1>[\d.]+) h: (?P<trend>~[\d.]+ h|not rising)",
-     "{chronos} · Geradentrend über die letzten {n1} h: {trend}"),
+    (r"Early warning · straight-line trend: (?P<trend>~[\d.]+ h|not rising) \(no warning\) · Chronos forecast warns "
+     r"\(comparison, not calibrated\)",
+     "Frühwarnung · Geradentrend: {trend} (keine Warnung) · die Chronos-Prognose warnt (Vergleich, nicht kalibriert)"),
+    (r"Chronos forecast \(comparison\) · timeouts likely (?P<when>in ~[\d.]+ h|within [\d.]+ h), chance within "
+     r"(?P<n1>[\d.]+) h: (?P<n2>\d+)%, within (?P<n3>[\d.]+) h: (?P<n4>\d+)% \(Chronos forecast, not calibrated\)",
+     "Chronos-Prognose (Vergleich) · Zeitüberschreitungen wahrscheinlich {when}, Wahrscheinlichkeit innerhalb von "
+     "{n1} h: {n2} %, innerhalb von {n3} h: {n4} % (Chronos-Prognose, nicht kalibriert)"),
+    (r"Straight-line trend over the last (?P<n1>[\d.]+) h: (?P<trend>~[\d.]+ h|not rising) · beside it, for "
+     r"comparison: (?P<chronos>.+)", "Geradentrend über die letzten {n1} h: {trend} · daneben zum Vergleich: {chronos}"),
     (r"Chronos off", "Chronos aus"),
-    (r"Chronos median (?P<median>~[\d.]+ h|> [\d.]+ h) \(10–90%: (?P<low>.+?) to (?P<high>.+?)\)(?P<rest>.*)",
-     "Chronos-Median {median} (10–90 %: {low} bis {high}){rest}"),
-    (r", chance within (?P<n1>[\d.]+) h (?P<n2>\d+)% \(Chronos forecast, not calibrated\)",
-     ", Wahrscheinlichkeit innerhalb von {n1} h {n2} % (Chronos-Prognose, nicht kalibriert)"),
+    (r"Chronos median (?P<median>~[\d.]+ h|> [\d.]+ h) \(10–90%: (?P<low>.+?) to (?P<high>.+?)\), chance within "
+     r"(?P<n1>[\d.]+) h: (?P<n2>\d+)%, within (?P<n3>[\d.]+) h: (?P<n4>\d+)% \(Chronos forecast, not calibrated\)",
+     "Chronos-Median {median} (10–90 %: {low} bis {high}), Wahrscheinlichkeit innerhalb von {n1} h: {n2} %, "
+     "innerhalb von {n3} h: {n4} % (Chronos-Prognose, nicht kalibriert)"),
     (r"The evidence fits no known cause \(outlier p-value (?P<n1>[\d.]+), not a probability: the share of "
      r"known-cause calibration incidents at least this far out, below (?P<n2>[\d.]+)\)\. Embodiq has no basis to "
      r"name a cause; it does not mean the cause is new\.",

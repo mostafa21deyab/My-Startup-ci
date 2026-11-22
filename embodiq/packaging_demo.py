@@ -231,9 +231,10 @@ async def narrate(url, events, until, wait, likely_causes=False, case_memory=Fal
             await until(warning_or_stopped, f"{label} Faulted with fault 104", seconds)
             if warned:
                 step += 1
+                # The straight-line headline, then Chronos beside it as a comparison (owner decision Q3).
                 print(f"Step {step}: {warned['machine']['name']} is still Running, and the early warning forecasts "
-                      f"timeouts: {warned['warning']['label']}. A forecast of its stroke times, not a reported "
-                      "state.", flush=True)
+                      f"timeouts: {warned['warning']['label']}. {warned['warning']['detail']}. A forecast of its "
+                      "stroke times, not a reported state.", flush=True)
             await until(lambda: all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources),
                         f"{label} Faulted with fault 104", seconds)
             around = [spec["source"] for other, spec in STATIONS.items() if other not in (*stations, "air-line")]
