@@ -165,7 +165,7 @@ _Avoid_: Diagnosis, AI answer
 Everything an incident explanation may say about one incident episode, fixed when it is built: key observations with their evidence IDs, deviations, likely causes, where to fix, and the incident checklist. It holds only what was known when the fault was reported. An explanation that states anything not in it is rejected.
 
 **Template fallback**:
-The fixed template's incident explanation, shown when the local model's text fails the check against the evidence pack or the model gives no answer, including when it did not answer within the run's time limit. It is labelled as a fallback and says why; the rejected text is never shown. The template is also the yardstick the model's text is scored against. A template the model was never asked to replace (another language not yet requested) is shown as the template, not as a fallback.
+The fixed template's incident explanation, shown when the local model's text fails the check against the evidence pack or the model gives no answer, including when it did not answer within the run's time limit, or its run was refused a queue place (the run claims one only once the evidence pack exists). It is labelled as a fallback and says why; the rejected text is never shown. The template is also the yardstick the model's text is scored against. A template the model was never asked to replace (another language not yet requested) is shown as the template, not as a fallback.
 _Avoid_: Default answer, error message
 
 **Explanation language**:

@@ -319,6 +319,10 @@ def written_line(url, incident, timings=None):
         return None
     if not detail.get("explanation"):
         return None
+    attempt = next((a for a in request(url, "/api/agents")["watch"]["attempts"]
+                    if a["incident_id"] == incident["id"]), None)
+    if not runs and attempt and not attempt["run_id"] and not attempt["error"]:
+        return None  # its attempt is spent; the run claims its queue place once the evidence pack exists
     listing = request(url, "/api/incidents")["languages"]
     lines = []
     for choice in listing["choices"]:
@@ -333,8 +337,6 @@ def written_line(url, incident, timings=None):
             line = f"{label}: template; the local model words this language on request."
         else:
             # No run at all: say why, from the automatic attempt (ADR 0003: a refused start spends it).
-            attempt = next((a for a in request(url, "/api/agents")["watch"]["attempts"]
-                            if a["incident_id"] == incident["id"]), None)
             why = f" Its automatic attempt was spent: {attempt['error']}." if attempt and attempt["error"] else ""
             line = f"{label}: template; the local model was not asked.{why}"
         run = runs[0] if runs else None

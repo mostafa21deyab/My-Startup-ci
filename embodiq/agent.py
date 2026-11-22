@@ -112,7 +112,8 @@ class Investigations:
         (`embodiq.writer`) instead of the tool-reading report, in one language of `languages` (#55; default every
         language, the site's default first): the site's, or the one a run request names (#59: one ~50 s request
         per run keeps 6 episodes on 2 slots inside the run deadline). A run that ends before the model answered
-        records a labelled template fallback (`missed`). `provider`: the local model seam (any object with
+        records a labelled template fallback (`missed`). An explanation run claims its queue place only once the
+        episode's evidence pack exists; a refused claim also records a labelled fallback (`refused`). `provider`: the local model seam (any object with
         `served_name`, `title` and `chat`, like `LocalModel`); default the configured local runtime."""
         from .language import LANGUAGES
         self.workflow, self.explanations = workflow, explanations
@@ -242,8 +243,36 @@ class Investigations:
         incident = self.workflow.detail(identifier)
         if incident['version'] != body['version']:
             raise WorkflowError('Incident changed. Refresh and review before starting', 409)
+        # An explanation run claims its queue place only once the episode's evidence pack exists (owner decision
+        # 2026-11-22): waiting for the pack never holds a queue place or a model slot.
+        if self.explains(incident) and self.workflow.evidence_pack_of(identifier) is None:
+            raise WorkflowError('No evidence pack for this incident episode yet; an explanation run starts once '
+                                'it is built', 409)
         context = self.freeze(incident, language)
         run_id = str(uuid4())
+        try:
+            return self.claim(identifier, body, context, run_id)
+        except WorkflowError as error:
+            if self.explains(incident) and error.status == 409 and 'queue is full' in str(error):
+                self.refused(identifier, language, str(error), run_id)
+            raise
+
+    def explains(self, incident):
+        """Whether a run on this incident words its explanation (a fault incident episode, explanations on)."""
+        return self.explanations and incident['kind'] == 'fault'
+
+    def refused(self, identifier, language, error, run_id):
+        """A rejected claim on an explanation run: the template, labelled as a fallback with the reason, never
+        unlabelled. A model-written text of the same evidence pack is kept. `run_id` is the id the refused run would
+        have had; no run row holds it."""
+        from . import writer
+        pack = self.workflow.evidence_pack_of(identifier)
+        record = self.workflow.explanation_record(identifier, language)
+        if pack is None or record and record['pack_id'] == pack['id'] and record['writer'] == 'model':
+            return
+        self.workflow.record_explanation(identifier, run_id, writer.missed(pack, self.provider, error, language))
+
+    def claim(self, identifier, body, context, run_id):
         with self.lock:
             if self.stopped.is_set():
                 raise WorkflowError('Investigator is stopping', 503)

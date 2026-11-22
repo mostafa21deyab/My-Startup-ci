@@ -64,6 +64,7 @@ MESSAGES = {
         "cut": "the answer was cut at the output limit",
         "did_not_answer": "The local model did not answer: {error}",
         "late": "The local model did not word this explanation in time: {error}",
+        "not_asked": "The local model was not asked: {error}",
         "rejected": "The local model's text was rejected by the check ({reason})",
         "rejected_plain": "The local model's text was rejected by the check: {why}",
         "worded": "Worded by the local model {title} from the evidence pack. Code checked every number, unit, "
@@ -97,6 +98,7 @@ MESSAGES = {
         "tool": "die Antwort fordert ein Werkzeug an", "cut": "die Antwort wurde an der Ausgabegrenze abgeschnitten",
         "did_not_answer": "Das lokale Modell hat nicht geantwortet: {error}",
         "late": "Das lokale Modell hat diese Erklärung nicht rechtzeitig formuliert: {error}",
+        "not_asked": "Das lokale Modell wurde nicht gefragt: {error}",
         "rejected": "Der Text des lokalen Modells wurde von der Prüfung abgelehnt ({reason})",
         "rejected_plain": "Der Text des lokalen Modells wurde von der Prüfung abgelehnt: {why}",
         "worded": "Vom lokalen Modell {title} aus dem Evidenzpaket formuliert. Der Code hat jede Zahl, Einheit, jedes "
@@ -456,9 +458,10 @@ def fallback(pack, model, failed, reason, language=DEFAULT_LANGUAGE):
 
 
 def missed(pack, model, error, language=DEFAULT_LANGUAGE):
-    """The record of a run that ended before the model answered in `language` (deadline, queue, stop): the template,
-    labelled as a fallback saying so (#59), never shown as if the model had not been asked."""
-    key = "late" if "deadline" in error.lower() else "did_not_answer"
+    """The record of a run that ended before the model answered in `language` (deadline, stop), or never got a queue
+    place (queue full, owner decision 2026-11-22): the template, labelled as a fallback saying so (#59), never shown
+    as if the model had not been asked."""
+    key = "late" if "deadline" in error.lower() else "not_asked" if "queue is full" in error else "did_not_answer"
     return {"pack_id": pack["id"], "language": language, "model": model_of(model), "model_explanation": None,
             "check": None, "score": None, "error": error, "writer": "template", "seconds": None,
             "explanation": fallback(pack, model, ["model_run"], _say(language, key, error=error), language)}

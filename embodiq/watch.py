@@ -2,6 +2,7 @@
 import json
 import sqlite3
 from threading import Event, Lock, Thread
+import time
 
 from .store import utc_now
 from .workflow import WorkflowError, encode
@@ -12,6 +13,9 @@ class Watch:
         self.workflow, self.investigations = workflow, investigations
         self.stopped, self.lock = Event(), Lock()
         self.last_sync, self.error = None, None
+        # Spent attempts whose explanation run waits for its evidence pack: incident id -> (claimed at, monotonic).
+        # The run claims its queue place only once the pack exists (owner decision 2026-11-22).
+        self.waiting = {}
         self.thread = Thread(target=self.run, daemon=True, name='embodiq-watch')
 
     def settings(self):
@@ -76,6 +80,8 @@ class Watch:
                     self.last_sync, self.error = utc_now(), None
                     if settings['automatic'] and self.investigations.configured:
                         self.dispatch(settings)
+                    elif self.waiting:
+                        self.release()  # attempts already spent still start once their pack exists
             except (WorkflowError, sqlite3.Error, OSError) as error:
                 self.error = str(error) if isinstance(error, WorkflowError) else 'Workflow or evidence unavailable'
 
@@ -99,19 +105,50 @@ class Watch:
                     claims.append(incident)
             db.execute('UPDATE watch_settings SET payload=? WHERE id=1', (encode(settings),))
         for incident in claims:
+            if self.investigations.explains(incident):
+                self.waiting[incident['id']] = time.monotonic()
+            else:
+                self.launch(incident['id'], incident['version'])
+        self.release()
+
+    def release(self):
+        """Start each waiting explanation run whose evidence pack now exists, on the episode's current version. One
+        whose pack is not built within the run deadline records why; its attempt stays spent (ADR 0003)."""
+        ready = self.workflow.evidence_pack_ids()
+        for identifier, since in list(self.waiting.items()):
             if self.stopped.is_set():
-                break
-            run_id, error = None, None
-            try:
-                result = self.investigations.start(incident['id'], {'version': incident['version']})
-                run_id = result['id']
-            except (WorkflowError, sqlite3.Error, OSError) as failure:
-                error = str(failure) if isinstance(failure, WorkflowError) else 'Workflow or evidence unavailable'
-            with self.workflow.connection(True) as db:
-                db.execute('UPDATE automatic_attempts SET run_id=?,error=? WHERE incident_id=?',
-                           (run_id, error, incident['id']))
+                return
+            if identifier in ready:
+                del self.waiting[identifier]
+                self.launch(identifier)
+            elif time.monotonic() - since >= self.investigations.limits['deadline_seconds']:
+                del self.waiting[identifier]
+                self.record(identifier, None, 'No evidence pack was built for this incident episode in time')
+
+    def launch(self, identifier, version=None):
+        if self.stopped.is_set():
+            return
+        run_id, error = None, None
+        try:
+            if version is None:
+                version = self.workflow.detail(identifier)['version']
+            result = self.investigations.start(identifier, {'version': version})
+            run_id = result['id']
+        except (WorkflowError, sqlite3.Error, OSError) as failure:
+            error = str(failure) if isinstance(failure, WorkflowError) else 'Workflow or evidence unavailable'
+        self.record(identifier, run_id, error)
+
+    def record(self, identifier, run_id, error):
+        with self.workflow.connection(True) as db:
+            db.execute('UPDATE automatic_attempts SET run_id=?,error=? WHERE incident_id=?', (run_id, error, identifier))
 
     def close(self):
         self.stopped.set()
         if self.thread.ident:
             self.thread.join(timeout=6)
+        for identifier in list(self.waiting):
+            try:
+                self.record(identifier, None, 'Application stopped before the evidence pack was built; no retry')
+            except (sqlite3.Error, OSError):
+                pass
+        self.waiting.clear()
