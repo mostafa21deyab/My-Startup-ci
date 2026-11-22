@@ -44,3 +44,9 @@ Communication to and from subagents should be sparse. Communicate primarily thro
 8. If a draft PR exists, mark it ready for review. Otherwise, resolve each ticket the way the issue tracker closes work, and report the integration branch.
 
 9. Clean up all **implementer subagent** worktrees.
+
+## Owner decisions
+
+- Record every owner decision as a checkbox (`- [ ] decision`) in one comment on the spec issue. Post the comment with the first decision.
+- Edit that same comment as decisions are added: `gh api --method PATCH repos/<owner>/<repo>/issues/comments/<comment-id> -F body=@<file>`. Do not post a new one.
+- Tick a box once the code implements that decision. The code-review spec sub-agent checks every box.
