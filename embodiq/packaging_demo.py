@@ -175,10 +175,21 @@ def deviation_ahead(board):
     return min(found, key=lambda item: item[:2])[2] if found else None
 
 
+def warning_ahead(board):
+    """The early warning to announce before the first stop, from the live board alone (decision time): the earliest
+    one on any station still reporting Running, or None. Like `deviation_ahead`, it never looks at the playback."""
+    found = [(machine["early_warning"]["since"], machine["name"], {"machine": machine,
+                                                                   "warning": machine["early_warning"]})
+             for machine in board.values()
+             if machine.get("reported_state") == "Running" and machine.get("early_warning")]
+    return min(found, key=lambda item: item[:2])[2] if found else None
+
+
 async def narrate(url, events, until, wait, likely_causes=False, case_memory=False):
     """Announce each stop and fault reset only after the dashboard shows it. `wait(index)` is how long until
     playback reaches a sample. Before the first stop, the first deviation from the healthy baseline the live board
-    shows on any Running station is announced (`deviation_ahead`), if it shows one before the stop."""
+    shows on any Running station is announced (`deviation_ahead`), then its first early warning (`warning_ahead`),
+    each only if the board shows it before the stop."""
     total = sum(len(stations) for kind, _, stations in events if kind == "stop")
     expected, opened, step, first_episode = {}, 0, 1, True
     for kind, index, stations in events:
@@ -211,6 +222,17 @@ async def narrate(url, events, until, wait, likely_causes=False, case_memory=Fal
                 print(f"Step {step}: {name} is still Running, but its {deviation['signal']} left its healthy "
                       f"baseline for this line speed. {deviation['label']}. A deviation is an inference from the "
                       "healthy bands, not a reported state.", flush=True)
+            warned = {}
+
+            def warning_or_stopped():
+                warned.update(warning_ahead(machines(url)) or {})
+                return warned or all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources)
+            await until(warning_or_stopped, f"{label} Faulted with fault 104", seconds)
+            if warned:
+                step += 1
+                print(f"Step {step}: {warned['machine']['name']} is still Running, and the early warning forecasts "
+                      f"timeouts: {warned['warning']['label']}. A forecast of its stroke times, not a reported "
+                      "state.", flush=True)
             await until(lambda: all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources),
                         f"{label} Faulted with fault 104", seconds)
             around = [spec["source"] for other, spec in STATIONS.items() if other not in (*stations, "air-line")]

@@ -91,6 +91,16 @@ def test_the_nth_episode_line_needs_n_episodes_on_the_dashboard():
     assert narration.check(line, api)["shown"] is False
 
 
+def test_an_announced_early_warning_needs_the_warning_on_that_tile():
+    line = ("Step 3: Pusher P1 is still Running, and the early warning forecasts timeouts: Early warning · timeouts "
+            "in ~3 h on the straight-line trend. A forecast of its stroke times, not a reported state.")
+    tile = {"name": "Pusher P1", "reported_state": "Running"}
+    quiet = fake_api({"/api/live": {"machines": [tile]}})
+    warned = fake_api({"/api/live": {"machines": [tile | {"early_warning": {"label": "Early warning · x"}}]}})
+    assert rehearsal.Narration().check(line, quiet)["shown"] is False
+    assert rehearsal.Narration().check(line, warned)["shown"] is True
+
+
 def record(**changes):
     """A rehearsal record as the driver keeps it: everything present, the site language German."""
     episode = {"id": "i", "asset": "Pusher P1", "likely_causes": ["Pusher P1 · fitting leak"], "unfamiliar": False, "case_match": False,

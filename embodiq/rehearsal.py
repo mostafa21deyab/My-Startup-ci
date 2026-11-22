@@ -171,6 +171,10 @@ class Narration:
             shown = [d["label"] for d in machine.get("deviations", ())
                      if d["signal"] == m[2] and d["model"]["id"] == "healthy-bands"]
             return f"deviation on {m[1]} {m[2]}", shown, f"/api/live tile {m[1]}: {shown or 'no such deviation'}"
+        if m := re.match(r"Step \d+: (.+) is still Running, and the early warning forecasts timeouts", line):
+            machine = {x["name"]: x for x in get("/api/live")["machines"]}.get(m[1], {})
+            warning = (machine.get("early_warning") or {}).get("label")
+            return f"early warning on {m[1]}", warning, f"/api/live tile {m[1]}: {warning or 'no early warning'}"
         if m := re.match(r"Step \d+: (.+) reported fault 104 \(transfer timeout, stroke over 1000 ms\)", line):
             board = {x["name"]: x for x in get("/api/live")["machines"]}
             names = m[1].split(" and ")
@@ -347,7 +351,7 @@ def checklist(record):
             and paths.get("likely_causes", "").startswith("Likely causes on")
             and paths.get("model", "").startswith("Local model loaded"))
     line("Real local models ran (Gemma, TSPulse, Chronos, likely causes)", real,
-         " · ".join(f"{key}: {value}" for key, value in paths.items()))
+         " · ".join(f"{key}: {value.split('. ')[0]}" for key, value in paths.items()))
     layers, episodes = record["layers"], record["episodes"]
 
     def where(name):
@@ -408,8 +412,8 @@ def gaps(record):
             found.append(f"Follow-up ({asked['phase']}): answered by {asked.get('answerer')}"
                          f"{': ' + asked['fallback'] if asked.get('fallback') else ''}")
     for name, value in record["paths"].items():
-        if " off" in value or "fallback" in value:
-            found.append(f"{name}: {value}")
+        if " off" in value or name == "case_memory_fallback":
+            found.append(f"{name}: {value.split(' TSPulse held-out')[0]}")
     return found
 
 
@@ -507,7 +511,7 @@ class Driver:
             with urlopen(request, timeout=120) as response:
                 return json.load(response)
         except HTTPError as error:
-            return {"error": error.read().decode(), "status": error.code}
+            return {"refused": error.read().decode(), "status": error.code}
 
     # -- the demo's output --
 
@@ -577,7 +581,7 @@ class Driver:
                                 "time_taken_minutes": CONFIRMED["minutes"]}})
         self.say(f"presenter: maintenance records the confirmed cause of episode {CONFIRMED['episode']} "
                  f"({incident['asset_name']}): {CONFIRMED['known_cause']}, fix '{CONFIRMED['fix']}' "
-                 f"→ {'saved' if 'error' not in result else result}")
+                 f"→ {'saved' if 'refused' not in result else result}")
 
     def ask(self, episode_number, phase, pick=0):
         faults = _faults(self.get)
@@ -593,7 +597,7 @@ class Driver:
         answer = result.get("answer") or {}
         fallback = answer.get("fallback")
         entry = {"phase": phase, "episode": episode_number, "question": question, "t": self.now(),
-                 "answerer": answer.get("answerer"), "status": answer.get("status") or result.get("error"),
+                 "answerer": answer.get("answerer"), "status": answer.get("status") or result.get("refused"),
                  "fallback": (fallback.get("reason") if isinstance(fallback, dict) else fallback) or
                  answer.get("notice") or None, "seconds": seconds}
         self.record["follow_ups"].append(entry)
@@ -610,7 +614,7 @@ class Driver:
             result = self.post(f"/api/incidents/{incident['id']}/investigations",
                                {"version": detail["version"], "language": other})
             started = time.monotonic()
-            if "error" in result:
+            if "refused" in result:
                 self.say(f"viewer asks for {NAMES[other]} on episode {number}: refused {result}")
             deadline = started + 300
             while time.monotonic() < deadline:

@@ -119,8 +119,10 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     log = output.read_text()
     assert process.returncode == 0, errors
     assert "Traceback" not in errors, errors
-    assert [line.split(":")[0] for line in log.splitlines() if line.startswith("Step ")] == [
-        "Step 1", "Step 2", "Step 3", "Step 4"]
+    steps = [line.split(":")[0] for line in log.splitlines() if line.startswith("Step ")]
+    # Step 3 is the early warning when the board shows one before the stop (#60); the run's timing decides.
+    warned = "Step 3: Pusher P1 is still Running, and the early warning forecasts timeouts: Early warning · " in log
+    assert steps == [f"Step {n}" for n in range(1, 6 if warned else 5)], log
 
     # The four stations and the air line are on the live board, placed and named by the static area config.
     machines = {m["id"]: m for m in board["machines"]}
@@ -446,6 +448,23 @@ def test_the_narration_picks_the_deviation_to_announce_from_the_live_board_alone
     assert found["machine"]["name"] == "Case sealer S1"  # the earliest banded deviation on a Running station
     assert found["deviation"]["since"] == "2026-11-21T10:00:02+00:00"
     assert deviation_ahead({"pusher-sim": board["pusher-sim"]}) is None
+
+
+def test_the_narration_picks_the_early_warning_to_announce_from_the_live_board_alone():
+    """Found in the #60 rehearsal: the board showed an early warning before the first stop, but no story step said
+    so. The warning to announce is the earliest one on a station still Running, from the board at decision time."""
+    from embodiq.packaging_demo import warning_ahead
+
+    def warned(since):
+        return {"label": "Early warning · timeouts in ~3 h on the straight-line trend", "since": since}
+    board = {"pusher-sim": {"name": "Pusher P1", "reported_state": "Running",
+                            "early_warning": warned("2026-11-21T10:00:04+00:00")},
+             "sealer-sim": {"name": "Case sealer S1", "reported_state": "Running"},
+             "air-line-sim": {"name": "Air line", "reported_state": "Faulted",
+                              "early_warning": warned("2026-11-21T10:00:00+00:00")}}  # not Running
+    found = warning_ahead(board)
+    assert found["machine"]["name"] == "Pusher P1" and found["warning"]["since"] == "2026-11-21T10:00:04+00:00"
+    assert warning_ahead({"sealer-sim": board["sealer-sim"]}) is None
 
 
 def test_the_case_memory_line_ends_a_recurrence_with_one_full_stop(monkeypatch):
