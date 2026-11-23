@@ -126,7 +126,7 @@ Evidence already present when a dataset is attached to the workspace. It remains
 The total number of new live incident episodes the team has permitted the investigator to attempt automatically. A failed or interrupted attempt still uses that allowance; it does not imply a completed report or a financial spending limit.
 
 **Simulated packaging cell**:
-A fictional cell of an infeed conveyor, a pneumatic pusher, a pneumatic case sealer and the simulated robot as palletizer, all on one shared air line. Its injected faults are experimental input, not evidence about a real machine.
+A fictional cell of an infeed conveyor, a pneumatic pusher, a pneumatic case sealer and the simulated robot as palletizer, all on one shared air line. Its injected faults are experimental input, not evidence about a real machine. It is played by one of two simulators, chosen by name: "legacy" (the first, small invented physics) or "physics" (published flow and cylinder equations and a real part set, docs/physics-cell.md). Either way its output is simulated.
 
 **Healthy baseline**:
 The range of a signal's behavior during known-healthy operation, for a stated operating condition such as line speed. Leaving it is a deviation, not a fault and not a cause.

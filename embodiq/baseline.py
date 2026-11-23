@@ -31,6 +31,7 @@ from pathlib import Path
 
 from .inferences import InferenceStore, read_inferences
 from .packaging import STATIONS, play
+from .simulators import simulator as _simulator
 from .store import connect_readonly, has_table, instant
 from .workers import Worker
 
@@ -44,10 +45,13 @@ LINE_SPEED, CYCLE_SECOND = "line_speed", "cycle_second"  # what a band is keyed 
 DECIMALS = {"ms": 1, "bar": 3}
 
 
-def banded_signals():
-    """(source, signal) -> unit of every banded signal: each Double a station reports, except its line speed."""
-    return {(spec["source"], name): unit for spec in STATIONS.values()
-            for name, (kind, unit) in spec["signals"].items() if kind.name == "Double" and name != SPEED}
+def banded_signals(simulator=None):
+    """(source, signal) -> unit of every banded signal: each Double a station reports, except its line speed and
+    any the station marks `unbanded`. `simulator` names the simulated cell (`embodiq.simulators`; default legacy)."""
+    stations = _simulator(simulator).STATIONS if simulator else STATIONS
+    return {(spec["source"], name): unit for spec in stations.values()
+            for name, (kind, unit) in spec["signals"].items()
+            if kind.name == "Double" and name != SPEED and name not in spec.get("unbanded", ())}
 
 
 def fit(rows, units, k=K, persist=PERSIST, condition=LINE_SPEED, gate="running", title=TITLE):
@@ -111,12 +115,13 @@ class Condition:
         return int((now - start).total_seconds()) if start and now else None
 
 
-def simulated_healthy(seeds=FIT_SEEDS):
+def simulated_healthy(seeds=FIT_SEEDS, simulator=None):
     """Healthy rows from the simulated cell's `healthy` scenario, one per banded signal per running sample."""
     from .fault_scenarios import load_scenario  # fitting only; judging live reports never loads the scenarios
-    scenario, banded = load_scenario("healthy"), banded_signals()
+    scenario, banded = load_scenario("healthy"), banded_signals(simulator)
+    cell = _simulator(simulator) if simulator else None
     for seed in seeds:
-        for sample in play(scenario, seed):
+        for sample in (cell.play if cell else play)(scenario, seed):
             for station, report in sample["stations"].items():
                 if report.get("Running") is True and not report.get("FaultCode"):
                     source = STATIONS[station]["source"]
@@ -125,14 +130,15 @@ def simulated_healthy(seeds=FIT_SEEDS):
                             yield source, signal, report.get(SPEED), value
 
 
-@lru_cache(maxsize=1)
-def _simulated():
-    return json.dumps(fit(simulated_healthy(), banded_signals()))
+@lru_cache(maxsize=2)
+def _simulated(simulator=None):
+    return json.dumps(fit(simulated_healthy(simulator=simulator), banded_signals(simulator)))
 
 
-def healthy_bands():
-    """Bands fitted from the simulated cell's healthy runs (a fresh copy each call)."""
-    return json.loads(_simulated())
+def healthy_bands(simulator=None):
+    """Bands fitted from the simulated cell's healthy runs (a fresh copy each call), on the named simulator
+    (default legacy: the bands and their version are unchanged)."""
+    return json.loads(_simulated(None if simulator in (None, "legacy") else simulator))
 
 
 class Evaluator:
