@@ -132,6 +132,22 @@ def main():
     seeds.add_argument("--no-tspulse", action="store_true", help="Bands only, even when TSPulse is set up")
     seeds.add_argument("--no-chronos", action="store_true", help="Straight-line trend only, even when Chronos is "
                        "set up")
+    from .datasets import datasets as known_datasets
+    seeds.add_argument("--dataset", action="append", choices=sorted(known_datasets()),
+                       help="Also benchmark on a public dataset (repeatable): fit on its training split, replay its "
+                            "held-out split from files (no network), score each method beside its baseline against its recorded "
+                            "faults. Needs setup-dataset once")
+    seeds.add_argument("--dataset-dir", help="The dataset's unpacked files (default: data/datasets/NAME/raw of the "
+                       "main checkout, or EMBODIQ_DATASETS_DIR/NAME/raw)")
+    seeds.add_argument("--skip-simulator", action="store_true", help="Only the dataset sections; no simulated runs")
+    seeds.add_argument("--network-smoke-seconds", type=int, default=0,
+                       help="With --dataset: also send this many seconds of the held-out split over the real OPC UA "
+                            "path into the collector and compare with the replay from files (600 = 10 minutes)")
+    dataset_setup = commands.add_parser("setup-dataset", help="Download a public dataset once (checksum and licence "
+                                        "recorded) into data/datasets/NAME of the main checkout")
+    dataset_setup.add_argument("name", choices=sorted(known_datasets()))
+    dataset_setup.add_argument("--dir", help="Where to keep it (default: data/datasets/NAME of the main checkout, or "
+                               "EMBODIQ_DATASETS_DIR/NAME)")
     setup = commands.add_parser("setup-model", help="Download the local model file once and check the local runtime serves it")
     setup.add_argument("--model", choices=MODELS, help=f"Model profile (default: EMBODIQ_MODEL or {DEFAULT_MODEL})")
     setup.add_argument("--models-dir", default=MODELS_DIR, help=f"Where model files are kept (default {MODELS_DIR})")
@@ -203,9 +219,17 @@ def main():
             from .rehearsal import main as rehearse_main
             raise SystemExit(rehearse_main(args))
         if args.command == "evaluate-seeds":
-            from .multi_seed import main as evaluate_seeds
-            evaluate_seeds(args, lambda message: print(message, flush=True))
+            from .multi_seed import DatasetMissing, main as evaluate_seeds
+            if args.skip_simulator and not args.dataset:
+                parser.error("--skip-simulator needs at least one --dataset")
+            try:
+                evaluate_seeds(args, lambda message: print(message, flush=True))
+            except DatasetMissing as error:
+                parser.exit(1, f"{error}\n")
             return
+        if args.command == "setup-dataset":
+            from .datasets import setup_dataset
+            raise SystemExit(setup_dataset(args.name, args.dir))
         if args.command == "setup-tspulse":
             from .setup_model import setup_tspulse
             raise SystemExit(setup_tspulse(args.models_dir))
