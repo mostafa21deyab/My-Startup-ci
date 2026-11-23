@@ -28,6 +28,12 @@ part of the split ("train" or "held-out"), and `scored` (the recorded-fault kind
 in our cell and the channels chosen for it, with why). A dataset whose files are separate sessions of its rig (SKAB)
 instead offers `runs()`: one such adapter per session, each split, fitted and replayed on its own; and optionally
 `summarise(results, methods)`, its own views of the finished runs (SKAB: per onset profile, its leaderboard).
+Optional (#67, MetroPT-3): `system` (what the source is, in the report's labels), `methods` (the benchmark's methods
+on it, `multi_seed.METHODS`), `measured_rate()` (the sample rate measured from the files, beside the documented
+one), `method_channels` ({method: channels it uses}), `rules()` (rule baselines fitted on the training split),
+`series()` (what the early warning forecasts, `early_warning.Series`), `gap_seconds` / `period_seconds` (a silence
+longer than this is a collection gap, not healthy time) and `early_hours` (alarms this long before out of spec are
+also counted on their own line).
 
 ## Files
 
@@ -90,8 +96,9 @@ class Download:
 
 def datasets():
     """name -> (adapter class, Download)."""
-    from . import skab, uci_hydraulic
+    from . import metropt3, skab, uci_hydraulic
     return {uci_hydraulic.NAME: (uci_hydraulic.UCIHydraulic, uci_hydraulic.DOWNLOAD),
+            metropt3.NAME: (metropt3.MetroPT3, metropt3.DOWNLOAD),
             skab.NAME: (skab.SKAB, skab.DOWNLOAD)}
 
 

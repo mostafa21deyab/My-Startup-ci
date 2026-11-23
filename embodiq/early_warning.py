@@ -25,10 +25,16 @@ gradual, or when the evidence is an unfamiliar pattern (no known cause fits, so 
 
 The forecaster seam: any object with `id`, `version`, `title` and `forecast(context, steps)`, which takes the stroke
 times on the step grid (most recent last) and returns `steps` rows of quantiles at LEVELS. Tests use a fake.
+
+Another series (#67, a public dataset's supply pressure): `Series` says which signal is forecast, its limit and
+whether the warning is for falling to it, which sources, whether the Running gate applies, how a step's value is
+taken (its last report, or its lowest, assessed once its step is complete so no later report is read) and the
+silence on the source clock that starts the series again. The packaging cell's default keeps its model versions.
 """
 
 from collections import deque
 import copy
+from dataclasses import asdict, dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -160,6 +166,23 @@ NOT_CALIBRATED = "(Chronos forecast, not calibrated)"
 MISSES = 2  # assessments in a row that no longer warn before a warning closes
 
 
+@dataclass(frozen=True)
+class Series:
+    """What the Watcher forecasts on each source, and when it warns (default: the packaging cell's stroke times)."""
+    signal: str = SIGNAL
+    unit: str = UNIT
+    limit: float = TIMEOUT_MS
+    below: bool = False  # warn when the series falls to `limit` (a pressure), not when it rises to it
+    sources: tuple = ()  # () = the packaging cell's pneumatic stations
+    gate: str = "running"  # None: the source reports no running state; every report counts
+    step: str = "last"  # a step's value: its "last" report, or its "lowest" (assessed once the step is complete)
+    gap_seconds: float = None  # a silence this long on the source clock starts the series again
+
+    def extra(self):
+        """Model params beyond the packaging cell's (whose versions stay as they were)."""
+        return {} if self == Series() else {"series": asdict(self)}
+
+
 def gradual(letter):
     """A known cause that slows strokes for hours before fault 104. D counts: a slow pressure drop is a ramp
     (a fast one gives no trend, so nothing warns)."""
@@ -193,13 +216,16 @@ class Watcher:
     `sop(cause letter, station) -> {id, version, title} | None`, the approved SOP to plan for a likely cause."""
 
     def __init__(self, evidence_path, inference_path, forecaster=None, threshold=DEFAULT_THRESHOLD,
-                 likely_causes=None, sop=None):
+                 likely_causes=None, sop=None, series=None):
         from .inferences import InferenceStore
         from .likely_causes import SOURCES
         self.evidence_path, self.forecaster, self.threshold = evidence_path, forecaster, check_threshold(threshold)
-        self.likely_causes, self.sop, self.sources, self.db = likely_causes, sop, SOURCES, None
-        params = {"signal": SIGNAL, "limit": TIMEOUT_MS, "step_hours": STEP_HOURS, "horizon_hours": HORIZON_HOURS,
-                  "near_hours": NEAR_HOURS, "min_points": MIN_POINTS, "misses": MISSES}
+        self.series = series or Series()
+        self.likely_causes, self.sop, self.db = likely_causes, sop, None
+        self.sources = self.series.sources or SOURCES
+        params = {"signal": self.series.signal, "limit": self.series.limit, "step_hours": STEP_HOURS,
+                  "horizon_hours": HORIZON_HOURS, "near_hours": NEAR_HOURS, "min_points": MIN_POINTS,
+                  "misses": MISSES} | self.series.extra()
         trend = params | {"method": "Theil-Sen", "window_hours": TREND_HOURS}
         self.models = {"trend": (TREND_ID, _version(trend))}
         self.store = InferenceStore(inference_path)
@@ -283,7 +309,7 @@ class Watcher:
             machine["running"] = value
         elif row["signal"] == "LineSpeed":
             machine["speed"] = value
-        elif row["signal"] == SIGNAL:
+        elif row["signal"] == self.series.signal:
             machine["stroke"] = value if type(value) in (int, float) else None
         elif row["signal"] == "FaultCode":
             machine["fault"] = value
@@ -301,8 +327,9 @@ class Watcher:
 
     def _complete(self, source, machine):
         from .store import instant
+        spec = self.series
         pending, machine["pending"] = machine["pending"], None
-        if machine["running"] is not True or machine["fault"] not in (0, None):
+        if spec.gate == "running" and (machine["running"] is not True or machine["fault"] not in (0, None)):
             if machine["points"] or machine["tracks"]:
                 self._end(machine, "stop", pending["last"][0], pending["first"][1], pending["key"])
             return
@@ -310,18 +337,34 @@ class Watcher:
         if moment is None or machine["stroke"] is None:
             return
         t = moment.timestamp() / 3600
+        if spec.gap_seconds and machine.get("seen") is not None and (t - machine["seen"]) * 3600 > spec.gap_seconds:
+            if machine["points"] or machine["tracks"]:  # a silence on the source clock: start the series again
+                self._end(machine, "gap", pending["last"][0], pending["first"][1], pending["key"])
+        if spec.gap_seconds:
+            machine["seen"] = t
         points = machine["points"]
         point = [round(t, 6), machine["stroke"], pending["last"][0]]
-        if points and int(points[-1][0] / STEP_HOURS + 1e-6) == int(t / STEP_HOURS + 1e-6):
-            points[-1] = point  # the last stroke in each step
-        else:
+        same_step = bool(points) and int(points[-1][0] / STEP_HOURS + 1e-6) == int(t / STEP_HOURS + 1e-6)
+        if spec.step == "lowest":
+            if same_step:
+                if point[1] < points[-1][1]:
+                    points[-1] = point  # the lowest report in each step
+                return  # assessed once its step is complete
+            complete = points[-CONTEXT:]
             points.append(point)
+        else:
+            if same_step:
+                points[-1] = point  # the last stroke in each step
+            else:
+                points.append(point)
+            complete = points
         del points[:-CONTEXT]
-        if len(points) < MIN_POINTS:
+        if len(complete) < MIN_POINTS:
             return
-        series = [(p[0] - points[0][0], p[1]) for p in points]
+        sign = -1 if spec.below else 1  # falling to the limit: the negated series rising to it
+        series = [(p[0] - complete[0][0], sign * p[1]) for p in complete]
         result = self._model(("assess", source, pending["last"][0]),
-                             lambda: assess(series, TIMEOUT_MS, self.forecaster, threshold=self.threshold))
+                             lambda: assess(series, sign * spec.limit, self.forecaster, threshold=self.threshold))
         warns = {"trend": result["trend"]["warn"], "chronos": bool(result["chronos"] and result["chronos"]["warn"])}
         tracks = machine["tracks"]
         if any(warns.values()) and self.likely_causes is not None:
@@ -335,7 +378,7 @@ class Watcher:
                 warns = dict.fromkeys(warns, False)
         causes = machine["causes"]
         named = next((c for c in causes or () if gradual(c["cause"])), None)
-        payload = {"signal": SIGNAL, "unit": UNIT, "limit": TIMEOUT_MS, "value": machine["stroke"],
+        payload = {"signal": spec.signal, "unit": spec.unit, "limit": spec.limit, "value": machine["stroke"],
                    "line_speed": machine["speed"], "machine_at": pending["key"],
                    "horizon_hours": HORIZON_HOURS, "near_hours": NEAR_HOURS, "threshold": self.threshold,
                    "trend_hours": result["trend"]["hours"], "trend_window_hours": TREND_HOURS,
@@ -345,14 +388,14 @@ class Watcher:
                    "likely_causes": causes,
                    "sop": self.sop(named["cause"], named["station"]) if named and self.sop else None,
                    "last_observation_id": pending["last"][0]}
-        window = [p for p in points if p[0] >= t - TREND_HOURS - 1e-9]
+        window = [p for p in complete if p[0] >= t - TREND_HOURS - 1e-9] or complete[-1:]
         for method, model in self.models.items():
             track = tracks.setdefault(method, {"open": None, "misses": 0, "payload": None})
             if warns[method]:
                 track["misses"] = 0
                 if track["open"] is None:
                     track["first_machine_at"] = pending["key"]
-                    track["open"] = self.sink.open(KIND, model, source, pending["endpoint"], SIGNAL,
+                    track["open"] = self.sink.open(KIND, model, source, pending["endpoint"], spec.signal,
                                                     pending["first"][1], window[0][2], payload)
                 track["payload"] = payload | {"method": method, "first_machine_at": track["first_machine_at"]}
                 self.sink.update(track["open"], pending["last"][0], track["payload"])

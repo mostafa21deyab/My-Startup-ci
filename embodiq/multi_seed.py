@@ -319,10 +319,24 @@ class MissingBaseline(ValueError):
     baseline). The benchmark fails rather than report it alone."""
 
 
-# Deviation methods on a dataset's channels: the simple baseline first, each learned model naming its baseline.
+# Methods on a dataset's channels: simple baselines, each learned model naming its baseline. `kind`: what it writes
+# (a deviation, or an early warning from the Watcher). Which run on a dataset: its adapter's `methods`.
 METHODS = {"healthy-bands": {"role": "baseline", "baseline": None, "title": "Healthy bands · median ± 3·MAD per "
-                                                                            "second of the cycle"},
-           "tspulse": {"role": "learned", "baseline": "healthy-bands", "title": "TSPulse health score"}}
+                                                                            "second of the cycle",
+                             "kind": "deviation"},
+           "tspulse": {"role": "learned", "baseline": "healthy-bands", "title": "TSPulse health score",
+                       "kind": "deviation"},
+           "fixed-threshold": {"role": "baseline", "baseline": None, "title": "Fixed pressure threshold",
+                               "kind": "deviation"},
+           "rolling-z": {"role": "baseline", "baseline": None, "title": "Rolling z-score", "kind": "deviation"},
+           "duty-change": {"role": "baseline", "baseline": None, "title": "Compressor duty-cycle change",
+                           "kind": "deviation"},
+           "straight-line-trend": {"role": "baseline", "baseline": None, "title": "Straight-line trend · Theil-Sen "
+                                                                                  "over the last 4 h",
+                                   "kind": "early_warning"},
+           "chronos": {"role": "learned", "baseline": "straight-line-trend", "title": "Chronos quantile forecast",
+                       "kind": "early_warning"}}
+RULES = {"fixed-threshold": "Evaluator", "rolling-z": "RollingZ", "duty-change": "DutyChange"}
 
 
 def require_baselines(rows):
@@ -383,7 +397,8 @@ def fit_dataset(adapter, channels, kind, scorer=None):
 def record_source(directory, adapter, part, channels):
     """Replay one part of a dataset's split into a fresh evidence store as the collector would write it, after its
     recorded faults went into the truth store (the run stays live: they stay hidden). Returns (paths, truth store,
-    run id, observations written)."""
+    run id, observations written, covered spans). Covered: (start, end) stretches whose samples are no more than the
+    adapter's `gap_seconds` apart (None without one: the source has no gaps)."""
     from .store import Store, instant
     from .truth import TruthStore
     paths = _paths(directory)
@@ -401,12 +416,20 @@ def record_source(directory, adapter, part, channels):
     collected = Collected(store)
     endpoint, namespace = _endpoint(adapter.name), _namespace(adapter.name)
     types = _types(adapter, channels)
+    gap = getattr(adapter, "gap_seconds", None)
+    period = timedelta(seconds=getattr(adapter, "period_seconds", 1))
+    covered = [] if gap else None
     for sample in adapter.samples(part, channels):
         clock["now"] = sample.time
         collected.write(adapter.name, endpoint, namespace, sample.values, types, sample.time, sample.time)
+        if gap:  # each sample covers one period; a longer silence than `gap` ends the stretch
+            if covered and (sample.time - covered[-1][1]).total_seconds() <= gap - period.total_seconds():
+                covered[-1][1] = sample.time + period
+            else:
+                covered.append([sample.time, sample.time + period])
     store.close()
     clock["now"] = finish
-    return paths, truth, run, collected.count
+    return paths, truth, run, collected.count, covered and [tuple(span) for span in covered]
 
 
 def _endpoint(name, port=4840):
@@ -431,134 +454,209 @@ def _rig(adapter):
     return getattr(adapter, "rig", "a hydraulic test rig")
 
 
-def _row(method, sections, runs, channels, kind, episodes, adapter):
+def _system(adapter):
+    """What the source is, as the report's labels say it."""
+    return getattr(adapter, "system", None) or f"{_rig(adapter)} (not a pneumatic cell)"
+
+
+def _noun(method):
+    return "early warning" if METHODS[method]["kind"] == "early_warning" else "deviation"
+
+
+def _row(method, sections, runs, channels, kind, adapter, model_id=None):
     """One method's report row, pooled over the sections of every run of the dataset (one for most datasets)."""
+    from .unfamiliar import wilson
+    spec, noun = METHODS[method], _noun(method)
     measures = [{m["label"]: m["value"] for m in section["measures"]} for section in sections]
     scored = [r for section in sections for r in section["rows"] if r["scored"]]
-    total = (lambda label: sum(m[label] for m in measures))
-    healthy, false = round(total("Healthy hours"), 4), total("False deviations")
-    spec = METHODS[method]
-    return {"method": method, "title": _bands_title(adapter) if method == "healthy-bands" else spec["title"],
-            "role": spec["role"], "baseline": spec["baseline"],
-            "runs": runs, "recorded_fault": kind, "channels": list(channels),
-            "label": f"real analogue · measured on {episodes} held-out recorded faults of {_rig(adapter)} "
-                     "(not a pneumatic cell)",
-            "episodes": episodes, "hits": total("Hits"), "misses": total("Misses"),
-            "not_scored": total("Not scored (cut by the split)"),
-            "detection_delay_s": spread([r["delay_seconds"] for r in scored]),
-            "false_alarms": false, "healthy_hours": healthy,
-            "false_alarms_per_healthy_hour": round(false / healthy, 3) if healthy else None,
-            "deviation_channels": sorted({c for m in measures for c in m["Deviation channels"]})}
+    total = (lambda label: sum(m.get(label, 0) for m in measures))
+    healthy, false, episodes = round(total("Healthy hours"), 4), total(f"False {noun}s"), len(scored)
+    row = {"method": method, "title": _bands_title(adapter) if method == "healthy-bands" else spec["title"],
+           "role": spec["role"], "baseline": spec["baseline"], "kind": spec["kind"], "model_id": model_id or method,
+           "runs": runs, "recorded_fault": kind, "channels": list(channels),
+           "label": f"real analogue · measured on {episodes} held-out recorded faults of {_system(adapter)}",
+           "episodes": episodes, "hits": total("Hits"), "misses": total("Misses"),
+           "hit_share_ci_95": wilson(total("Hits"), episodes),
+           "not_scored": total("Not scored (cut by the split)") + total("Not scored (no observations in it)"),
+           "detection_delay_s": spread([r["delay_seconds"] for r in scored]),
+           "false_alarms": false, "healthy_hours": healthy,
+           "false_alarms_per_healthy_hour": round(false / healthy, 3) if healthy else None,
+           f"{noun.replace(' ', '_')}_channels": sorted({c for m in measures for c in m[f"{noun.capitalize()} channels"]})}
+    if any("lead_seconds" in r for r in scored):
+        row["lead_to_stop_s"] = spread([r.get("lead_seconds") for r in scored])
+    early = [value for m in measures for label, value in m.items() if label.startswith(f"False {noun}s in the ")]
+    if early:
+        row["false_alarms_before_out_of_spec"] = sum(early)
+    return row
 
 
 def dataset_baseline_wins(rows):
-    """Plain statements of where the simple baseline beats a learned model on the same runs."""
+    """Plain statements of where a simple baseline beats a learned model on the same runs: its own baseline first,
+    then every other baseline row on those runs."""
     wins = []
     for row in (r for r in rows if r["role"] == "learned"):
-        base = next(r for r in rows if r["method"] == row["baseline"] and r["runs"] == row["runs"])
-        if base["hits"] > row["hits"]:
-            wins.append(f"hits: {base['method']} {base['hits']} vs {row['method']} {row['hits']} of {row['episodes']}")
-        if _better(base["detection_delay_s"]["median"], row["detection_delay_s"]["median"], False):
-            wins.append(f"median detection delay: {base['method']} {base['detection_delay_s']['median']} s vs "
-                        f"{row['method']} {row['detection_delay_s']['median']} s")
-        if base["false_alarms"] < row["false_alarms"]:
-            wins.append(f"false alarms: {base['method']} {base['false_alarms']} vs {row['method']} "
-                        f"{row['false_alarms']} in {row['healthy_hours']} healthy h")
+        bases = sorted((r for r in rows if r["role"] == "baseline" and r["runs"] == row["runs"]),
+                       key=lambda r: r["method"] != row["baseline"])
+        for base in bases:
+            wins += _wins(base, row)
+    return wins
+
+
+def _wins(base, row):
+    """Where one baseline row beats one learned row."""
+    wins = []
+    if base["hits"] > row["hits"]:
+        wins.append(f"hits: {base['method']} {base['hits']} vs {row['method']} {row['hits']} of {row['episodes']}")
+    if _better(base["detection_delay_s"]["median"], row["detection_delay_s"]["median"], False):
+        wins.append(f"median detection delay: {base['method']} {base['detection_delay_s']['median']} s vs "
+                    f"{row['method']} {row['detection_delay_s']['median']} s")
+    if "lead_to_stop_s" in base and _better(base["lead_to_stop_s"]["median"],
+                                            row.get("lead_to_stop_s", {}).get("median"), True):
+        wins.append(f"median lead to the stop: {base['method']} {base['lead_to_stop_s']['median']} s vs "
+                    f"{row['method']} {row['lead_to_stop_s']['median']} s")
+    if base["false_alarms"] < row["false_alarms"]:
+        wins.append(f"false alarms: {base['method']} {base['false_alarms']} vs {row['method']} "
+                    f"{row['false_alarms']} in {row['healthy_hours']} healthy h")
     return wins
 
 
 def _runs(adapter):
-    """The independent runs of a dataset: one for a continuous recording (UCI Hydraulic), one per experiment when
-    its files are separate sessions of the rig (SKAB: `runs()`), each with its own split, fit and replay."""
+    """The independent runs of a dataset: one for a continuous recording (UCI Hydraulic, MetroPT-3), one per
+    experiment when its files are separate sessions of the rig (SKAB: `runs()`), each with its own split, fit and
+    replay."""
     return adapter.runs() if hasattr(adapter, "runs") else [adapter]
 
 
-def _fitted(result):
+def _fitted(result, methods, forecaster):
     bands, health = result["bands"], result["health"]
-    return {"bands": {"version": bands["model"]["version"], "fitted_on": bands["model"]["fitted_on"],
-                      "bands": len(bands["bands"]), "unbanded": result["unbanded"]},
-            "tspulse": {"version": health.model["version"], "limits": health.limits,
-                        "scorer": health.scorer.title} if health is not None else None}
+    fitted = {"bands": {"version": bands["model"]["version"], "fitted_on": bands["model"]["fitted_on"],
+                        "bands": len(bands["bands"]), "unbanded": result["unbanded"]} if bands is not None else None,
+              "tspulse": {"version": health.model["version"], "limits": health.limits,
+                          "scorer": health.scorer.title} if health is not None else None}
+    if result["rules"]:
+        fitted["rules"] = {method: result["rules"][method]["model"] for method in methods if method in result["rules"]}
+    if result["series"] is not None:
+        from dataclasses import asdict
+        series = asdict(result["series"])
+        fitted["early_warning"] = {"series": series | {"sources": list(series["sources"])},
+                                   "chronos": getattr(forecaster, "title", None) if "chronos" in methods else None}
+    return fitted
 
 
-def evaluate_dataset(name, directory=None, scorer=None, methods=tuple(METHODS), workdir=None, log=None,
-                     scorer_off=None):
-    """The benchmark on one public dataset: for each of its runs, fit on its training split, replay its held-out
-    split offline into a fresh evidence store, run the dashboard's evaluators (bands; TSPulse when `scorer`, the
-    model seam, is given) in order, end the run, then score each method against the recorded faults. Rows pool
-    every run. Raises MissingBaseline before anything runs when a learned method's baseline is not selected,
-    DatasetMissing when the files are not here."""
+def _replay_run(part, name, methods, channels, where, scorer, forecaster, say, off):
+    """One run of a dataset: fit on its training split, replay its held-out split, run the evaluators in order, end
+    the run, read its recorded faults and score each method."""
     from .baseline import Evaluator
-    from .datasets import load
     from .inferences import read_inferences
     from .scorecard import recorded_fault_section
     from .truth import read_run
+    kind, label = part.scored["kind"], part.split()["held_out_label"]
+    say(f"Fitting on the {name} training split ({part.split()['train_label']})...")
+    bands = health = None
+    if {"healthy-bands", "tspulse"} & set(methods):
+        bands, health = fit_dataset(part, channels, kind, scorer if "tspulse" in methods else None)
+        if "tspulse" in methods and scorer is not None and health is None:
+            off.append(f"TSPulse off on {label}: no scored channel has a healthy band")
+    rules = part.rules() if set(RULES) & set(methods) else {}
+    series = part.series() if {"straight-line-trend", "chronos"} & set(methods) else None
+    say(f"Replaying the {name} held-out split from files ({label})...")
+    paths, truth, run, observations, covered = record_source(where, part, "held-out", channels)
+    try:
+        say("Running the evaluators...")
+        if bands is not None:
+            _drain(Evaluator(paths["evidence"], paths["inferences"], bands))
+        if health is not None:
+            from .tspulse import HealthEvaluator
+            _drain(HealthEvaluator(paths["evidence"], paths["inferences"], health))
+        if rules:
+            from . import rule_baselines
+            for method in (m for m in methods if m in RULES):
+                evaluator = Evaluator if RULES[method] == "Evaluator" else getattr(rule_baselines, RULES[method])
+                _drain(evaluator(paths["evidence"], paths["inferences"], rules[method]))
+        if series is not None:
+            from .early_warning import Watcher
+            _drain(Watcher(paths["evidence"], paths["inferences"], forecaster if "chronos" in methods else None,
+                           series=series))
+        truth.end_run(run)  # only now can the recorded faults be read
+    finally:
+        truth.close()
+    recorded = read_run(paths["truth"], run)
+    alarms = {"deviation": read_inferences(paths["inferences"], kind="deviation", limit=10 ** 7),
+              "early_warning": read_inferences(paths["inferences"], kind="early_warning", limit=10 ** 7)}
+    mine, sections, ids = {}, {}, {}
+    for method in methods:
+        if (method == "tspulse" and health is None) or (method == "chronos" and forecaster is None):
+            continue
+        spec = METHODS[method]
+        ids[method] = forecaster.id if method == "chronos" else method
+        mine[method] = [a for a in alarms[spec["kind"]] if a["model"]["id"] == ids[method]]
+        sections[method] = recorded_fault_section(recorded, mine[method], kind, f"{name}-{method}",
+                                                  f"{spec['title']} · {kind}", noun=_noun(method), covered=covered,
+                                                  early_hours=getattr(part, "early_hours", None))
+    unbanded = [c for c in channels if not any(b["signal"] == c for b in bands["bands"])] if bands else []
+    return {"run": part, "label": label, "kind": kind, "bands": bands, "health": health, "rules": rules,
+            "series": series, "recorded": recorded, "deviations": mine, "sections": sections, "ids": ids,
+            "observations": observations, "covered": covered, "unbanded": unbanded}
+
+
+def evaluate_dataset(name, directory=None, scorer=None, methods=None, workdir=None, log=None, scorer_off=None,
+                     forecaster=None, forecaster_off=None):
+    """The benchmark on one public dataset: for each of its runs, fit on its training split, replay its held-out
+    split offline into a fresh evidence store, run the dashboard's evaluators in order (`methods`, default the
+    adapter's: healthy bands, TSPulse when `scorer` (its seam) is given, rule baselines, the early warning's
+    straight-line trend and Chronos when `forecaster` (its seam) is given), end the run, then score each method
+    against the recorded faults. Rows pool every run. Raises MissingBaseline before anything runs when a learned
+    method's baseline is not selected, DatasetMissing when the files are not here."""
+    from .datasets import load
+    say = log or (lambda message: None)
+    adapter = load(name, directory)
+    methods = tuple(methods or getattr(adapter, "methods", ("healthy-bands", "tspulse")))
     for method in methods:
         baseline = METHODS[method]["baseline"]
         if baseline and baseline not in methods:
             raise MissingBaseline(f"{method} is selected without its baseline {baseline}; every learned model is "
                                   "reported beside its simple baseline on the same runs")
-    say = log or (lambda message: None)
-    adapter = load(name, directory)
     channels = adapter.scored["channels"]
+    used = getattr(adapter, "method_channels", {})
     off = []
     if "tspulse" in methods and scorer is None:
         off.append(f"TSPulse off (healthy bands only): {scorer_off or 'no TSPulse scorer given'}")
+    if "chronos" in methods and forecaster is None:
+        off.append(f"Chronos off (straight-line trend only): {forecaster_off or 'no Chronos forecaster given'}")
     workdir = Path(workdir or tempfile.mkdtemp(prefix=f"embodiq-{name}-"))
     parts = _runs(adapter)
     results = []
     for part in parts:
-        kind, label = part.scored["kind"], part.split()["held_out_label"]
         where = workdir if len(parts) == 1 else workdir / part.slug
         where.mkdir(parents=True, exist_ok=True)
-        say(f"Fitting on the {name} training split ({part.split()['train_label']})...")
-        bands, health = fit_dataset(part, channels, kind, scorer if "tspulse" in methods else None)
-        if "tspulse" in methods and scorer is not None and health is None:
-            off.append(f"TSPulse off on {label}: no scored channel has a healthy band")
-        say(f"Replaying the {name} held-out split from files ({label})...")
-        paths, truth, run, observations = record_source(where, part, "held-out", channels)
-        try:
-            _drain(Evaluator(paths["evidence"], paths["inferences"], bands))
-            if health is not None:
-                from .tspulse import HealthEvaluator
-                _drain(HealthEvaluator(paths["evidence"], paths["inferences"], health))
-            truth.end_run(run)  # only now can the recorded faults be read
-        finally:
-            truth.close()
-        recorded = read_run(paths["truth"], run)
-        deviations = read_inferences(paths["inferences"], kind="deviation", limit=10 ** 7)
-        mine, sections = {}, {}
-        for method in methods:
-            if method == "tspulse" and health is None:
-                continue
-            mine[method] = [d for d in deviations if d["model"]["id"] == method]
-            sections[method] = recorded_fault_section(recorded, mine[method], kind, f"{name}-{method}",
-                                                      f"{METHODS[method]['title']} · {kind}")
-        unbanded = [c for c in channels if not any(b["signal"] == c for b in bands["bands"])]
-        results.append({"run": part, "label": label, "kind": kind, "bands": bands, "health": health,
-                        "recorded": recorded, "deviations": mine, "sections": sections,
-                        "observations": observations, "unbanded": unbanded})
+        results.append(_replay_run(part, name, methods, channels, where, scorer, forecaster, say, off))
     one = len(results) == 1
     runs = f"{name} held-out {results[0]['label']}" if one else f"{name} held-out rows of {len(parts)} experiments"
-    episodes = sum(1 for r in results for f in r["recorded"]["recorded_faults"]
-                   if f["kind"] == r["kind"] and not f["params"].get("clipped"))
     kind = adapter.scored["kind"]
     scored = [m for m in methods if all(m in r["sections"] for r in results)]
-    rows = [_row(m, [r["sections"][m] for r in results], runs, channels, kind, episodes, adapter) for m in scored]
+    rows = [_row(m, [r["sections"][m] for r in results], runs, used.get(m, channels), kind, adapter,
+                 results[0]["ids"][m]) for m in scored]
     require_baselines(rows)
-    report = {"note": f"Real analogue: a public dataset ({_rig(adapter)}) replayed from files through the data "
-                      "contract; not a pneumatic cell and not evidence about a real factory. Median and range "
-                      "across the held-out recorded faults. Thresholds and persistence are settings, not tuned here.",
-              "dataset": {"name": name, "title": adapter.title, "licence": adapter.licence,
-                          "citation": adapter.citation, "scored": adapter.scored, "assumed": list(adapter.assumed),
-                          "channels": {c: adapter.channels[c].describe() for c in ("CycleCount", *channels)
-                                       if c in adapter.channels}},
-              "split": adapter.split(),
+    dataset = {"name": name, "title": adapter.title, "licence": adapter.licence, "citation": adapter.citation,
+               "scored": adapter.scored, "assumed": list(adapter.assumed),
+               "channels": {c: adapter.channels[c].describe() for c in ("CycleCount", *channels)
+                            if c in adapter.channels}}
+    if hasattr(adapter, "measured_rate"):
+        dataset["measured_rate"] = adapter.measured_rate()
+    covered = [span for r in results if r["covered"] is not None for span in r["covered"]]
+    report = {"note": f"Real analogue: a public dataset ({_system(adapter)}) replayed from files through the data "
+                      "contract; not evidence about a real factory. Median and range across the held-out recorded "
+                      "faults; with few of them every share has a wide interval. Thresholds and persistence are "
+                      "settings, not tuned here.",
+              "dataset": dataset, "split": adapter.split(),
               "replay": {"evidence_observations": sum(r["observations"] for r in results),
                          "held_out_seconds": round(sum(r["recorded"]["run_seconds"] for r in results)),
-                         "workdir": str(workdir)},
+                         "workdir": str(workdir),
+                         "covered_hours": round(sum((b - a).total_seconds() for a, b in covered) / 3600, 2)
+                         if any(r["covered"] is not None for r in results) else None},
               # One run: its fit and its sections. Several: per run, keyed by its held-out label.
-              "fitted": _fitted(results[0]) if one else {r["label"]: _fitted(r) for r in results},
+              "fitted": _fitted(results[0], methods, forecaster) if one else
+              {r["label"]: _fitted(r, methods, forecaster) for r in results},
               "rows": rows, "baseline_wins": dataset_baseline_wins(rows), "off": off,
               "sections": results[0]["sections"] if one else {r["label"]: r["sections"] for r in results}}
     if hasattr(adapter, "summarise"):  # a dataset's own views of the same runs (SKAB: per onset, its leaderboard)
@@ -577,7 +675,7 @@ def network_smoke(name, directory=None, seconds=600, workdir=None, log=None):
 async def _network_smoke(name, directory, seconds, workdir, say):
     import asyncio
     from contextlib import closing
-    from itertools import islice
+    from itertools import takewhile
     import time
     from .broker import free_port
     from .collector import collect
@@ -586,7 +684,9 @@ async def _network_smoke(name, directory, seconds, workdir, say):
     from .store import Store, connect_readonly
     adapter = _runs(load(name, directory))[0]  # a dataset of several runs: the slice comes from its first
     channels = adapter.scored["channels"]
-    samples = list(islice(adapter.samples("held-out", channels), int(seconds)))
+    stream = adapter.samples("held-out", channels)
+    first = next(stream)
+    samples = [first, *takewhile(lambda s: (s.time - first.time).total_seconds() < seconds, stream)]
     types = _types(adapter, channels)
     workdir = Path(workdir or tempfile.mkdtemp(prefix=f"embodiq-{name}-smoke-"))
     workdir.mkdir(parents=True, exist_ok=True)
@@ -604,7 +704,7 @@ async def _network_smoke(name, directory, seconds, workdir, say):
         raise ValueError(f"The slice's first sample lacks {', '.join(sorted(missing))}; the OPC UA server needs a "
                          "first value of every signal")
     endpoint = _endpoint(name, free_port())
-    say(f"Network smoke test: {len(samples)} s of {name} over OPC UA at {endpoint}...")
+    say(f"Network smoke test: {seconds:g} s of {name} ({len(samples)} samples) over OPC UA at {endpoint}...")
 
     def stored():
         if not network.exists():
@@ -644,8 +744,8 @@ async def _network_smoke(name, directory, seconds, workdir, say):
         return sorted((r[0], _utc(instant(r[1])), r[2]) for r in rows)
 
     a, b = evidence(replayed), evidence(network)
-    return {"dataset": name, "slice": f"the first {len(samples)} s of {adapter.split()['held_out_label']}",
-            "seconds": len(samples), "channels": list(types), "endpoint": endpoint,
+    return {"dataset": name, "slice": f"the first {seconds:g} s of {adapter.split()['held_out_label']}",
+            "seconds": seconds, "samples": len(samples), "channels": list(types), "endpoint": endpoint,
             "observations": {"replayed": len(a), "network": len(b)}, "same_evidence": a == b,
             "only_replayed": [list(x) for x in sorted(set(a) - set(b))[:5]],
             "only_network": [list(x) for x in sorted(set(b) - set(a))[:5]],
@@ -666,10 +766,10 @@ def _utc(moment):
 def evaluate(out, story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, case_seeds=CASE_SEEDS,
              cause_seeds=CAUSE_SEEDS, health=None, forecaster=None, likely_causes=None, threshold=0.5, log=None,
              workdir=None, datasets=(), dataset_dir=None, scorer=None, simulator=True, smoke_seconds=0,
-             scorer_off=None):
+             scorer_off=None, forecaster_off=None):
     """Run every comparison and write the report to `out` (JSON). Returns the report. `datasets` adds one section
-    per public dataset (`evaluate_dataset`, with `scorer` at the TSPulse seam); `simulator=False` leaves out the
-    simulated cell's sections."""
+    per public dataset (`evaluate_dataset`, with `scorer` at the TSPulse seam and `forecaster` at the Chronos seam);
+    `simulator=False` leaves out the simulated cell's sections."""
     report = {"note": "Simulated packaging cell only: not evidence about a real machine. Median and range across "
                       "seeds; per-seed values kept. Thresholds and levels are settings, not measured calibration."}
     if simulator:
@@ -686,7 +786,8 @@ def evaluate(out, story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, case_see
         report["datasets"] = {}
         for name in datasets:
             where = Path(workdir) / name if workdir else None
-            section = evaluate_dataset(name, dataset_dir, scorer, workdir=where, log=log, scorer_off=scorer_off)
+            section = evaluate_dataset(name, dataset_dir, scorer, workdir=where, log=log, scorer_off=scorer_off,
+                                       forecaster=forecaster, forecaster_off=forecaster_off)
             if smoke_seconds:
                 section["network_smoke"] = network_smoke(name, dataset_dir, smoke_seconds,
                                                          where / "smoke" if where else None, log)
@@ -720,12 +821,14 @@ def main(args, say=print):
         except tspulse.Unavailable as error:
             scorer_off = str(error)
             say(f"TSPulse off (bands only): {error}")
-    if simulator and not args.no_chronos:
+    forecaster_off = "--no-chronos" if args.no_chronos else None
+    if (simulator or datasets) and not args.no_chronos:
         from .early_warning import ChronosForecaster, Unavailable, model_dir
         try:
             forecaster = ChronosForecaster(model_dir())
             say(f"Chronos on: {forecaster.title}")
         except Unavailable as error:
+            forecaster_off = str(error)
             say(f"Chronos off (straight-line trend only): {error}")
     if simulator and args.likely_causes_model:
         from .likely_causes import LikelyCauses, ModelMissing
@@ -737,7 +840,7 @@ def main(args, say=print):
     report = evaluate(args.out, _seeds(args.story_seeds), _seeds(args.healthy_seeds), _seeds(args.case_seeds),
                       _seeds(args.cause_seeds), health, forecaster, model, log=lambda m: say(m), datasets=datasets,
                       dataset_dir=args.dataset_dir, scorer=scorer, simulator=simulator,
-                      smoke_seconds=args.network_smoke_seconds, scorer_off=scorer_off)
+                      smoke_seconds=args.network_smoke_seconds, scorer_off=scorer_off, forecaster_off=forecaster_off)
     say(f"Report written to {args.out}")
     for section in ("streams", "case_memory", "likely_causes"):
         for line in (report.get(section) or {}).get("baseline_wins", ()):
@@ -745,11 +848,17 @@ def main(args, say=print):
     for name, section in (report.get("datasets") or {}).items():
         for line in section["off"]:
             say(f"{name}: {line}")
+        rate = section["dataset"].get("measured_rate") or {}
+        if "median_seconds" in rate:
+            say(f"{name}: measured sample spacing median {rate['median_seconds']} s (p1-p99 {rate['p1_seconds']}-"
+                f"{rate['p99_seconds']} s); stated {rate['stated']}")
         for row in section["rows"]:
-            delay = row["detection_delay_s"]
+            delay, lead = row["detection_delay_s"], row.get("lead_to_stop_s")
+            lead_text = f", median lead to the stop {lead['median']} s" if lead else ""
             say(f"{name} · {row['method']} on {', '.join(row['channels'])}: {row['hits']} of {row['episodes']} "
-                f"recorded faults hit, median delay {delay['median']} s (range {delay['low']}-{delay['high']}), "
-                f"{row['false_alarms']} false alarms in {row['healthy_hours']} healthy h ({row['label']})")
+                f"recorded faults hit (95% interval {row['hit_share_ci_95']} %), median delay {delay['median']} s "
+                f"(range {delay['low']}-{delay['high']}){lead_text}, {row['false_alarms']} false alarms in "
+                f"{row['healthy_hours']} healthy h ({row['label']})")
         for line in section["baseline_wins"]:
             say(f"Baseline wins ({name}): {line}")
         for line in section.get("summary_lines", ()):  # a dataset's own views (SKAB: per onset, its leaderboard)
