@@ -140,9 +140,9 @@ upward = lifting it (assumed reading of the chart). Average speed = stroke / (va
 
 | Case | Simulated | SMC chart (read by eye ± 25) | Gap |
 |---|---|---|---|
-| ø32 horizontal | 936 mm/s | ≈ 580 mm/s | **+61 %** |
-| ø32 upward | 592 mm/s | ≈ 360 mm/s | **+64 %** |
-| upward / horizontal | 0.633 | 0.621 | +2 % |
+| ø32 horizontal | 935 mm/s | ≈ 580 mm/s | **+61 %** |
+| ø32 upward | 593 mm/s | ≈ 360 mm/s | **+65 %** |
+| upward / horizontal | 0.634 | 0.621 | +2 % |
 
 Reading: the model gets the **effect of load direction right** (ratio within 2 %) but runs about **1.6× too fast**
 with the needles fully open. Likely reasons, none tuned away: the chart's definition of average speed and of
@@ -259,3 +259,10 @@ extend / retract.
   are assumed. Friction comes from proxy cylinders (DNGU-32, CM2L25), up to 7× spread between makers.
 - No idle times or breaks between shifts: the cell runs the whole scenario.
 - Real performance needs pilot data from the target cell; nothing here is a measurement of a real machine.
+
+## 10. Change log
+
+- 0843306 (2026-11-23): equations, parameters, first check. No model had run on this simulator.
+- 83e3bef (same day, before any model ran): numerics only, no equation or value changed: 1 ms / 10 ms steps with
+  the linearly implicit pressure step, warm-up from a retract, a second commissioning round. The first models
+  (bands, TSPulse, straight line, Chronos on healthy seeds 201-205) ran after this commit.
