@@ -162,10 +162,11 @@ A plain-language account of one incident episode, in the team's chosen language,
 _Avoid_: Diagnosis, AI answer
 
 **Evidence pack**:
-Everything an incident explanation may say about one incident episode, fixed when it is built: key observations with their evidence IDs, deviations, likely causes, where to fix, and the incident checklist. It holds only what was known when the fault was reported. An explanation that states anything not in it is rejected.
+Everything an incident explanation may say about one incident episode, fixed when it is built: key observations with their evidence IDs, deviations, likely causes, where to fix, and the incident checklist. It holds only what was known when the fault was reported. An explanation that states anything not in it is rejected. Code builds it; like incident explanations and follow-up answers, it is kept in the inference store, never with the team's records.
 
 **Template fallback**:
 The fixed template's incident explanation, shown when the local model's text fails the check against the evidence pack or the model gives no answer, including when it did not answer within the run's time limit, or its run was refused a queue place (the run claims one only once the evidence pack exists). It is labelled as a fallback and says why; the rejected text is never shown. The template is also the yardstick the model's text is scored against. A template the model was never asked to replace (another language not yet requested) is shown as the template, not as a fallback.
+Each path is shown by its exact name, the same in the workspace, the API, the scorecard and the demo log: "Model text"; "Template (model text rejected: <reason>)"; "Template (model did not answer: <reason>)"; "Template (model not asked: <reason>)" (its run got no queue place); "Template" (the model was not asked to word this language). In German: "Modelltext", "Vorlage (Modelltext abgelehnt: …)", "Vorlage (Modell hat nicht geantwortet: …)", "Vorlage (Modell nicht gefragt: …)", "Vorlage". No label says a bare "fallback".
 _Avoid_: Default answer, error message
 
 **Explanation language**:
@@ -180,13 +181,14 @@ The answer to one question a person asks about an incident episode under its inc
 
 **Retrieval fallback**:
 The evidence pack's own lines and SOP steps that share words with a follow-up question, shown when the local model's answer fails the check or the model gives no answer. It is labelled as a fallback and says why; the rejected answer is never shown. It is also the yardstick model answers are scored against.
+Each path is shown by its exact name, the same in the workspace, the API and the scorecard: "Model answer"; "Evidence lines (model answer rejected: <reason>)"; "Evidence lines (model did not answer: <reason>)" (also when the local model is off or busy); "Not in the evidence" (when the evidence lines find nothing after the model's answer was not shown, the same reason follows in brackets). No label says a bare "fallback".
 _Avoid_: Search result, default answer
 
 **Machine map**:
 Static configuration that names each component a known cause can hit and where to find it on the machine, such as "fitting P1-F2, behind guard door 2". It is the same whatever fault occurs.
 
 **Confirmed cause**:
-The physical cause or causes, and the fix, that a named member of the response team recorded after the machine was checked or fixed. It is a human record and may differ from the likely causes; incident resolution does not require one. A mistaken one is corrected by a new linked record, never overwritten.
+The physical cause or causes, and the fix, that a named member of the response team recorded after the machine was checked or fixed. It is a human record and may differ from the likely causes; incident resolution does not require one. A mistaken one is corrected by a new linked record, never overwritten. It is kept in the team workflow store, which holds only human work; case memory and any training learn only from these records, never from AI-made text.
 _Avoid_: Diagnosis, label, ground truth
 
 **Case**:

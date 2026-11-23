@@ -24,7 +24,8 @@ run(async (browser, [base, incident, path]) => {
     assert.equal(await newest.locator('h4').innerText(), 'What are the safety steps?');
     if (path === 'model') {
       assert.equal(await newest.getAttribute('data-answerer'), 'model');
-      assert.match(await newest.innerText(), /Local model · checked against the evidence pack/);
+      assert.equal(await newest.getAttribute('data-path'), 'model_answer');
+      assert.equal(await newest.locator('.shown-path').innerText(), 'Model answer');
       // The safety steps exactly as approved, in the SOP's language.
       assert.equal(await newest.locator('.sop-steps li.safety').count(), 2);
       assert.match(await newest.locator('.sop-steps li.safety').first().innerText(), /SICHERHEIT: Zelle am Hauptschalter/);
@@ -33,9 +34,11 @@ run(async (browser, [base, incident, path]) => {
       await page.locator('#evidence-dialog[open]').waitFor();
       await page.keyboard.press('Escape');
     } else {
-      assert.equal(await newest.getAttribute('data-answerer'), 'retrieval-fallback');
-      assert.match(await newest.innerText(), /Retrieval fallback · model answer not shown/);
-      assert.match(await newest.locator('.writer-fallback').innerText(), /numbers, units and IDs: not in the pack: 2345/);
+      assert.equal(await newest.getAttribute('data-answerer'), 'retrieval');
+      assert.equal(await newest.getAttribute('data-path'), 'evidence_lines_rejected');
+      // The exact path name, with the reason (owner decision J8); never a bare "fallback".
+      assert.match(await newest.locator('.shown-path').innerText(),
+        /^Evidence lines \(model answer rejected: numbers, units and IDs: not in the pack: 2345.*\)$/);
       assert(!(await newest.innerText()).includes('2345 ms.'), 'rejected model text hidden');
     }
     // A typed question the pack cannot answer: "not in the evidence".
@@ -45,7 +48,10 @@ run(async (browser, [base, incident, path]) => {
     await page.waitForFunction(n => document.querySelectorAll('#follow-up-questions .follow-up-answer').length > n, count);
     const refused = answers().first();
     assert.equal(await refused.getAttribute('data-status'), 'not_in_evidence');
-    assert.match(await refused.innerText(), /Not in the evidence/);
+    assert.equal(await refused.getAttribute('data-path'), 'not_in_evidence');
+    assert.match(await refused.locator('.shown-path').innerText(), /^Not in the evidence/);
+    for (const name of await panel.locator('.shown-path').allInnerTexts())
+      assert(!/fallback/i.test(name), 'no bare fallback label: ' + name);
     const text = await panel.innerText();
     assert.deepEqual(causal(text), [], 'no causal wording in follow-up answers');
     const box = await panel.boundingBox();

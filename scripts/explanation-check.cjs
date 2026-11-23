@@ -16,7 +16,9 @@ run(async (browser, [base, incident]) => {
     assert.deepEqual(await panel.locator('h4').allInnerTexts(),
       ['What happened', 'Likely causes · confidence level 90% (setting)', 'Where to fix', 'Incident checklist']);
     const text = await panel.innerText();
-    for (const shown of ['Template · from the evidence pack', 'Pusher P1 reported fault code 104.',
+    assert.equal(await panel.locator('.shown-path').innerText(), 'Template');
+    assert.equal(await panel.getAttribute('data-path'), 'template');
+    for (const shown of ['Pusher P1 reported fault code 104.',
                          'fitting P1-F2: behind guard door 2 (Pusher P1).', 'Confidence level configured: 90%; measured on',
                          'From approved SOP fiktiv-p-verschraubung version 1.1', 'An inference from the evidence, not a confirmed cause.'])
       assert(text.includes(shown), shown + ' in ' + text);

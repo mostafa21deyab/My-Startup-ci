@@ -71,6 +71,10 @@ MESSAGES = {language: answer_check.MESSAGES[language] | own for language, own in
                          "the SOP's approved wording ({sop}), word for word.",
         "not_shown": "Written by a fixed template from the evidence pack. The text of the local model {title} is "
                      "not shown: {reason}",
+        "path_model_text": "Model text", "path_template": "Template",
+        "path_template_rejected": "Template (model text rejected: {reason})",
+        "path_template_no_answer": "Template (model did not answer: {reason})",
+        "path_template_not_asked": "Template (model not asked: {reason})",
     },
     "de": {
         "checks": {"sections": "Abschnitte", "evidence_ids": "Belege", "numbers_units_ids": "Zahlen, Einheiten und IDs",
@@ -100,6 +104,10 @@ MESSAGES = {language: answer_check.MESSAGES[language] | own for language, own in
                          "nur im freigegebenen Wortlaut der SOP ({sop}), Wort für Wort.",
         "not_shown": "Von einer festen Vorlage aus dem Evidenzpaket geschrieben. Der Text des lokalen Modells {title} "
                      "wird nicht gezeigt: {reason}",
+        "path_model_text": "Modelltext", "path_template": "Vorlage",
+        "path_template_rejected": "Vorlage (Modelltext abgelehnt: {reason})",
+        "path_template_no_answer": "Vorlage (Modell hat nicht geantwortet: {reason})",
+        "path_template_not_asked": "Vorlage (Modell nicht gefragt: {reason})",
     },
 }.items()}
 CHECKS = MESSAGES["en"]["checks"]
@@ -399,12 +407,47 @@ def check(explanation, pack, language=DEFAULT_LANGUAGE):
 
 # ---- Writing ------------------------------------------------------------------------------------------------------
 
-def fallback(pack, model, failed, reason, language=DEFAULT_LANGUAGE):
-    """The template, labelled as a fallback: which check failed and why the model's text is not shown."""
+def fallback(pack, model, failed, reason, language=DEFAULT_LANGUAGE, *, kind, detail):
+    """The template, shown instead of the model's text: which check failed and why the model's text is not shown.
+    `kind` is the typed outcome ("rejected", "no_answer", "not_asked"); `detail` the short reason its path name
+    carries (`path`)."""
     shown = template(pack, language)
     who = model_of(model)
-    return shown | {"model": who, "fallback": {"reason": reason, "failed": failed},
+    return shown | {"model": who, "fallback": {"reason": reason, "failed": failed, "kind": kind, "detail": str(detail)},
                     "notice": _say(language, "not_shown", title=who["title"], reason=reason[0].lower() + reason[1:])}
+
+
+KINDS = {"rejected": ("rejected", "rejected_plain"), "no_answer": ("did_not_answer", "late"),
+         "not_asked": ("not_asked",)}
+
+
+def _detail(reason, keys, language):
+    """The short reason inside a stored fallback reason from before J8 (which had no `detail`): the reason with the
+    writer's own message wording around it taken off."""
+    for key in keys:
+        before, _, after = MESSAGES[language][key].partition("{")
+        after = after.partition("}")[2]
+        if reason.startswith(before) and reason.endswith(after):
+            return reason[len(before):len(reason) - len(after)]
+    return reason
+
+
+def path(explanation, language=DEFAULT_LANGUAGE, missed=None):
+    """Which path shows an incident explanation, by its exact name (owner decision J8): {code, label}.
+    "model_text" Model text · "template_rejected" Template (model text rejected: <reason>) · "template_no_answer"
+    Template (model did not answer: <reason>) · "template_not_asked" Template (model not asked: <reason>) ·
+    "template" Template (the model was not asked to word this language). `missed`: a record's typed outcome, for
+    records from before J8."""
+    if explanation["writer"] == "model":
+        return {"code": "model_text", "label": _say(language, "path_model_text")}
+    shown = explanation.get("fallback")
+    if not shown:
+        return {"code": "template", "label": _say(language, "path_template")}
+    kind = shown.get("kind") or ("not_asked" if missed == "not_asked" else
+                                 "no_answer" if shown.get("failed") == ["model_run"] else "rejected")
+    detail = shown.get("detail") or _detail(shown["reason"], KINDS[kind], language)
+    code = f"template_{kind}"
+    return {"code": code, "label": _say(language, f"path_{code}", reason=detail)}
 
 
 MISSED = ("late", "not_asked", "did_not_answer")
@@ -421,7 +464,8 @@ def missed(pack, model, error, language=DEFAULT_LANGUAGE, why=None):
         raise ValueError(f"Unknown missed outcome {key!r}")
     return {"pack_id": pack["id"], "language": language, "model": model_of(model), "model_explanation": None,
             "check": None, "score": None, "error": error, "writer": "template", "seconds": None, "missed": key,
-            "explanation": fallback(pack, model, ["model_run"], _say(language, key, error=error), language)}
+            "explanation": fallback(pack, model, ["model_run"], _say(language, key, error=error), language,
+                                    kind="not_asked" if key == "not_asked" else "no_answer", detail=error)}
 
 
 def write(pack, model, *, timeout, max_tokens=MAX_TOKENS, language=DEFAULT_LANGUAGE):
@@ -440,7 +484,8 @@ def write(pack, model, *, timeout, max_tokens=MAX_TOKENS, language=DEFAULT_LANGU
                            schema={"name": "incident_explanation", "schema": schema(pack)})
     except LocalModelError as error:
         record["error"] = str(error)
-        return done(fallback(pack, model, ["model_run"], _say(language, "did_not_answer", error=error), language))
+        return done(fallback(pack, model, ["model_run"], _say(language, "did_not_answer", error=error), language,
+                             kind="no_answer", detail=error))
     try:
         if reply["tool_calls"]:
             raise Rejected("malformed", "tool")
@@ -448,8 +493,9 @@ def write(pack, model, *, timeout, max_tokens=MAX_TOKENS, language=DEFAULT_LANGU
             raise Rejected("cut", "cut")
         answer = parse(reply["content"])
     except Rejected as rejected:
-        return done(fallback(pack, model, [rejected.failed],
-                             _say(language, "rejected_plain", why=rejected.reason(MESSAGES[language])), language))
+        why = rejected.reason(MESSAGES[language])
+        return done(fallback(pack, model, [rejected.failed], _say(language, "rejected_plain", why=why), language,
+                             kind="rejected", detail=why))
     written = assemble(answer, pack, model, language)
     result = check(written, pack, language)
     record.update(model_explanation=written, check=result, score=score(written, pack, language))
@@ -458,7 +504,7 @@ def write(pack, model, *, timeout, max_tokens=MAX_TOKENS, language=DEFAULT_LANGU
     names = MESSAGES[language]["checks"]
     reason = "; ".join(f"{names[f['check']]}: {f['detail']}" for f in result["failures"])
     return done(fallback(pack, model, list(dict.fromkeys(f["check"] for f in result["failures"])),
-                         _say(language, "rejected", reason=reason), language))
+                         _say(language, "rejected", reason=reason), language, kind="rejected", detail=reason))
 
 
 def scored(value):

@@ -18,7 +18,7 @@ import pytest
 from embodiq import machine_map
 from embodiq.explanation import score
 from embodiq.fault_scenarios import load_scenario
-from embodiq.leak_check import everything_shown, fetch, get, stored_text, truth_shown, visible  # noqa: F401
+from embodiq.leak_check import ai_made_tables, everything_shown, fetch, get, stored_text, truth_shown, visible  # noqa: F401
 from embodiq.likely_causes import train
 from embodiq.truth import read_run
 
@@ -209,6 +209,7 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     directory = Path(re.search(r"Owned demo data/config: (\S+)", log)[1])
     for name in ("evidence.sqlite", "workflow.sqlite", "inferences.sqlite"):
         assert not truth_shown(stored_text(directory / name, human_records=("confirmed_causes",)), played), name
+    assert ai_made_tables(directory / "workflow.sqlite") == []  # owner decision J9: human work only
     # The confirmed-cause form offers each station's fixed known-cause list, whatever was injected.
     assert offered == {("pusher-sim", tuple(KNOWN_CAUSES["pusher-sim"]))}
 

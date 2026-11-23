@@ -10,29 +10,25 @@ fallback reasons and where the baseline wins. Simulated packs only; this says no
         --model gemma-4-e4b --model qwen3-4b-instruct-2507 --out results.json
 """
 import argparse
-from contextlib import closing
 import json
 from pathlib import Path
-import sqlite3
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from embodiq.follow_up import graded, questions, tally  # noqa: E402
+from embodiq.inferences import packs_beside  # noqa: E402
 from embodiq.local_model import DEFAULT_URL, MODELS, LocalModel, LocalModelError  # noqa: E402
 
 
 def packs(paths):
-    found = []
-    for path in paths:
-        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
-            found += [json.loads(row[0]) for row in db.execute("SELECT payload FROM evidence_packs ORDER BY rowid")]
-    return found
+    """The evidence packs of each workflow file, kept in the inference store beside it (owner decision J9)."""
+    return [pack for path in paths for pack in packs_beside(path)]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--workflow", action="append", required=True, help="A workflow.sqlite holding evidence packs")
+    parser.add_argument("--workflow", action="append", required=True, help="A workflow.sqlite; its evidence packs are read from the inferences.sqlite beside it")
     parser.add_argument("--model", action="append", choices=sorted(MODELS), help="Local model profile (repeatable)")
     parser.add_argument("--url", default=DEFAULT_URL, help="Loopback local runtime URL")
     parser.add_argument("--timeout", type=float, default=120, help="Seconds per request (default 120)")

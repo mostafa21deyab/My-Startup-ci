@@ -357,17 +357,19 @@ def written_line(url, incident, timings=None):
     for choice in listing["choices"]:
         explained = request(url, f"/api/incidents/{incident['id']}?lang={choice['id']}")["explanation"]
         label = f"  Incident explanation ({incident['asset_name']}, {choice['name']})"
+        # Each path by the exact name the workspace shows (owner decision J8).
+        named = explained["path"]["label"]
         if explained["writer"] == "model":
-            line = (f"{label}: written by the local model {explained['model']['title']}; it passed the check "
-                    "against the evidence pack.")
+            line = (f"{label}: {named}, written by the local model {explained['model']['title']}; it passed the "
+                    "check against the evidence pack.")
         elif explained["fallback"]:
-            line = f"{label}: template fallback. {explained['fallback']['reason']}"
+            line = f"{label}: {named}."
         elif choice["id"] != listing["site"]:
-            line = f"{label}: template; the local model words this language on request."
+            line = f"{label}: {named}; the local model words this language on request."
         else:
             # No run at all: say why, from the automatic attempt (ADR 0003: a refused start spends it).
             why = f" Its automatic attempt was spent: {attempt['error']}." if attempt and attempt["error"] else ""
-            line = f"{label}: template; the local model was not asked.{why}"
+            line = f"{label}: {named}; the local model was not asked.{why}"
         run = runs[0] if runs else None
         if choice["id"] == listing["site"] and run and run.get("started_at") and run.get("finished_at"):
             total, queued = _seconds(run["created_at"], run["finished_at"]), _seconds(run["created_at"],

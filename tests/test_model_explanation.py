@@ -253,7 +253,8 @@ def test_a_failed_model_run_falls_back_to_the_template_and_says_why(air_leak):
     shown = record["explanation"]
     assert record["writer"] == "template" and record["error"] == "Local model request timed out"
     assert shown["fallback"] == {"reason": "The local model did not answer: Local model request timed out",
-                                 "failed": ["model_run"]}
+                                 "failed": ["model_run"], "kind": "no_answer",
+        "detail": "Local model request timed out"}
 
 
 def test_the_template_passes_the_check_on_every_kind_of_pack(tmp_path, model_dir, air_leak):
@@ -407,7 +408,8 @@ def test_an_investigation_run_on_a_fault_episode_writes_its_incident_explanation
                                              and before["explanation"]["fallback"] is None)
     assert run["status"] == "completed" and run["tool_calls"] == 0 and run["rounds"] == 1
     # The run words the site's default language (English) only (#59); German, asked for, in its own run (#55).
-    result = {"writer": "model", "fallback": None, "model_score": "10/10", "template_score": "10/10"}
+    result = {"writer": "model", "fallback": None, "path": {"code": "model_text", "label": "Model text"},
+              "model_score": "10/10", "template_score": "10/10"}
     assert {k: v for k, v in run["result"].items() if k not in ("seconds", "languages")} == {
         "kind": "explanation", "pack_id": pack["id"], **result}
     assert {language: {k: v for k, v in r.items() if k != "seconds"}
@@ -443,7 +445,8 @@ def test_a_model_runtime_failure_shows_the_template_and_fails_the_run_visibly(tm
     assert run["status"] == "failed" and run["error"] == "Local model HTTP request failed"
     assert detail["explanation"]["writer"] == "template"
     assert detail["explanation"]["fallback"] == {
-        "reason": "The local model did not answer: Local model HTTP request failed", "failed": ["model_run"]}
+        "reason": "The local model did not answer: Local model HTTP request failed", "failed": ["model_run"], "kind": "no_answer",
+        "detail": "Local model HTTP request failed"}
 
 
 def test_the_incident_shows_which_path_wrote_its_explanation(tmp_path, model_dir):
@@ -517,8 +520,10 @@ def test_the_packaging_demo_words_each_episode_through_the_automatic_flow_offlin
     assert all("nicht im Evidenzpaket: 2345" in d["explanation"]["fallback"]["reason"]
                for d in details if d["explanation"]["fallback"])
     assert [(d["explanation"]["writer"], d["explanation"]["fallback"]) for d in english] == [("template", None)] * 6
-    assert log.count("written by the local model") == 3 and log.count("template fallback.") == 3
-    assert log.count(", Deutsch): ") == 6 and log.count(", English): template; the local model words this "
+    assert log.count("Deutsch): Modelltext, written by the local model") == 3
+    assert log.count("Deutsch): Vorlage (Modelltext abgelehnt: ") == 3
+    assert "template fallback" not in log.lower()  # each path by its exact name (owner decision J8)
+    assert log.count(", Deutsch): ") == 6 and log.count(", English): Template; the local model words this "
                                                          "language on request.") == 6
     assert log.count("s waiting for a model slot).") == 6
     assert "Explanation runs: 6 of 6 completed within the 180 s run deadline" in log
@@ -532,9 +537,12 @@ def test_the_packaging_demo_words_each_episode_through_the_automatic_flow_offlin
     [section] = [s for s in card["sections"] if s["id"] == "writer"]
     measures = {m["label"]: m["value"] for m in section["measures"]}
     assert measures["Local model"] == "Gemma 4 E4B instruction-tuned, 4-bit QAT"
-    assert (measures["Incident explanations · episodes × languages"], measures["Shown as written by the local model"],
-            measures["Template fallbacks · rejected by the check"], measures["Template fallbacks · model did not answer"],
-            measures["Template only · model not asked"]) == (12, 3, 3, 0, 6)
+    assert (measures["Incident explanations · episodes × languages"], measures["Shown: Model text"],
+            measures["Shown: Template (model text rejected: <reason>)"],
+            measures["Shown: Template (model did not answer: <reason>)"],
+            measures["Shown: Template (model not asked: <reason>)"],
+            measures["Shown: Template (no run in this language)"]) == (12, 3, 3, 0, 0, 6)
+    assert sorted({r["path"].split(" (")[0] for r in section["rows"]}) == ["Modelltext", "Template", "Vorlage"]
     assert measures["Explanations where the template scored higher"] == 3
     assert sorted((r["fault"], r["language"]) for r in section["rows"]) == sorted(
         (fault, language) for fault in ["A1", "B1", "E1", "C1", "D1", "E2"] for language in ("en", "de"))

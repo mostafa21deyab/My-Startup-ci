@@ -14,6 +14,7 @@ from urllib.error import HTTPError
 import pytest
 
 from embodiq import follow_up
+from embodiq.inferences import InferenceStore
 from embodiq.fault_scenarios import load_scenario
 from conftest import FakeChatModel
 from test_agent_runs import completion
@@ -175,7 +176,8 @@ def test_a_model_that_does_not_answer_falls_back_visibly(air_leak):
     shown = record["shown"]
     assert record["error"] == "Local model request timed out"
     assert shown["answerer"] == "retrieval" and shown["fallback"] == {
-        "reason": "The local model did not answer: Local model request timed out", "failed": ["model_run"]}
+        "reason": "The local model did not answer: Local model request timed out", "failed": ["model_run"], "kind": "no_answer",
+        "detail": "Local model request timed out"}
     # Retrieval still answers from the pack: the fault line, cited.
     assert {"text": "Pusher P1 reported fault code 104.", "evidence": [1]} in shown["lines"]
 
@@ -335,7 +337,8 @@ def test_with_the_runtime_failing_the_answer_says_so_and_retrieval_answers(tmp_p
         shown = ask(url, fault["id"], "What fault code was reported?")["answer"]
     assert shown["answerer"] == "retrieval"
     assert shown["fallback"] == {"reason": "The local model did not answer: Local model HTTP request failed",
-                                 "failed": ["model_run"]}
+                                 "failed": ["model_run"], "kind": "no_answer",
+        "detail": "Local model HTTP request failed"}
 
 
 def test_the_workspace_shows_suggested_questions_answers_and_fallbacks(tmp_path, model_dir):
@@ -352,27 +355,30 @@ def test_the_scorecard_counts_follow_up_answers_by_the_path_shown(tmp_path, mode
     fallback), model did not answer (retrieval fallback). The scorecard row counts each path."""
     from embodiq.scorecard import Run, follow_up_section
     workflow, [fault] = explained(tmp_path, load_scenario("air-leak"), model_dir)
-    pack = workflow.evidence_pack_of(fault["id"])
+    pack = fault["evidence_pack"]
     for question, model in (("What fault code was reported?", Fake()), ("What was the motor temperature?", Fake()),
                             ("What happened?", Fake(answering([{"text": "It hit 2345 ms.", "evidence": [3]}]))),
                             ("Which SOP applies?", Fake(error="Local model request timed out")),
                             ("Where should we start fixing?", None)):
-        workflow.record_follow_up(fault["id"], follow_up.answer(pack, question, model, timeout=5))
+        with InferenceStore(workflow.inference_path) as store:
+            store.record_follow_up(fault["id"], follow_up.answer(pack, question, model, timeout=5))
     truth = {"injected_faults": [{"id": "A1", "station": "pusher", "began_at": "2000-01-01T00:00:00+00:00",
                                   "repaired_at": None}],
              "started_at": "2000-01-01T00:00:00+00:00", "ended_at": "2100-01-01T00:00:00+00:00"}
     section = follow_up_section(Run(truth, workflow, workflow.evidence_path, tmp_path / "inferences.sqlite"))
     measures = {m["label"]: m["value"] for m in section["measures"]}
     assert section["id"] == "follow-up"
-    assert (measures["Follow-up answers"], measures["Answered by the local model"],
-            measures["Local model: not in the evidence"], measures["Retrieval fallbacks · rejected by the check"],
-            measures["Retrieval fallbacks · model did not answer"], measures["Retrieval only · model off"]) == (
-        5, 1, 1, 1, 1, 1)
-    assert [r["shown"] for r in section["rows"]] == [
-        "Local model", "Local model · not in the evidence", "Retrieval fallback · rejected by the check",
-        "Retrieval fallback · model did not answer", "Retrieval only · model off"]
+    assert (measures["Follow-up answers"], measures["Shown: Model answer"],
+            measures["Shown: Evidence lines (model answer rejected: <reason>)"],
+            measures["Shown: Evidence lines (model did not answer: <reason>)"],
+            measures["Shown: Not in the evidence"]) == (5, 1, 1, 2, 1)
+    shown = [r["shown"] for r in section["rows"]]
+    assert shown[0] == "Model answer" and shown[1] == "Not in the evidence"
+    assert shown[2].startswith("Evidence lines (model answer rejected: numbers, units and IDs: ") and "2345" in shown[2]
+    assert shown[3:] == ["Evidence lines (model did not answer: Local model request timed out)",
+                         "Evidence lines (model did not answer: the local model is off)"]
+    assert [r["answerer"] for r in section["rows"]] == ["Local model"] * 2 + ["Evidence lines (retrieval)"] * 3
     assert {r["fault"] for r in section["rows"]} == {"A1"}
-    assert "2345" in section["rows"][2]["reason"]
 
 
 @pytest.mark.parametrize("body, status", [({}, 400), ({"question": ""}, 400), ({"question": "x" * 301}, 400),

@@ -107,15 +107,18 @@ def test_the_writer_section_counts_a_queue_full_refusal_as_not_asked_like_its_la
     scorecard counted it as "model did not answer". Each path is counted as the page labels it, by the record's
     typed outcome (`missed`), never by matching its error text."""
     from embodiq.scorecard import writer_path
-    refused = {"writer": "template", "error": "Investigation queue is full; try after active work finishes",
-               "missed": "not_asked"}
-    late = {"writer": "template", "error": "Investigation deadline exceeded", "missed": "late"}
-    rejected = {"writer": "template", "error": None}
-    assert writer_path(refused) == "Template fallback · model not asked (queue full)"
+
+    def stored(missed, error, failed=("model_run",)):
+        """A record as stored before J8: its fallback has a reason, no kind and no short detail."""
+        return {"writer": "template", "error": error, "missed": missed, "explanation": {
+            "writer": "template", "fallback": {"reason": f"The local model ...: {error}", "failed": list(failed)}}}
+    refused = stored("not_asked", "Investigation queue is full; try after active work finishes")
+    assert writer_path(refused)["code"] == "template_not_asked"
     # The same words in another error are not a queue-full refusal.
-    assert writer_path({"writer": "template", "error": "queue is full", "missed": "did_not_answer"}) == (
-        "Template fallback · model did not answer")
-    assert writer_path(late) == "Template fallback · model did not answer"
-    assert writer_path(rejected) == "Template fallback · rejected by the check"
-    assert writer_path({"writer": "model", "error": None}) == "Local model"
-    assert writer_path(None) == "Template only · model not asked"
+    assert writer_path(stored("did_not_answer", "queue is full"))["code"] == "template_no_answer"
+    assert writer_path(stored("late", "Investigation deadline exceeded"))["code"] == "template_no_answer"
+    assert writer_path(stored(None, None, ["numbers_units_ids"]))["code"] == "template_rejected"
+    assert writer_path({"writer": "model", "explanation": {"writer": "model"}}) == {
+        "code": "model_text", "label": "Model text"}
+    assert writer_path(None) == {"code": "template", "label": "Template"}
+    assert writer_path(None, "de") == {"code": "template", "label": "Vorlage"}

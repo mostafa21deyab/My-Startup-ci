@@ -214,17 +214,21 @@ class Narration:
             n = self._nth("pack")
             count = sum(bool(d.get("evidence_pack")) for d in _details(get, _faults(get)))
             return f"evidence pack {n}", count >= n, f"/api/incidents/<id>: {count} packs"
-        if m := re.match(r"  Incident explanation \((.+), (\w+)\): (written by the local model|template fallback|"
-                         r"template)", line):
+        # The narrated path names (owner decision J8): "Model text", "Template (model ...: <reason>)", "Template"
+        # in English; "Modelltext", "Vorlage (Modell...: <reason>)", "Vorlage" in German.
+        if m := re.match(r"  Incident explanation \((.+), (\w+)\): (Model text|Modelltext|Template \(|Vorlage \(|"
+                         r"Template|Vorlage)", line):
             code = next((c for c, name in NAMES.items() if name == m[2]), None)
-            n = self._nth(("written", m[1], m[2], m[3]))
+            path = {"Model text": "model text", "Modelltext": "model text", "Template (": "template, model text not shown",
+                    "Vorlage (": "template, model text not shown"}.get(m[3], "template")
+            n = self._nth(("written", m[1], m[2], path))
             faults = [i for i in _faults(get) if i["asset_name"] == m[1]]
             shown = [d["explanation"] for d in _details(get, faults, code)]
-            kind = {"written by the local model": lambda e: e["writer"] == "model",
-                    "template fallback": lambda e: e["writer"] == "template" and e.get("fallback"),
-                    "template": lambda e: e["writer"] == "template"}[m[3]]
+            kind = {"model text": lambda e: e["writer"] == "model",
+                    "template, model text not shown": lambda e: e["writer"] == "template" and e.get("fallback"),
+                    "template": lambda e: e["writer"] == "template"}[path]
             count = sum(bool(e and kind(e)) for e in shown)
-            return f"{m[1]} explanation {m[2]}: {m[3]}", count >= n, f"/api/incidents/<id>?lang={code}: {count}"
+            return f"{m[1]} explanation {m[2]}: {path}", count >= n, f"/api/incidents/<id>?lang={code}: {count}"
         if line.startswith("Run ended") or line.startswith("Scorecard: "):
             status = _status(get, "/api/scorecard")
             return "scorecard reachable", status == 200, f"/api/scorecard {status}"
@@ -304,6 +308,7 @@ class Tracker:
         fallback = shown.get("fallback")
         reason = fallback.get("reason") if isinstance(fallback, dict) else fallback
         episode["explanation"][language] = {"writer": shown["writer"], "fallback": reason,
+                                            "path": (shown.get("path") or {}).get("label"),
                                             "model": (shown.get("model") or {}).get("title")}
         return episode["explanation"][language]
 
@@ -313,9 +318,9 @@ class Tracker:
 def _writers(episodes, language):
     shown = [e["explanation"].get(language) or {"writer": None, "fallback": None} for e in episodes]
     model = sum(s["writer"] == "model" for s in shown)
-    labelled = [s["fallback"] for s in shown if s["writer"] == "template" and s["fallback"]]
+    labelled = [s.get("path") or s["fallback"] for s in shown if s["writer"] == "template" and s["fallback"]]
     unlabelled = sum(s["writer"] != "model" and not s["fallback"] for s in shown)
-    detail = f"{model} of {len(shown)} model-written; {len(labelled)} labelled template fallback"
+    detail = f"{model} of {len(shown)} model-written; {len(labelled)} shown as the template, named with the reason"
     if labelled:
         detail += " (" + "; ".join(labelled) + ")"
     if unlabelled:
@@ -384,11 +389,14 @@ def checklist(record):
     found = [f"snapshot at {s['t']:+.1f} s: {s['found']}" for s in leaks["snapshots"] if s["found"]]
     found += [f"live log: {leaks['live_log']}"] if leaks["live_log"] else []
     found += [f"{name}: {words}" for name, words in leaks["stored"].items() if words]
+    found += [f"AI-made tables in the team workflow store: {leaks['workflow_ai_tables']}"] \
+        if leaks.get("workflow_ai_tables") else []
     live = [s for s in leaks["snapshots"] if s["live"]]
     routes = sum(s.get("routes", 0) for s in live)
     line("The injected fault never shows live", live and not found,
          "; ".join(found) if found else f"{len(live)} live snapshots ({routes} route reads), the live log and the "
-         f"stored evidence, workflow and inference files show none of it")
+         f"stored evidence, workflow and inference files show none of it; the team workflow store holds no "
+         f"AI-made table")
     narration = record["narration"]
     early = [n for n in narration if not n["shown"]]
     delay = max((n.get("delay", 0) for n in narration), default=0)
@@ -405,12 +413,11 @@ def gaps(record):
     for episode in record["episodes"]:
         for language, shown in sorted(episode["explanation"].items()):
             if shown["writer"] != "model":
-                found.append(f"Episode {episode.get('number', '?')} ({episode['asset']}), {NAMES[language]}: "
-                             f"template{' fallback: ' + shown['fallback'] if shown['fallback'] else ', unlabelled'}")
+                named = (shown.get("path") or shown["fallback"]) if shown["fallback"] else "template, unlabelled"
+                found.append(f"Episode {episode.get('number', '?')} ({episode['asset']}), {NAMES[language]}: {named}")
     for asked in record["follow_ups"]:
         if asked.get("answerer") != "model":
-            found.append(f"Follow-up ({asked['phase']}): answered by {asked.get('answerer')}"
-                         f"{': ' + asked['fallback'] if asked.get('fallback') else ''}")
+            found.append(f"Follow-up ({asked['phase']}): {asked.get('path') or asked.get('answerer')}")
     for name, value in record["paths"].items():
         if " off" in value or name == "case_memory_fallback":
             found.append(f"{name}: {value.split(' TSPulse held-out')[0]}")
@@ -450,15 +457,15 @@ def render(record, lines):
         cells = []
         for code in LANGUAGES:
             shown = e["explanation"].get(code) or {}
-            cells.append("model" if shown.get("writer") == "model" else
-                         f"fallback: {shown['fallback']}" if shown.get("fallback") else shown.get("writer") or "–")
+            cells.append(shown.get("path") or ("model" if shown.get("writer") == "model" else
+                                               shown.get("fallback") or shown.get("writer") or "–"))
         causes = "; ".join(e["likely_causes"] or []) if e["likely_causes"] is not None else "–"
         out.append(f"| {e.get('number', '')} | {e['asset']} | {e.get('opened_t', 0):+.1f} s | {causes or 'none'} | "
                    f"{'yes' if e['unfamiliar'] else ''} | {'yes' if e['case_match'] else ''} | "
                    f"{e.get('early_warning') or ''} | " + " | ".join(cells) + " |")
     out += ["", "## Follow-up questions", ""]
-    out += [f"- {a['phase']}, episode {a.get('episode')}: \"{a.get('question')}\" → {a.get('answerer')} "
-            f"({a.get('status')}){', ' + a['fallback'] if a.get('fallback') else ''}; {a.get('seconds', 0):.1f} s"
+    out += [f"- {a['phase']}, episode {a.get('episode')}: \"{a.get('question')}\" → "
+            f"{a.get('path') or a.get('answerer')} ({a.get('status')}); {a.get('seconds', 0):.1f} s"
             for a in record["follow_ups"]] or ["- none asked"]
     out += ["", "## Narration against the evidence on screen", ""]
     out += [f"- {'✅' if n['shown'] else '❌'} {n['t']:+.1f} s · {n['claim']} · {n['evidence']}"
@@ -599,6 +606,7 @@ class Driver:
         fallback = answer.get("fallback")
         entry = {"phase": phase, "episode": episode_number, "question": question, "t": self.now(),
                  "answerer": answer.get("answerer"), "status": answer.get("status") or result.get("refused"),
+                 "path": (answer.get("path") or {}).get("label"),
                  "fallback": (fallback.get("reason") if isinstance(fallback, dict) else fallback) or
                  answer.get("notice") or None, "seconds": seconds}
         self.record["follow_ups"].append(entry)
@@ -629,7 +637,7 @@ class Driver:
                 self.tracker.first("explanation_on_request", self.now(), f"workspace incident episode {number} "
                                    f"({incident['asset_name']}), language switch", f"{NAMES[other]}, model-written")
             self.say(f"viewer asks for {NAMES[other]} on episode {number} ({incident['asset_name']}): "
-                     f"{shown['writer']}{' fallback: ' + shown['fallback'] if shown['fallback'] else ''} "
+                     f"{shown.get('path') or shown['writer']} "
                      f"after {time.monotonic() - started:.0f} s")
 
     # -- the run --
@@ -724,7 +732,7 @@ class Driver:
 
     def finish(self):
         from .fault_scenarios import load_scenario
-        from .leak_check import stored_text, truth_shown
+        from .leak_check import ai_made_tables, stored_text, truth_shown
         played = load_scenario(STORY)
         text = "\n".join(self.text)
         live_log = text[:text.index("Run ended")] if "Run ended" in text else text
@@ -734,6 +742,8 @@ class Driver:
                 path = Path(m[1]) / name
                 self.record["leaks"]["stored"][name] = truth_shown(
                     stored_text(path, human_records=("confirmed_causes",)), played) if path.exists() else ["missing"]
+            workflow = Path(m[1]) / "workflow.sqlite"
+            self.record["leaks"]["workflow_ai_tables"] = ai_made_tables(workflow) if workflow.exists() else ["missing"]
             self.record["demo_directory"] = m[1]
         if "Likely causes off" not in text:
             self.record["paths"]["likely_causes"] = f"Likely causes on: {self.likely_causes_dir}"

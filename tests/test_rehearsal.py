@@ -143,6 +143,24 @@ def test_a_queue_full_episode_is_a_labelled_fallback_reported_as_a_gap_not_hidde
     assert any("queue is full" in gap for gap in rehearsal.gaps(record(episodes=episodes)))
 
 
+def test_the_rehearsal_report_names_each_path_exactly_never_a_bare_fallback():
+    """Owner decision J8: the checklist, its gaps and its tables name the path that showed each explanation and
+    answer by the same exact name the workspace shows."""
+    named = "Vorlage (Modell nicht gefragt: Investigation queue is full)"
+    episodes = record()["episodes"]
+    episodes[4] = dict(episodes[4], explanation={
+        "de": {"writer": "template", "fallback": "Das lokale Modell wurde nicht gefragt: Investigation queue is full",
+               "path": named},
+        "en": {"writer": "model", "fallback": None, "path": "Model text"}})
+    asked = [{"answerer": "retrieval", "status": "answered", "phase": "while the run is live",
+              "fallback": "The local model did not answer: busy",
+              "path": "Evidence lines (model did not answer: busy)"}]
+    changed = record(episodes=episodes, follow_ups=asked)
+    text = rehearsal.render(changed, rehearsal.checklist(changed)) + "\n".join(rehearsal.gaps(changed))
+    assert named in text and "Evidence lines (model did not answer: busy)" in text
+    assert "fallback:" not in text.lower() and "template fallback" not in text.lower()
+
+
 def test_an_unlabelled_template_or_a_leak_or_a_step_announced_early_fails_its_line():
     episodes = record()["episodes"]
     episodes[0] = dict(episodes[0], explanation={"de": {"writer": "template", "fallback": None},

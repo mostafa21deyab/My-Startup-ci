@@ -1,4 +1,17 @@
-"""App-local team workflow. Evidence is opened read-only; sync is explicit and bounded."""
+"""App-local team workflow store: human work only. Evidence is opened read-only; sync is explicit and bounded.
+
+The rule (ADR 0002, owner decision J9 2026-11-23): this store holds only what people do and decide, and the
+bookkeeping that serves it: incidents, their evidence references, team actions (activity), checklists,
+notifications and technician-confirmed causes (`HUMAN_TABLES`). Nothing a model or code infers from evidence is
+written here. Investigation runs keep only their queue claim and progress here (ADR 0003); what the model produced
+goes to the inference store (`investigation_results`). Evidence packs, incident explanations and follow-up answers live in the inference store
+(`embodiq.inferences`, `inference_path`). `detail()` reads them from there to show them beside the team's record;
+`team_record()` is the same record without them. Case memory, and any training on team records, reads
+`team_record()` and the confirmed-cause records only.
+
+A workflow file from before J9 still opens: at startup its AI-made rows move to the inference store, once
+(`inferences.migrate_from_workflow`).
+"""
 
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -10,12 +23,19 @@ import sqlite3
 from threading import RLock
 from uuid import uuid4
 
-from . import confirmed_causes
+from . import confirmed_causes, inferences
 from .language import DEFAULT_LANGUAGE, LANGUAGES
 from .store import utc_now
 from .rules import downstream_interlock, command_feedback_mismatch, usable_value
 
 TABLES = {"observation": "observations", "diagnostic": "collection_diagnostics"}
+# Every table the team workflow store may hold: human work and its bookkeeping. The last three are the automatic
+# investigation queue (ADR 0003) and its settings: a run's claim and progress, never what the model produced.
+HUMAN_TABLES = ("datasets", "incidents", "evidence_refs", "fingerprints", "activity", "checklist_activity",
+                "checklists", "notifications", "confirmed_causes", "investigation_runs", "watch_settings",
+                "automatic_attempts")
+# Columns that held model output in a team workflow file from before the split; none may remain (`leak_check`).
+MODEL_OUTPUT_COLUMNS = {"investigation_runs": ("result",)}
 
 
 class WorkflowError(ValueError):
@@ -81,15 +101,22 @@ def validate_config(config):
 
 
 class Workflow:
-    def __init__(self, evidence_path, path, config=None, procedure_catalog=None):
+    def __init__(self, evidence_path, path, config=None, procedure_catalog=None, inference_path=None):
+        """`inference_path`: the inference store paired with this one (default `inferences.beside(path)`). Evidence
+        packs, incident explanations and follow-up answers are kept there."""
         self.evidence_path, self.path = Path(evidence_path), Path(path)
         if self.evidence_path.resolve() == self.path.resolve():
             raise ValueError("Workflow database must be separate from evidence")
         if self.evidence_path.exists() and self.path.exists() and self.evidence_path.samefile(self.path):
             raise ValueError("Workflow database must be separate from evidence")
+        self.inference_path = Path(inference_path) if inference_path else inferences.beside(self.path)
+        if self.inference_path.resolve() in (self.path.resolve(), self.evidence_path.resolve()):
+            raise ValueError("Inference store must be separate from the workflow and the evidence")
         self.procedure_catalog = procedure_catalog
         self.database_lock = RLock()
         self.config = validate_config(config if config is not None else {"assets": []})
+        with self.database_lock:
+            inferences.migrate_from_workflow(self.path, self.inference_path)
 
     @contextmanager
     def connection(self, write=False):
@@ -151,34 +178,7 @@ class Workflow:
                         recipient TEXT NOT NULL, payload TEXT NOT NULL, version INTEGER NOT NULL,
                         UNIQUE(incident_id,recipient)
                     );
-                    CREATE TABLE IF NOT EXISTS evidence_packs (
-                        incident_id TEXT PRIMARY KEY REFERENCES incidents(id), pack_id TEXT NOT NULL,
-                        payload TEXT NOT NULL, built_at TEXT NOT NULL
-                    );
-                    CREATE TABLE IF NOT EXISTS written_explanations (
-                        incident_id TEXT NOT NULL REFERENCES incidents(id), language TEXT NOT NULL,
-                        pack_id TEXT NOT NULL, run_id TEXT NOT NULL, writer TEXT NOT NULL, payload TEXT NOT NULL,
-                        written_at TEXT NOT NULL, PRIMARY KEY(incident_id, language)
-                    );
-                    CREATE TABLE IF NOT EXISTS follow_up_answers (
-                        id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES incidents(id),
-                        pack_id TEXT NOT NULL, answerer TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL,
-                        asked_at TEXT NOT NULL
-                    );
                 """ + confirmed_causes.SCHEMA)
-                if "language" not in {row[1] for row in db.execute("PRAGMA table_info(written_explanations)")}:
-                    # A workflow file from before #55: one English record per incident. Keep them, as English.
-                    db.executescript("""
-                        ALTER TABLE written_explanations RENAME TO written_explanations_en;
-                        CREATE TABLE written_explanations (
-                            incident_id TEXT NOT NULL REFERENCES incidents(id), language TEXT NOT NULL,
-                            pack_id TEXT NOT NULL, run_id TEXT NOT NULL, writer TEXT NOT NULL, payload TEXT NOT NULL,
-                            written_at TEXT NOT NULL, PRIMARY KEY(incident_id, language)
-                        );
-                        INSERT INTO written_explanations SELECT incident_id, 'en', pack_id, run_id, writer, payload,
-                            written_at FROM written_explanations_en;
-                        DROP TABLE written_explanations_en;
-                    """)
                 db.execute("BEGIN IMMEDIATE")
             try:
                 yield db
@@ -212,10 +212,9 @@ class Workflow:
     def incident_payload(row):
         return json.loads(row["payload"]) | {"id": row["id"], "version": row["version"], "dataset_id": row["dataset_id"]}
 
-    def detail(self, identifier, language=DEFAULT_LANGUAGE):
-        """An incident episode as the workspace shows it, its incident explanation in `language` ("en", "de")."""
-        if language not in LANGUAGES:
-            raise WorkflowError("Unknown language", 400)
+    def team_record(self, identifier):
+        """An incident episode as the team recorded it, and nothing inferred: the incident, its activity (team actions,
+        sync and run events), its response plan and its confirmed-cause records. What case memory reads."""
         if not self.path.exists():
             raise WorkflowError("Incident not found", 404)
         with self.connection() as db:
@@ -230,114 +229,46 @@ class Workflow:
             records = confirmed_causes.history(db, identifier)
             result["confirmed_cause"] = confirmed_causes.current(records)
             result["confirmed_cause_history"] = records
-            result["evidence_pack"] = pack = self.evidence_pack(db, identifier)
-            # The incident explanation in the viewer's language (#55): the local model's wording of the evidence
-            # pack in that language when it passed the check (#54), else the fixed template's in that language
-            # (#53), labelled with the fallback reason when the model was asked.
-            from .explanation import template
-            written = self.written_explanation(db, identifier, language)
-            if pack and written and written["pack_id"] == pack["id"]:
-                result["explanation"] = written["explanation"]
-            else:
-                result["explanation"] = pack and template(pack, language)
-            result["language"] = language
-            result["follow_up"] = pack and self.follow_up(db, identifier, pack)
             return result
+
+    def detail(self, identifier, language=DEFAULT_LANGUAGE):
+        """An incident episode as the workspace shows it: the team's record, and beside it what was inferred, read
+        from the inference store: its evidence pack, its incident explanation in `language` ("en", "de") and its
+        follow-up answers."""
+        if language not in LANGUAGES:
+            raise WorkflowError("Unknown language", 400)
+        result = self.team_record(identifier)
+        result["evidence_pack"] = pack = inferences.evidence_pack(self.inference_path, identifier)
+        # The incident explanation in the viewer's language (#55): the local model's wording of the evidence
+        # pack in that language when it passed the check (#54), else the fixed template's in that language
+        # (#53), labelled with the fallback reason when the model was asked.
+        from .explanation import template
+        from .writer import path
+        written = inferences.written_explanation(self.inference_path, identifier, language)
+        if pack and written and written["pack_id"] == pack["id"]:
+            shown = written["explanation"]
+            result["explanation"] = shown | {"path": path(shown, language, written.get("missed"))}
+        else:
+            result["explanation"] = pack and (shown := template(pack, language)) | {"path": path(shown, language)}
+        result["language"] = language
+        result["follow_up"] = pack and self.follow_up(identifier, pack)
+        return result
 
     FOLLOW_UPS_SHOWN = 20
 
-    @classmethod
-    def follow_up(cls, db, identifier, pack):
+    def follow_up(self, identifier, pack):
         """Follow-up questions under the incident explanation (#56): the three suggested ones, and the answers
         shown so far on this evidence pack, newest first."""
-        from .follow_up import suggest
-        answers = [record["shown"] | {"id": record["id"], "asked_at": record["asked_at"]}
-                   for record in cls.follow_up_records(db, identifier) if record["shown"]["pack_id"] == pack["id"]]
-        return {"suggested": suggest(pack), "answers": answers[::-1][:cls.FOLLOW_UPS_SHOWN]}
-
-    @staticmethod
-    def follow_up_records(db, identifier):
-        if not db.execute("SELECT name FROM sqlite_master WHERE name='follow_up_answers'").fetchone():
-            return []
-        return [json.loads(row[1]) | {"id": row[0], "asked_at": row[2]} for row in db.execute(
-            "SELECT id,payload,asked_at FROM follow_up_answers WHERE incident_id=? ORDER BY id", (identifier,))]
-
-    def record_follow_up(self, incident_id, record):
-        """Keep one follow-up answer record (`embodiq.follow_up.answer`): what was shown, and the checked text."""
-        shown = record["shown"]
-        with self.connection(True) as db:
-            return db.execute("INSERT INTO follow_up_answers(incident_id,pack_id,answerer,status,payload,asked_at) "
-                              "VALUES(?,?,?,?,?,?)", (incident_id, shown["pack_id"], shown["answerer"],
-                                                      shown["status"], encode(record), utc_now())).lastrowid
-
-    def follow_up_answers(self, identifier):
-        """Every follow-up answer record of an incident episode, oldest first."""
-        if not self.path.exists():
-            return []
-        with self.connection() as db:
-            return self.follow_up_records(db, identifier)
+        from .follow_up import path, suggest
+        answers = [record["shown"] | {"id": record["id"], "asked_at": record["asked_at"], "path": path(record["shown"])}
+                   for record in inferences.follow_up_records(self.inference_path, identifier)
+                   if record["shown"]["pack_id"] == pack["id"]]
+        return {"suggested": suggest(pack), "answers": answers[::-1][:self.FOLLOW_UPS_SHOWN]}
 
     def follow_up_view(self, identifier):
-        if not self.path.exists():
-            return None
-        with self.connection() as db:
-            pack = self.evidence_pack(db, identifier)
-            return pack and self.follow_up(db, identifier, pack)
-
-    @staticmethod
-    def written_explanation(db, identifier, language=DEFAULT_LANGUAGE):
-        """The latest record of the local writer for an incident episode in `language` (`embodiq.writer.write`),
-        or None. A workflow file from before #55 holds English records only."""
-        columns = {row[1] for row in db.execute("PRAGMA table_info(written_explanations)")}
-        if not columns:
-            return None
-        if "language" not in columns:
-            row = language == "en" and db.execute("SELECT payload FROM written_explanations WHERE incident_id=?",
-                                                  (identifier,)).fetchone()
-        else:
-            row = db.execute("SELECT payload FROM written_explanations WHERE incident_id=? AND language=?",
-                             (identifier, language)).fetchone()
-        return json.loads(row[0]) if row else None
-
-    def record_explanation(self, incident_id, run_id, record):
-        """Keep the local writer's latest record for an incident episode in its language: what is shown, and the
-        checked text."""
-        with self.connection(True) as db:
-            db.execute("INSERT OR REPLACE INTO written_explanations(incident_id,language,pack_id,run_id,writer,"
-                       "payload,written_at) VALUES(?,?,?,?,?,?,?)",
-                       (incident_id, record.get("language", DEFAULT_LANGUAGE), record["pack_id"], run_id,
-                        record["writer"], encode(record | {"run_id": run_id}), utc_now()))
-
-    def explanation_record(self, identifier, language=DEFAULT_LANGUAGE):
-        """The latest local-writer record of an incident episode in `language`, or None."""
-        if not self.path.exists():
-            return None
-        with self.connection() as db:
-            return self.written_explanation(db, identifier, language)
-
-    def evidence_pack_of(self, identifier):
-        """The incident episode's evidence pack, or None while it is not built."""
-        if not self.path.exists():
-            return None
-        with self.connection() as db:
-            return self.evidence_pack(db, identifier)
-
-    @staticmethod
-    def evidence_pack(db, identifier):
-        """The incident episode's evidence pack, or None (not built yet, or an older workflow file)."""
-        if not db.execute("SELECT name FROM sqlite_master WHERE name='evidence_packs'").fetchone():
-            return None
-        row = db.execute("SELECT payload FROM evidence_packs WHERE incident_id=?", (identifier,)).fetchone()
-        return json.loads(row[0]) if row else None
-
-    def evidence_pack_ids(self):
-        """The incident ids that have an evidence pack."""
-        if not self.path.exists():
-            return set()
-        with self.connection() as db:
-            if not db.execute("SELECT name FROM sqlite_master WHERE name='evidence_packs'").fetchone():
-                return set()
-            return {row[0] for row in db.execute("SELECT incident_id FROM evidence_packs")}
+        """The follow-up questions of an incident episode, or None while it has no evidence pack."""
+        pack = inferences.evidence_pack(self.inference_path, identifier)
+        return pack and self.follow_up(identifier, pack)
 
     def confirmed_cause_history(self, identifier):
         """Every confirmed-cause record of an incident, oldest first (corrections link to what they correct)."""

@@ -15,19 +15,24 @@ run(async (browser, [base, incident, path]) => {
     const text = await panel.innerText();
     if (path === 'model') {
       assert.equal(await panel.getAttribute('data-writer'), 'model');
-      for (const shown of ['Local model · checked against the evidence pack', 'Worded by the local model',
+      assert.equal(await panel.getAttribute('data-path'), 'model_text');
+      assert.equal(await panel.locator('.shown-path').innerText(), 'Model text');
+      for (const shown of ['Worded by the local model',
                            'Check fitting P1-F2 on the Pusher P1: behind guard door 2.'])
         assert(text.includes(shown), shown + ' in ' + text);
-      assert.equal(await panel.locator('.writer-fallback').count(), 0);
     } else {
-      assert.equal(await panel.getAttribute('data-writer'), 'template-fallback');
-      for (const shown of ['Template fallback · model text not shown', 'The local model\'s text was rejected by the check',
+      assert.equal(await panel.getAttribute('data-writer'), 'template');
+      assert.equal(await panel.getAttribute('data-path'), 'template_rejected');
+      for (const shown of ['Written by a fixed template from the evidence pack', 'the local model\'s text was rejected by the check',
                            'fitting P1-F2: behind guard door 2 (Pusher P1).'])
         assert(text.includes(shown), shown + ' in ' + text);
-      assert.match(await panel.locator('.writer-fallback').innerText(), /numbers, units and IDs: not in the pack: 2345/);
+      // The exact path name, with the reason (owner decision J8); never a bare "fallback".
+      assert.match(await panel.locator('.shown-path').innerText(),
+        /^Template \(model text rejected: numbers, units and IDs: not in the pack: 2345.*\)$/);
       // The rejected text itself is never shown, only why it was rejected.
       assert(!text.includes('It peaked at 2345 ms'), 'rejected model text hidden');
     }
+    assert(!/fallback/i.test(await panel.locator('.shown-path').innerText()), 'no bare fallback label');
     // Same four sections and verbatim safety steps whichever path ran; no causal wording.
     assert.deepEqual(await panel.locator('h4').allInnerTexts(),
       ['What happened', 'Likely causes · confidence level 90% (setting)', 'Where to fix', 'Incident checklist']);

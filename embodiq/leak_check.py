@@ -5,6 +5,7 @@ reads only what a viewer can reach (the dashboard's public HTTP routes) or the d
 """
 import json
 import re
+from pathlib import Path
 import sqlite3
 from urllib.request import urlopen
 
@@ -82,3 +83,18 @@ def stored_text(path, human_records=()):
                   if row[0] not in human_records]
         return " ".join(str(value) for table in tables for row in db.execute(f'SELECT * FROM "{table}"')
                         for value in row if isinstance(value, str))
+
+
+def ai_made_tables(workflow_path):
+    """Tables and columns in a team workflow file that are not human work (owner decision J9): any table outside
+    `workflow.HUMAN_TABLES`, and any model-output column (`workflow.MODEL_OUTPUT_COLUMNS`) as "table.column". An
+    empty list when the store holds only human work."""
+    from .workflow import HUMAN_TABLES, MODEL_OUTPUT_COLUMNS
+    with sqlite3.connect(Path(workflow_path).resolve().as_uri() + "?mode=ro", uri=True) as db:
+        tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        found = [name for name in tables if name not in HUMAN_TABLES]
+        for table, names in MODEL_OUTPUT_COLUMNS.items():
+            if table in tables:
+                have = {row[1] for row in db.execute(f'PRAGMA table_info("{table}")')}
+                found += [f"{table}.{name}" for name in names if name in have]
+        return sorted(found)

@@ -35,6 +35,15 @@ MAX_QUESTION = 300
 LIMITS = {"lines": 4, "evidence": 8, "text": 400, "steps": 20}
 RETRIEVED = 3  # lines and steps the retrieval baseline returns at most
 NOT_IN_EVIDENCE = "Not in the evidence: this can't be answered from this incident episode's evidence pack."
+# Each path that shows an answer, by its exact name (owner decision J8).
+PATHS = {"model_answer": "Model answer", "evidence_lines_rejected": "Evidence lines (model answer rejected: {reason})",
+         "evidence_lines_no_answer": "Evidence lines (model did not answer: {reason})",
+         "not_in_evidence": "Not in the evidence"}
+MODEL_OFF = "the local model is off"
+# The fallback reasons' wording around the short reason (`answer`); `path` takes it off reasons from before J8.
+REASONS = {"no_answer": [("The local model did not answer: ", "")],
+           "rejected": [("The local model's answer was rejected by the check: ", ""),
+                        ("The local model's answer was rejected by the check (", ")")]}
 STATUSES = ("answered", "not_in_evidence")
 CHECKS = {"evidence_ids": "citations", "numbers_units_ids": "numbers, units and IDs", "components": "components",
           "known_causes": "causes", "confidence_labelled": "confidence level", "no_causal_wording": "wording",
@@ -342,21 +351,24 @@ def answer(pack, question, model=None, *, timeout, max_tokens=MAX_TOKENS, unavai
     record = {"model_answer": None, "check": None, "error": None}
 
     def done(answer_shown):
-        return record | {"shown": answer_shown, "seconds": round(time.monotonic() - started, 1)}
+        return record | {"shown": answer_shown | {"path": path(answer_shown)},
+                         "seconds": round(time.monotonic() - started, 1)}
 
-    def fallback(failed, reason):
-        return done(retrieved(pack, question, {"reason": reason, "failed": failed}, who))
+    def fallback(failed, kind, detail):
+        before, after = REASONS[kind][-1]
+        return done(retrieved(pack, question, {"reason": before + str(detail) + after, "failed": failed, "kind": kind,
+                                               "detail": str(detail)}, who))
     if model is None:
         return done(retrieved(pack, question))
     if unavailable:
         record["error"] = unavailable
-        return fallback(["model_run"], f"The local model did not answer: {unavailable}")
+        return fallback(["model_run"], "no_answer", unavailable)
     try:
         reply = model.chat(prompt(pack, question), timeout=timeout, max_tokens=max_tokens,
                            schema={"name": "follow_up_answer", "schema": schema(pack)})
     except LocalModelError as error:
         record["error"] = str(error)
-        return fallback(["model_run"], f"The local model did not answer: {error}")
+        return fallback(["model_run"], "no_answer", error)
     try:
         if reply["tool_calls"]:
             raise Rejected("malformed", "tool")
@@ -364,8 +376,9 @@ def answer(pack, question, model=None, *, timeout, max_tokens=MAX_TOKENS, unavai
             raise Rejected("cut", "cut")
         parsed = parse(reply["content"])
     except Rejected as rejected:
-        return fallback([rejected.failed],
-                        f"The local model's answer was rejected by the check: {rejected.reason(MESSAGES)}")
+        return done(retrieved(pack, question, {
+            "reason": f"The local model's answer was rejected by the check: {rejected.reason(MESSAGES)}",
+            "failed": [rejected.failed], "kind": "rejected", "detail": rejected.reason(MESSAGES)}, who))
     lines, steps = cited(parsed["lines"], pack), _steps(pack, parsed["steps"])
     mine = shown(pack, question, parsed["status"], lines, steps, "model", who,
                  notice=(f"Answered by the local model {who['title']} from the evidence pack. Code checked every "
@@ -377,8 +390,35 @@ def answer(pack, question, model=None, *, timeout, max_tokens=MAX_TOKENS, unavai
     if result["passes"]:
         return done(mine)
     reason = "; ".join(f"{CHECKS[f['check']]}: {f['detail']}" for f in result["failures"])
-    return fallback([f["check"] for f in result["failures"]],
-                    f"The local model's answer was rejected by the check ({reason})")
+    return done(retrieved(pack, question, {"reason": f"The local model's answer was rejected by the check ({reason})",
+                                           "failed": [f["check"] for f in result["failures"]], "kind": "rejected",
+                                           "detail": reason}, who))
+
+
+def path(answer_shown):
+    """Which path shows a follow-up answer, by its exact name (owner decision J8): {code, label}.
+    "model_answer" Model answer · "evidence_lines_rejected" Evidence lines (model answer rejected: <reason>) ·
+    "evidence_lines_no_answer" Evidence lines (model did not answer: <reason>; the local model off counts here) ·
+    "not_in_evidence" Not in the evidence (when the evidence lines found nothing after the model's answer was not
+    shown, the same reason follows in brackets)."""
+    shown = answer_shown.get("fallback")
+    kind = detail = None
+    if shown:
+        kind = shown.get("kind") or ("no_answer" if shown.get("failed") == ["model_run"] else "rejected")
+        detail = shown.get("detail")
+        if detail is None:  # stored before J8
+            reason = shown["reason"]
+            detail = next((reason[len(b):len(reason) - len(a)] for b, a in REASONS[kind]
+                           if reason.startswith(b) and reason.endswith(a)), reason)
+    elif answer_shown["answerer"] == "retrieval":
+        kind, detail = "no_answer", MODEL_OFF
+    code = {"rejected": "evidence_lines_rejected", "no_answer": "evidence_lines_no_answer", None: "model_answer"}[kind]
+    if answer_shown["status"] == "not_in_evidence":
+        label = PATHS["not_in_evidence"]
+        if kind:
+            label += " (" + PATHS[code].format(reason=detail).removeprefix("Evidence lines (")
+        return {"code": "not_in_evidence", "label": label}
+    return {"code": code, "label": PATHS[code].format(reason=detail)}
 
 
 # ---- Scoring against the baseline ---------------------------------------------------------------------------------

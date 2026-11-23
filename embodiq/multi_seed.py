@@ -99,7 +99,7 @@ def replay(directory, scenario, seed, health=None, forecaster=None, likely_cause
         from .tspulse import HealthEvaluator
         _drain(HealthEvaluator(paths["evidence"], paths["inferences"], health))
     _drain(Watcher(paths["evidence"], paths["inferences"], forecaster, threshold, likely_causes))
-    workflow = Workflow(paths["evidence"], paths["workflow"])
+    workflow = Workflow(paths["evidence"], paths["workflow"], inference_path=paths["inferences"])
     while workflow.sync(2000)["sync"]["more"]:
         pass
     run = Run(read_run(paths["truth"]), workflow, paths["evidence"], paths["inferences"])
