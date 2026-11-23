@@ -41,6 +41,8 @@ ALLOWED = {
     "machine control": [r"machine control, messages"],
     # A browser key name.
     "down": [r"arrow down"],
+    # SKAB's own names (#68): the benchmark's title, its anomaly-free file and its point-label column.
+    "anomaly": [r"skoltech anomaly benchmark", r"anomaly free", r"^anomaly$"],
 }
 
 
