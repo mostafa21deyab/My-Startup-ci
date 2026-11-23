@@ -105,6 +105,7 @@ class UCIHydraulic:
         last_train = int(self.cycles * train_share)
         return {"rule": f"by time: the first {train_share:.0%} of cycles train, the rest is held out",
                 "train_cycles": [1, last_train], "held_out_cycles": [last_train + 1, self.cycles],
+                "train_label": f"cycles 1-{last_train}", "held_out_label": f"cycles {last_train + 1}-{self.cycles}",
                 "train": [at(1).isoformat(), at(last_train + 1).isoformat()],
                 "held-out": [at(last_train + 1).isoformat(), at(self.cycles + 1).isoformat()]}
 

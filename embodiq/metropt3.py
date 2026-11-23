@@ -124,6 +124,8 @@ class MetroPT3:
         first, end = self._edges()
         return {"rule": f"by time: rows before {SPLIT_AT.isoformat()} train (no failure report before it), the "
                         "rest is held out",
+                "train_label": f"{first.isoformat()} to {SPLIT_AT.isoformat()}",
+                "held_out_label": f"{SPLIT_AT.isoformat()} to {end.isoformat()}",
                 "train": [first.isoformat(), SPLIT_AT.isoformat()], "held-out": [SPLIT_AT.isoformat(), end.isoformat()]}
 
     def samples(self, part, channels):
