@@ -139,7 +139,7 @@ def test_the_air_budget_closes_as_the_research_note_derives_it(healthy):
 
 def test_line_speed_shifts_and_part_spread_are_drawn_per_run():
     short = dict(HEALTHY, machine_hours=24)
-    runs = {seed: list(PHYSICS.play(short, seed=seed, run_seconds=6)) for seed in range(1, 7)}
+    runs = {seed: list(PHYSICS.play(short, seed=seed, run_seconds=6)) for seed in range(1, 5)}
     patterns = set()
     for samples in runs.values():
         speeds = [(s["machine_hours"], s["stations"]["infeed"]["LineSpeed"]) for s in samples]

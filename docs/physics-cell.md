@@ -20,8 +20,8 @@ Everything this simulator outputs is **simulated**. It is healthy only in #69; w
 
 `play(scenario, seed, run_seconds)` keeps the legacy interface: one sample every 0.25 s of real time, each a
 snapshot of every station at one machine hour (48 h in 60 s: one sample per 0.2 machine hours). Physics runs at
-real speed: for each sample and each pneumatic station the simulator integrates **two real machine cycles** (2.0 to
-3.0 s each, from the line speed). The first brings the chambers to their periodic state; the second is reported:
+real speed: for each sample and each pneumatic station the simulator integrates **one and a half real machine cycles** (a cycle is 2.0 to
+3.0 s, from the line speed). The warm-up half brings the chambers to their periodic state; the full cycle is reported:
 its extend and retract stroke times, its air use, and the station's state at a random moment of that cycle
 (valve command, end sensors, position, instantaneous flow). Counters and totals between samples add the cycles the
 line speed implies (cycles in 0.2 h × air per cycle).
@@ -64,8 +64,13 @@ x piston position (0 retracted, L extended), v velocity, A_A cap-side area, A_B 
 7. **End sensors** (D-A93 reed, S3): on when the piston passes the switch point (assumed 2 mm before the stroke
    end, ± 0.5 mm per unit), off once it moves back past it by the hysteresis (≤ 2 mm); operate time 1.2 ms. The
    PLC stroke time = valve command → sensor on + operate time + up to one 2 ms PLC scan (assumed).
-8. **Integration**: explicit Euler, 0.5 ms steps while anything moves, 2 ms once the piston rests at its end. The
-   speed-chart case gives 936 mm/s at 1 ms steps and 937 mm/s at 0.1 ms (converged to < 0.5 ms of stroke time).
+8. **Integration**: explicit Euler, 1 ms steps while anything moves, 10 ms once the piston rests at its end and
+   the valve has settled; the chamber pressures are stepped linearly implicitly in the linear-flow part (item 1),
+   so a resting chamber settles stably at long steps. All samples of a run and both stations are integrated
+   together as arrays (numpy). Checks: the speed-chart case gives 935 mm/s at these steps and 936-937 mm/s at
+   0.1 ms; a healthy 8 h run's median stroke times move by ≤ 0.7 ms between these steps and 0.25 ms / 1 ms.
+9. **Periodic state**: each measured cycle follows a warm-up that starts at a retract from rest (extended, cap
+   side at supply), so residual chamber pressures from the previous stroke are in the measured one.
 
 ## 3. Air supply
 
@@ -91,7 +96,8 @@ Healthy stroke time is a commissioning setting, not a part property (research Q1
    691 mm² / 100 kPa ≈ 0.2 dm³/(s·bar)). This ignores the pressure build-up time, the valve, tube and cushion.
 2. The simulator therefore does what a technician does (`commission`): each unit is run at the commissioning line
    speed (25 packs/min, assumed) with both needles over 12 openings from 0.03 dm³/(s·bar) to fully open (1.9,
-   SC1), and the opening that makes the PLC read the unit's target stroke time is interpolated (log-log). Extend
+   SC1), the opening that makes the PLC read the unit's target stroke time is interpolated (log-log), then once
+   more over six openings within 0.8-1.25× of that pick (the unit then reads its target within about 1 ms). Extend
    targets: pusher 300-400 ms (given), sealer 250-350 ms (assumed); retract targets drawn from the same ranges;
    one draw per unit per run. A target faster than fully open leaves the needle fully open.
 3. Result (one unit, simulated): pusher extend needle 0.33 / 0.27 / 0.22 dm³/(s·bar) for 300 / 350 / 400 ms
