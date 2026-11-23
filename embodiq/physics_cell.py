@@ -36,9 +36,6 @@ __all__ = ["DEFAULT_RUN_SECONDS", "NAMESPACE", "PALLETIZER", "PERIOD", "PNEUMATI
            "PARAMETERS", "STATIONS", "SIGNAL_TYPES", "PACKML", "COMPRESSOR_STATES", "plan", "play", "speed_check",
            "tube", "station_server", "write_sample"]
 
-NAME = "physics"
-TITLE = "Physics packaging cell (ISO 6358 flow, chamber ODE, real part set)"
-
 
 class HealthyOnly(ValueError):
     """The physics cell plays healthy scenarios only until wear and injected faults exist (#70)."""
@@ -162,18 +159,6 @@ REFERENCE_LITRE = RHO0 * 1e-3  # kg of air in one litre at ISO 6358 reference co
 
 
 # --- ISO 6358 elements -----------------------------------------------------------------------------------------
-def _flow(p1, p2, C, b, m):
-    """ISO 6358 mass flow (kg/s) from p1 to p2 for p1 ≥ p2 (scalars), C in m³/(s·Pa)."""
-    r = p2 / p1
-    if r <= b:
-        phi = 1.0
-    else:
-        phi = (1 - ((min(r, R_LIN) - b) / (1 - b)) ** 2) ** m
-        if r > R_LIN:
-            phi *= (1 - r) / (1 - R_LIN)
-    return C * RHO0 * p1 * phi
-
-
 def _outlet_pressure(p1, q, C, b, m):
     """Downstream pressure at which an element passes q from p1; None when q is above its choked flow."""
     qmax = C * RHO0 * p1
