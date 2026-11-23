@@ -10,7 +10,13 @@ Work the tree in **rounds**. The **frontier** is every decision whose prerequisi
 Format a round like so:
 
 ```
-❓ **Q1** - **<question title>**: <question body, might be multiple paragraphs, including multiple choices>
+❓ **Q1** - **<question title>**
+
+📚 **Background**: <the concept the question rests on, in plain words, with a tiny concrete example; define every jargon term before using it>
+
+💡 **Why it matters**: <train of thought: why we face this choice now, what goes wrong if we pick badly>
+
+<question body, might be multiple paragraphs, including multiple choices>
 
 ➡️ <your recommended answer>
 

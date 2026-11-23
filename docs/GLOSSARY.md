@@ -153,6 +153,10 @@ _Avoid_: Coverage (for this setting; coverage is about collection), accuracy, ce
 Evidence for an incident episode that resembles neither a known cause nor any case. It means Embodiq has no basis to name a cause, not that the cause is new.
 _Avoid_: Unknown fault, new fault
 
+**Unlisted fault**:
+An injected fault whose cause is not on the known cause list. It is experiment ground truth, hidden like any injected fault; whether Embodiq shows an unfamiliar pattern for it is what gets scored.
+_Avoid_: Unknown fault, unfamiliar pattern (for the truth)
+
 **Early warning**:
 A forecast that a known kind of incident is likely within a stated horizon, such as "timeouts likely within 4 h". Like any forecast, it is an inference. The straight-line trend's estimate is its headline; the Chronos forecast is shown beside it as a comparison. A chance from the Chronos forecast is always shown marked "(Chronos forecast, not calibrated)": its quantiles were never calibrated on the cell, so the chance is the model's, not a measured frequency.
 _Avoid_: Alarm, prediction
@@ -208,8 +212,12 @@ A new incident episode that resembles a case and starts soon after that case's f
 The layer that compares a new incident episode with earlier ones on its station: it shows case matches, similar episodes and recurrences. It uses only what the team had recorded before the episode opened.
 _Avoid_: Diagnosis history, learned labels
 
+**Recorded fault**:
+What a data source states really went wrong, where, when it began and when it was repaired, such as a maintenance report's "air leak, 28 Feb" in a public dataset. It is ground truth for scoring, kept apart from observations, hidden while incidents are handled and read only afterwards. It is never evidence a model may see.
+_Avoid_: Label (unqualified), confirmed cause
+
 **Injected fault**:
-The fault the simulated packaging cell was scripted to produce. It is the experiment's ground truth, hidden while the incident is handled and used only to score Embodiq afterwards.
+The recorded fault of a simulated run: the fault the simulated packaging cell was scripted to produce. It is the experiment's ground truth, hidden while the incident is handled and used only to score Embodiq afterwards.
 _Avoid_: Confirmed cause
 
 **Fault scenario**:
