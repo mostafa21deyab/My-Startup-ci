@@ -477,22 +477,32 @@ def _noun(method):
 
 
 def dataset_baseline_wins(rows):
-    """Plain statements of where the simple baseline beats a learned model on the same runs."""
+    """Plain statements of where a simple baseline beats a learned model on the same runs: its own baseline first,
+    then every other baseline row on those runs."""
     wins = []
     for row in (r for r in rows if r["role"] == "learned"):
-        base = next(r for r in rows if r["method"] == row["baseline"] and r["runs"] == row["runs"])
-        if base["hits"] > row["hits"]:
-            wins.append(f"hits: {base['method']} {base['hits']} vs {row['method']} {row['hits']} of {row['episodes']}")
-        if _better(base["detection_delay_s"]["median"], row["detection_delay_s"]["median"], False):
-            wins.append(f"median detection delay: {base['method']} {base['detection_delay_s']['median']} s vs "
-                        f"{row['method']} {row['detection_delay_s']['median']} s")
-        if "lead_to_stop_s" in base and _better(base["lead_to_stop_s"]["median"],
-                                                row.get("lead_to_stop_s", {}).get("median"), True):
-            wins.append(f"median lead to the stop: {base['method']} {base['lead_to_stop_s']['median']} s vs "
-                        f"{row['method']} {row['lead_to_stop_s']['median']} s")
-        if base["false_alarms"] < row["false_alarms"]:
-            wins.append(f"false alarms: {base['method']} {base['false_alarms']} vs {row['method']} "
-                        f"{row['false_alarms']} in {row['healthy_hours']} healthy h")
+        bases = sorted((r for r in rows if r["role"] == "baseline" and r["runs"] == row["runs"]),
+                       key=lambda r: r["method"] != row["baseline"])
+        for base in bases:
+            wins += _wins(base, row)
+    return wins
+
+
+def _wins(base, row):
+    """Where one baseline row beats one learned row."""
+    wins = []
+    if base["hits"] > row["hits"]:
+        wins.append(f"hits: {base['method']} {base['hits']} vs {row['method']} {row['hits']} of {row['episodes']}")
+    if _better(base["detection_delay_s"]["median"], row["detection_delay_s"]["median"], False):
+        wins.append(f"median detection delay: {base['method']} {base['detection_delay_s']['median']} s vs "
+                    f"{row['method']} {row['detection_delay_s']['median']} s")
+    if "lead_to_stop_s" in base and _better(base["lead_to_stop_s"]["median"],
+                                            row.get("lead_to_stop_s", {}).get("median"), True):
+        wins.append(f"median lead to the stop: {base['method']} {base['lead_to_stop_s']['median']} s vs "
+                    f"{row['method']} {row['lead_to_stop_s']['median']} s")
+    if base["false_alarms"] < row["false_alarms"]:
+        wins.append(f"false alarms: {base['method']} {base['false_alarms']} vs {row['method']} "
+                    f"{row['false_alarms']} in {row['healthy_hours']} healthy h")
     return wins
 
 

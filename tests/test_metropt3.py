@@ -96,6 +96,10 @@ def test_each_method_beside_its_baselines_on_the_hand_built_leak_with_known_answ
     # The straight line over 4 h turns once 7 of its 21 steps fall (~16:05); it reaches 7 bar within 8 h.
     assert 2.4 * 3600 <= trend["lead_to_stop_s"]["median"] <= 3.2 * 3600
     assert chronos["lead_to_stop_s"]["median"] > trend["lead_to_stop_s"]["median"]
+    # The fake forecast warns once its first complete steps fall (~15:12): later than the rolling z-score, and the
+    # report says so beside Chronos's own baseline.
+    assert any(line.startswith("median detection delay: rolling-z") and "chronos" in line
+               for line in report["baseline_wins"])
 
 
 def test_a_learned_model_without_its_baseline_on_the_same_runs_fails_the_benchmark(tmp_path):
