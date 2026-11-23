@@ -433,6 +433,7 @@ class Investigations:
                      'outcome': f"Worded evidence pack {pack['id']} ({language}): "
                                 + ('model text shown' if record['writer'] == 'model' else 'template shown')}]
         written = {'writer': record['writer'], 'fallback': record['explanation']['fallback'],
+                   'path': writer.path(record['explanation'], language),
                    'model_score': writer.scored(record['score']),
                    'template_score': writer.scored(score(template(pack, language), pack, language)),
                    'seconds': record['seconds']}

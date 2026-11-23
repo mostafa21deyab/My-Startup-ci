@@ -240,11 +240,13 @@ class Workflow:
         # pack in that language when it passed the check (#54), else the fixed template's in that language
         # (#53), labelled with the fallback reason when the model was asked.
         from .explanation import template
+        from .writer import path
         written = inferences.written_explanation(self.inference_path, identifier, language)
         if pack and written and written["pack_id"] == pack["id"]:
-            result["explanation"] = written["explanation"]
+            shown = written["explanation"]
+            result["explanation"] = shown | {"path": path(shown, language, written.get("missed"))}
         else:
-            result["explanation"] = pack and template(pack, language)
+            result["explanation"] = pack and (shown := template(pack, language)) | {"path": path(shown, language)}
         result["language"] = language
         result["follow_up"] = pack and self.follow_up(identifier, pack)
         return result
@@ -254,8 +256,8 @@ class Workflow:
     def follow_up(self, identifier, pack):
         """Follow-up questions under the incident explanation (#56): the three suggested ones, and the answers
         shown so far on this evidence pack, newest first."""
-        from .follow_up import suggest
-        answers = [record["shown"] | {"id": record["id"], "asked_at": record["asked_at"]}
+        from .follow_up import path, suggest
+        answers = [record["shown"] | {"id": record["id"], "asked_at": record["asked_at"], "path": path(record["shown"])}
                    for record in inferences.follow_up_records(self.inference_path, identifier)
                    if record["shown"]["pack_id"] == pack["id"]]
         return {"suggested": suggest(pack), "answers": answers[::-1][:self.FOLLOW_UPS_SHOWN]}

@@ -214,17 +214,21 @@ class Narration:
             n = self._nth("pack")
             count = sum(bool(d.get("evidence_pack")) for d in _details(get, _faults(get)))
             return f"evidence pack {n}", count >= n, f"/api/incidents/<id>: {count} packs"
-        if m := re.match(r"  Incident explanation \((.+), (\w+)\): (written by the local model|template fallback|"
-                         r"template)", line):
+        # The narrated path names (owner decision J8): "Model text", "Template (model ...: <reason>)", "Template"
+        # in English; "Modelltext", "Vorlage (Modell...: <reason>)", "Vorlage" in German.
+        if m := re.match(r"  Incident explanation \((.+), (\w+)\): (Model text|Modelltext|Template \(|Vorlage \(|"
+                         r"Template|Vorlage)", line):
             code = next((c for c, name in NAMES.items() if name == m[2]), None)
-            n = self._nth(("written", m[1], m[2], m[3]))
+            path = {"Model text": "model text", "Modelltext": "model text", "Template (": "template, model text not shown",
+                    "Vorlage (": "template, model text not shown"}.get(m[3], "template")
+            n = self._nth(("written", m[1], m[2], path))
             faults = [i for i in _faults(get) if i["asset_name"] == m[1]]
             shown = [d["explanation"] for d in _details(get, faults, code)]
-            kind = {"written by the local model": lambda e: e["writer"] == "model",
-                    "template fallback": lambda e: e["writer"] == "template" and e.get("fallback"),
-                    "template": lambda e: e["writer"] == "template"}[m[3]]
+            kind = {"model text": lambda e: e["writer"] == "model",
+                    "template, model text not shown": lambda e: e["writer"] == "template" and e.get("fallback"),
+                    "template": lambda e: e["writer"] == "template"}[path]
             count = sum(bool(e and kind(e)) for e in shown)
-            return f"{m[1]} explanation {m[2]}: {m[3]}", count >= n, f"/api/incidents/<id>?lang={code}: {count}"
+            return f"{m[1]} explanation {m[2]}: {path}", count >= n, f"/api/incidents/<id>?lang={code}: {count}"
         if line.startswith("Run ended") or line.startswith("Scorecard: "):
             status = _status(get, "/api/scorecard")
             return "scorecard reachable", status == 200, f"/api/scorecard {status}"
@@ -304,6 +308,7 @@ class Tracker:
         fallback = shown.get("fallback")
         reason = fallback.get("reason") if isinstance(fallback, dict) else fallback
         episode["explanation"][language] = {"writer": shown["writer"], "fallback": reason,
+                                            "path": (shown.get("path") or {}).get("label"),
                                             "model": (shown.get("model") or {}).get("title")}
         return episode["explanation"][language]
 
@@ -313,9 +318,9 @@ class Tracker:
 def _writers(episodes, language):
     shown = [e["explanation"].get(language) or {"writer": None, "fallback": None} for e in episodes]
     model = sum(s["writer"] == "model" for s in shown)
-    labelled = [s["fallback"] for s in shown if s["writer"] == "template" and s["fallback"]]
+    labelled = [s.get("path") or s["fallback"] for s in shown if s["writer"] == "template" and s["fallback"]]
     unlabelled = sum(s["writer"] != "model" and not s["fallback"] for s in shown)
-    detail = f"{model} of {len(shown)} model-written; {len(labelled)} labelled template fallback"
+    detail = f"{model} of {len(shown)} model-written; {len(labelled)} shown as the template, named with the reason"
     if labelled:
         detail += " (" + "; ".join(labelled) + ")"
     if unlabelled:

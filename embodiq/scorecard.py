@@ -430,17 +430,14 @@ def early_warning_section(run):
             "rows": rows}
 
 
-def writer_path(record):
-    """Which path showed an explanation, as the page labels it: the model's text, the template as a fallback (the
-    model's text rejected, the model asked but not answering in time, or the claim refused because the investigator
-    queue was full, labelled "not asked"), or the template alone (no run for that language)."""
+def writer_path(record, language="en"):
+    """Which path showed an explanation, by the exact name the page shows (`writer.path`, owner decision J8): the
+    model's text; the template with the model's text rejected, the model not answering (in time), or the model not
+    asked (queue full, from the record's typed outcome); or the template alone (no run for that language)."""
+    from .writer import path
     if not record:
-        return "Template only · model not asked"
-    if record["writer"] == "model":
-        return "Local model"
-    if record.get("missed") == "not_asked":
-        return "Template fallback · model not asked (queue full)"
-    return "Template fallback · model did not answer" if record["error"] else "Template fallback · rejected by the check"
+        return {"code": "template", "label": path({"writer": "template"}, language)["label"]}
+    return path(record["explanation"], language, record.get("missed"))
 
 
 def writer_section(run):
@@ -466,11 +463,10 @@ def writer_section(run):
         mine = record and record["score"]
         if record:
             models.add(record["model"]["title"])
-        fallback = record and record["explanation"].get("fallback")
+        shown = writer_path(record, language)
         rows.append({"fault": faults.get(incident["id"]), "machine": pack["machine"], "language": language,
-                     "recorded_at": incident["recorded_at"],
-                     "path": writer_path(record),
-                     "reason": fallback and fallback["reason"], "model_score": scored(mine),
+                     "recorded_at": incident["recorded_at"], "path": shown["label"], "_path": shown["code"],
+                     "model_score": scored(mine),
                      "template_score": scored(base), "seconds": record and record.get("seconds"),
                      "_scores": (mine and mine["passed"], base["passed"], base["total"])})
     if not rows:
@@ -479,12 +475,7 @@ def writer_section(run):
     measures = [
         measure("Local model", ", ".join(sorted(models)) or "not run: the template wrote every explanation"),
         measure("Incident explanations · episodes × languages", len(rows)),
-        measure("Shown as written by the local model", sum(r["path"] == "Local model" for r in rows)),
-        measure("Template fallbacks · rejected by the check", sum(r["path"].endswith("rejected by the check") for r in rows)),
-        measure("Template fallbacks · model did not answer", sum(r["path"].endswith("did not answer") for r in rows)),
-        measure("Template fallbacks · model not asked (queue full)",
-                sum(r["path"].endswith("(queue full)") for r in rows)),
-        measure("Template only · model not asked", sum(r["path"].startswith("Template only") for r in rows)),
+        *(measure(f"Shown: {name}", sum(r["_path"] == code for r in rows)) for code, name in WRITER_PATHS),
         measure("Checks met · local model text",
                 f"{sum(r['_scores'][0] for r in answered)} of {sum(r['_scores'][2] for r in answered)}"
                 if answered else None),
@@ -495,6 +486,7 @@ def writer_section(run):
                 sum(r["_scores"][0] < r["_scores"][1] for r in answered) if answered else None)]
     for row in rows:
         row.pop("_scores")
+        row.pop("_path")
     return {"id": "writer", "title": "Incident explanation: local model vs template",
             "note": "Same evidence packs, same checks (#53's score: sections, citations, nothing unsupported, no "
                     "causal wording, likely causes, confidence labelled, where to fix, SOP, steps verbatim). The "
@@ -506,14 +498,25 @@ def writer_section(run):
             "columns": [column("fault", "Injected fault"), column("machine", "Machine"), column("language", "Language"),
                         column("recorded_at", "Incident episode", "time"), column("path", "Shown"),
                         column("model_score", "Checks · local model"), column("template_score", "Checks · template"),
-                        column("seconds", "Model time", "s"), column("reason", "Fallback reason")],
+                        column("seconds", "Model time", "s")],
             "rows": rows}
 
 
+# Each path's exact name (owner decision J8) as the scorecard counts it; <reason> varies per row.
+WRITER_PATHS = (("model_text", "Model text"), ("template_rejected", "Template (model text rejected: <reason>)"),
+                ("template_no_answer", "Template (model did not answer: <reason>)"),
+                ("template_not_asked", "Template (model not asked: <reason>)"),
+                ("template", "Template (no run in this language)"))
+FOLLOW_UP_PATHS = (("model_answer", "Model answer"),
+                   ("evidence_lines_rejected", "Evidence lines (model answer rejected: <reason>)"),
+                   ("evidence_lines_no_answer", "Evidence lines (model did not answer: <reason>)"),
+                   ("not_in_evidence", "Not in the evidence"))
+
+
 def follow_up_section(run):
-    """Each follow-up answer asked on a fault incident episode (#56): which path was shown (the local model's
-    checked answer, its "not in the evidence", or the retrieval baseline as a fallback or alone) and why. No
-    section when no question was asked."""
+    """Each follow-up answer asked on a fault incident episode (#56): which path was shown, by its exact name
+    (`follow_up.path`, owner decision J8), with the reason. No section when no question was asked."""
+    from .follow_up import path
     faults = {i["id"]: f["id"] for f in run.faults for i in run.incidents if run.explains(f, i)}
     rows = []
     for incident in run.incidents:
@@ -521,38 +524,25 @@ def follow_up_section(run):
             continue
         for record in inferences.follow_up_records(run.inference_path, incident["id"]):
             shown = record["shown"]
-            fallback = shown["fallback"]
-            path = ("Retrieval only · model off" if shown["answerer"] == "retrieval" and not fallback else
-                    "Retrieval fallback · model did not answer" if fallback and record["error"] else
-                    "Retrieval fallback · rejected by the check" if fallback else
-                    "Local model · not in the evidence" if shown["status"] == "not_in_evidence" else "Local model")
+            named = path(shown)
             rows.append({"fault": faults.get(incident["id"]), "machine": incident["asset_name"],
-                         "asked_at": record["asked_at"], "question": shown["question"], "shown": path,
-                         "status": "Not in the evidence" if shown["status"] == "not_in_evidence" else "Answered",
-                         "reason": fallback and fallback["reason"], "seconds": record.get("seconds")})
+                         "asked_at": record["asked_at"], "question": shown["question"], "shown": named["label"],
+                         "_path": named["code"], "answerer": "Local model" if shown["answerer"] == "model" else
+                         "Evidence lines (retrieval)", "seconds": record.get("seconds")})
     if not rows:
         return None
-
-    def count(path):
-        return sum(r["shown"] == path for r in rows)
+    counts = {code: sum(r["_path"] == code for r in rows) for code, _ in FOLLOW_UP_PATHS}
+    for row in rows:
+        row.pop("_path")
     return {"id": "follow-up", "title": "Follow-up answers: local model vs retrieval",
             "note": "Each answer is checked like the incident explanation. A rejected model answer is never shown; "
                     "the retrieval baseline (the evidence pack's own lines that share words with the question) is "
                     "shown instead. Model vs retrieval on a fixed question set: scripts/follow-up-bench.py.",
             "measures": [measure("Follow-up answers", len(rows)),
-                         measure("Answered by the local model", count("Local model")),
-                         measure("Local model: not in the evidence", count("Local model · not in the evidence")),
-                         measure("Retrieval fallbacks · rejected by the check",
-                                 count("Retrieval fallback · rejected by the check")),
-                         measure("Retrieval fallbacks · model did not answer",
-                                 count("Retrieval fallback · model did not answer")),
-                         measure("Retrieval only · model off", count("Retrieval only · model off")),
-                         measure("Shown as not in the evidence, any path",
-                                 sum(r["status"] == "Not in the evidence" for r in rows))],
+                         *(measure(f"Shown: {name}", counts[code]) for code, name in FOLLOW_UP_PATHS)],
             "columns": [column("fault", "Injected fault"), column("machine", "Machine"),
                         column("asked_at", "Asked", "time"), column("question", "Question"),
-                        column("shown", "Shown"), column("status", "Answer"), column("seconds", "Time", "s"),
-                        column("reason", "Fallback reason")],
+                        column("shown", "Shown"), column("answerer", "Written by"), column("seconds", "Time", "s")],
             "rows": rows}
 
 

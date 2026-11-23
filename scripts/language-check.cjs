@@ -31,7 +31,8 @@ run(async (browser, [base, incident]) => {
     assert.equal(await en.getAttribute('aria-pressed'), 'false');
     const german = await panelFacts(panel);
     assert.equal(german.lang, 'de');
-    for (const shown of ['Erklärung zur Störung', 'Lokales Modell · gegen das Evidenzpaket geprüft',
+    assert.equal(await panel.locator('.shown-path').innerText(), 'Modelltext');
+    for (const shown of ['Erklärung zur Störung',
                          'Prüfen Sie Verschraubung P1-F2 am Schieber P1: hinter Schutztür 2.', 'eingestellt: 90 %',
                          'SICHERHEIT: Zelle am Hauptschalter'])
       assert(german.text.includes(shown), shown + ' in ' + german.text);

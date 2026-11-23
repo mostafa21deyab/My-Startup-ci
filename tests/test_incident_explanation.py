@@ -194,7 +194,8 @@ def test_an_air_leak_episode_gets_an_evidence_pack_and_a_template_explanation(tm
     assert sum(s["safety"] for s in checklist["steps"]) == 2
     assert allowed(pack)["safety"] == [s["instruction"] for s in source["steps"] if s.get("safety")]
     # Deterministic: the same pack always gives the same words.
-    assert template(json.loads(json.dumps(pack))) == explanation
+    assert explanation["path"] == {"code": "template", "label": "Template"}  # owner decision J8
+    assert template(json.loads(json.dumps(pack))) == {k: v for k, v in explanation.items() if k != "path"}
 
     # The template is the baseline a model-written explanation (#54) is scored against: it passes every check.
     result = score(explanation, pack)

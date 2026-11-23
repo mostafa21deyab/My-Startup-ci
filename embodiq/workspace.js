@@ -38,14 +38,12 @@ document.addEventListener('click', event => {
 });
 const detailPath = identifier => '/api/incidents/' + identifier + '?lang=' + encodeURIComponent(viewerLanguage());
 const EXPLANATION_WORDS = {
-  en: {model: 'Local model · checked against the evidence pack', fallback: 'Template fallback · model text not shown',
-       writing: 'Template · local model writing', template: 'Template · from the evidence pack', safety: 'Safety step',
+  en: {writing: 'The local model is wording this explanation.', safety: 'Safety step',
        pack: 'Evidence pack', approved: sop => `Safety step — approved wording (${{de: 'German', en: 'English'}[sop] || sop})`,
        open: id => `Open evidence #${id}`,
        notYet: 'The local model has not worded this explanation in English. It words the site language live; other languages on request.',
        ask: 'Word in English with the local model'},
-  de: {model: 'Lokales Modell · gegen das Evidenzpaket geprüft', fallback: 'Vorlage als Ersatz · Modelltext nicht gezeigt',
-       writing: 'Vorlage · lokales Modell schreibt', template: 'Vorlage · aus dem Evidenzpaket', safety: 'Sicherheitsschritt',
+  de: {writing: 'Das lokale Modell formuliert diese Erklärung.', safety: 'Sicherheitsschritt',
        pack: 'Evidenzpaket', approved: sop => `Sicherheitsschritt — freigegebener Wortlaut (${{de: 'Deutsch', en: 'Englisch'}[sop] || sop})`,
        open: id => `Beleg #${id} öffnen`,
        notYet: 'Das lokale Modell hat diese Erklärung noch nicht auf Deutsch formuliert. Es formuliert live die Sprache des Standorts, andere Sprachen auf Anfrage.',
@@ -271,31 +269,30 @@ function explanationSection(item) {
   const safety = sop && sop !== language ? words.approved(sop) : words.safety;
   const steps = list => list.length ? `<ol class="sop-steps"${sop ? ` lang="${escape(sop)}"` : ''}>${list.map(s => `<li class="${s.safety ? 'safety' : ''}" data-step="${escape(s.id)}">${s.safety ? `<span class="badge red" lang="${escape(language)}">${escape(safety)}</span>` : ''}<p${s.language ? ` lang="${escape(s.language)}"` : ''}>${escape(s.instruction)}</p><small>${escape(s.section)}</small></li>`).join('')}</ol>` : '';
   const sections = explained.sections.map(section => `<section data-section="${escape(section.id)}"><h4>${escape(section.heading)}</h4><ul>${section.lines.map(line => `<li><p>${escape(line.text)}</p>${cite(line.evidence)}</li>`).join('')}</ul>${steps(section.steps || [])}</section>`).join('');
-  // Which path wrote it is always shown (#54): the local model's checked text, the template as a fallback with the
-  // reason the model's text is not shown, or the template alone while the model has not written.
+  // Which path wrote it is always shown by its exact name (#54, owner decision J8): "Model text", "Template (model
+  // text rejected: <reason>)", "Template (model did not answer: <reason>)", "Template (model not asked: <reason>)",
+  // or "Template" while the model has not worded this language.
   const writing = (item.investigation?.runs || []).some(run => ['queued','running'].includes(run.status));
-  const label = explained.writer === 'model' ? badge(words.model)
-    : explained.fallback ? badge(words.fallback, 'amber')
-    : badge(writing ? words.writing : words.template, 'gray');
-  const reason = explained.fallback ? `<p class="writer-fallback source-warning" role="status">${escape(explained.fallback.reason)}</p>` : '';
+  const label = shownPath(explained.path, explained.writer === 'model' ? '' : explained.fallback ? 'amber' : 'gray');
+  const reason = writing && explained.writer === 'template' && !explained.fallback ? `<p class="muted writer-state">${escape(words.writing)}</p>` : '';
   // A run words only the site's language live (#59); another language is worded when the viewer asks for it.
   const askable = explained.writer === 'template' && !explained.fallback && !writing && item.investigation?.availability === 'configured';
   const ask = askable ? `<p class="word-request"><span class="muted">${escape(words.notYet)}</span><button type="button" data-word-language="${escape(language)}" data-incident="${escape(item.id)}" data-version="${item.version}">${escape(words.ask)}</button></p>` : '';
-  return `<section class="explanation" id="incident-explanation" lang="${escape(language)}" aria-label="${escape(explained.title || 'Incident explanation')}" data-writer="${escape(explained.writer)}${explained.fallback ? '-fallback' : ''}"><div class="section-label"><h3>${escape(explained.title || 'Incident explanation')}</h3>${label}</div>${reason}${ask}${sections}<p class="muted">${escape(explained.notice)} ${escape(words.pack)} ${escape(explained.pack_id)}.</p></section>`;
+  return `<section class="explanation" id="incident-explanation" lang="${escape(language)}" aria-label="${escape(explained.title || 'Incident explanation')}" data-writer="${escape(explained.writer)}" data-path="${escape(explained.path?.code || '')}"><div class="section-label"><h3>${escape(explained.title || 'Incident explanation')}</h3></div>${label}${reason}${ask}${sections}<p class="muted">${escape(explained.notice)} ${escape(words.pack)} ${escape(explained.pack_id)}.</p></section>`;
 }
+// The exact name of the path that shows an explanation or an answer (owner decision J8), on its own line.
+const shownPath = (path, tone) => path ? `<p class="shown-path ${tone}" role="status" data-path="${escape(path.code)}">${escape(path.label)}</p>` : '';
 // Follow-up questions (#56): three suggested from the evidence pack, or the person's own. The local model answers from
 // the pack alone; code checks the answer. A rejected or missing model answer shows the retrieval baseline (the pack's
-// own lines matching the question) as a labelled fallback; no support shows "not in the evidence".
+// own lines matching the question), named "Evidence lines (...: <reason>)"; no support shows "Not in the evidence".
 function followUpAnswer(answer, pack) {
   const byId = new Map(pack.evidence.map(e => [e.id, e]));
   const cite = ids => ids.length ? `<span class="citations">${ids.map(id => `<button type="button" data-reference="${escape(byId.get(id)?.url || '/api/references/' + id)}" aria-label="Open evidence #${id}">#${id}</button>`).join('')}</span>` : '';
   const lang = pack.procedure?.language;
-  const label = answer.answerer === 'model' ? badge(answer.status === 'answered' ? 'Local model · checked against the evidence pack' : 'Local model · not in the evidence', answer.status === 'answered' ? '' : 'gray')
-    : answer.fallback ? badge('Retrieval fallback · model answer not shown', 'amber') : badge('Retrieval · local model off', 'gray');
-  const reason = answer.fallback ? `<p class="writer-fallback source-warning" role="status">${escape(answer.fallback.reason)}</p>` : '';
+  const label = shownPath(answer.path, answer.path?.code === 'model_answer' ? '' : answer.path?.code === 'not_in_evidence' ? 'gray' : 'amber');
   const body = answer.status === 'not_in_evidence' ? `<p class="not-in-evidence">${escape(answer.refusal)}</p>`
     : `<ul>${answer.lines.map(line => `<li><p>${escape(line.text)}</p>${cite(line.evidence)}</li>`).join('')}</ul>${answer.steps.length ? `<ol class="sop-steps"${lang ? ` lang="${escape(lang)}"` : ''}>${answer.steps.map(s => `<li class="${s.safety ? 'safety' : ''}" data-step="${escape(s.id)}">${s.safety ? `<span class="badge red" lang="en">Safety step</span>` : ''}<p>${escape(s.instruction)}</p><small lang="en">${escape(s.id)} · ${escape(s.section)}</small></li>`).join('')}</ol>` : ''}`;
-  return `<li class="follow-up-answer" data-answerer="${escape(answer.answerer)}${answer.fallback ? '-fallback' : ''}" data-status="${escape(answer.status)}"><div class="section-label"><h4>${escape(answer.question)}</h4>${label}</div>${reason}${body}<small>${escape(answer.notice)}</small></li>`;
+  return `<li class="follow-up-answer" data-answerer="${escape(answer.answerer)}" data-path="${escape(answer.path?.code || '')}" data-status="${escape(answer.status)}"><div class="section-label"><h4>${escape(answer.question)}</h4></div>${label}${body}<small>${escape(answer.notice)}</small></li>`;
 }
 function followUpSection(item) {
   const view = item.follow_up, pack = item.evidence_pack;
@@ -376,7 +373,7 @@ function investigationReport(run) {
   const result = run.result;
   if (result?.kind === 'explanation') {
     const shown = result.writer === 'model' ? 'The local model\'s text passed the check and is shown.' : `The template is shown. ${result.fallback ? result.fallback.reason : ''}`;
-    return `<article class="agent-report explanation-run"><div class="section-label"><h3>Incident explanation written</h3>${badge(result.writer === 'model' ? 'Local model' : 'Template fallback', result.writer === 'model' ? '' : 'amber')}</div><p>${escape(shown)}</p><small>Evidence pack ${escape(result.pack_id)} · checks passed: local model ${escape(result.model_score || '–')}, template ${escape(result.template_score)} · ${escape(result.seconds)} s</small></article>`;
+    return `<article class="agent-report explanation-run"><div class="section-label"><h3>Incident explanation written</h3>${badge(result.path?.label || (result.writer === 'model' ? 'Model text' : 'Template'), result.writer === 'model' ? '' : 'amber')}</div><p>${escape(shown)}</p><small>Evidence pack ${escape(result.pack_id)} · checks passed: local model ${escape(result.model_score || '–')}, template ${escape(result.template_score)} · ${escape(result.seconds)} s</small></article>`;
   }
   const entries = values => values.map(entry => `<li><p>${escape(entry.text)}</p><div class="evidence-links">${entry.evidence_ids.map(id => `<button type="button" data-reference="/api/references/${id}">Scoped evidence #${id}</button>`).join('')}</div></li>`).join('');
   return `<p class="source-warning"><strong>Physical cause remains unresolved.</strong> Model text is an unverified interpretation. Citations verify the source reference, not a claimed physical cause.</p>

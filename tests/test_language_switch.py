@@ -184,7 +184,8 @@ def test_a_model_runtime_failure_in_german_says_so_in_german(air_leak):
             raise LocalModelError("Local model request timed out")
     shown = writer.write(air_leak, Broken(None), timeout=5, language="de")["explanation"]
     assert shown["fallback"] == {"reason": "Das lokale Modell hat nicht geantwortet: Local model request timed out",
-                                 "failed": ["model_run"]}
+                                 "failed": ["model_run"], "kind": "no_answer",
+        "detail": "Local model request timed out"}
     assert shown["sections"] == template(air_leak, "de")["sections"]
 
 
