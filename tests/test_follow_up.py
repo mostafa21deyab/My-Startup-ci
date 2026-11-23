@@ -14,6 +14,7 @@ from urllib.error import HTTPError
 import pytest
 
 from embodiq import follow_up
+from embodiq.inferences import InferenceStore
 from embodiq.fault_scenarios import load_scenario
 from conftest import FakeChatModel
 from test_agent_runs import completion
@@ -352,12 +353,13 @@ def test_the_scorecard_counts_follow_up_answers_by_the_path_shown(tmp_path, mode
     fallback), model did not answer (retrieval fallback). The scorecard row counts each path."""
     from embodiq.scorecard import Run, follow_up_section
     workflow, [fault] = explained(tmp_path, load_scenario("air-leak"), model_dir)
-    pack = workflow.evidence_pack_of(fault["id"])
+    pack = fault["evidence_pack"]
     for question, model in (("What fault code was reported?", Fake()), ("What was the motor temperature?", Fake()),
                             ("What happened?", Fake(answering([{"text": "It hit 2345 ms.", "evidence": [3]}]))),
                             ("Which SOP applies?", Fake(error="Local model request timed out")),
                             ("Where should we start fixing?", None)):
-        workflow.record_follow_up(fault["id"], follow_up.answer(pack, question, model, timeout=5))
+        with InferenceStore(workflow.inference_path) as store:
+            store.record_follow_up(fault["id"], follow_up.answer(pack, question, model, timeout=5))
     truth = {"injected_faults": [{"id": "A1", "station": "pusher", "began_at": "2000-01-01T00:00:00+00:00",
                                   "repaired_at": None}],
              "started_at": "2000-01-01T00:00:00+00:00", "ended_at": "2100-01-01T00:00:00+00:00"}

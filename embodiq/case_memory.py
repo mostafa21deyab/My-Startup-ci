@@ -571,7 +571,7 @@ class Matcher:
             if other["source"] != incident["source"] or other["incident_id"] == incident["id"] \
                     or instant(other["started_at"]) >= instant(start):
                 continue
-            detail = self.workflow.detail(other["incident_id"])
+            detail = self.workflow.team_record(other["incident_id"])  # human records only, never AI-made ones
             record, resolved = as_of(detail, start)
             theirs = other["payload"].get("fingerprint")
             distance = chosen.distance(vector, theirs) if vector is not None and theirs is not None else None

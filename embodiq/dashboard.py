@@ -78,7 +78,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
         raise ValueError(f"Unknown language {site_language!r}; choose one of {', '.join(LANGUAGES)}")
     languages = (site_language, *(other for other in LANGUAGES if other != site_language))
     inference_path = inference_path or str(path) + ".inferences.sqlite"
-    workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog)
+    workflow = Workflow(path, workflow_path or str(path) + ".workflow.sqlite", workspace_config, procedure_catalog,
+                        inference_path)
     from .agent import Investigations
     investigations = Investigations(workflow, investigation_config, explanations=explanations, languages=languages,
                                     provider=provider)

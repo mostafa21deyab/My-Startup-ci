@@ -23,6 +23,7 @@ from html import escape
 from pathlib import Path
 from statistics import median
 
+from . import inferences
 from .inferences import evaluated_up_to, read_inferences
 from .packaging import PALLETIZER, PNEUMATIC, STATIONS
 from .truth import read_run
@@ -52,7 +53,7 @@ class Run:
 
     def __init__(self, truth, workflow, evidence_path, inference_path=None):
         self.truth, self.workflow, self.evidence_path = truth, workflow, evidence_path
-        self.inference_path = inference_path
+        self.inference_path = inference_path or workflow.inference_path
         self.faults = truth["injected_faults"]
 
     def deviations(self, model_id):
@@ -455,10 +456,10 @@ def writer_section(run):
     for incident, language in ((i, language) for i in run.incidents for language in LANGUAGES):
         if incident["kind"] != "fault":
             continue
-        pack = run.workflow.evidence_pack_of(incident["id"])
+        pack = inferences.evidence_pack(run.inference_path, incident["id"])
         if pack is None:
             continue
-        record = run.workflow.explanation_record(incident["id"], language)
+        record = inferences.written_explanation(run.inference_path, incident["id"], language)
         if record and record["pack_id"] != pack["id"]:
             record = None
         base = score(template(pack, language), pack, language)
@@ -518,7 +519,7 @@ def follow_up_section(run):
     for incident in run.incidents:
         if incident["kind"] != "fault":
             continue
-        for record in run.workflow.follow_up_answers(incident["id"]):
+        for record in inferences.follow_up_records(run.inference_path, incident["id"]):
             shown = record["shown"]
             fallback = shown["fallback"]
             path = ("Retrieval only · model off" if shown["answerer"] == "retrieval" and not fallback else
@@ -583,7 +584,7 @@ def case_memory_section(run):
             theirs = run.matches[other["id"]]
             if theirs and theirs["id"] != incident["id"] and theirs["source"] == incident["source"] \
                     and other["cause"] == fault["cause"] and at(theirs["recorded_at"]) < at(incident["recorded_at"]) \
-                    and as_of(run.workflow.detail(theirs["id"]), incident["recorded_at"])[0] is not None:
+                    and as_of(run.workflow.team_record(theirs["id"]), incident["recorded_at"])[0] is not None:
                 return "Missed"
         return "No earlier case"
 

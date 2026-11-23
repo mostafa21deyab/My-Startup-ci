@@ -4,6 +4,7 @@ import sqlite3
 from threading import Event, Lock, Thread
 import time
 
+from . import inferences
 from .store import utc_now
 from .workflow import WorkflowError, encode
 
@@ -114,7 +115,7 @@ class Watch:
     def release(self):
         """Start each waiting explanation run whose evidence pack now exists, on the episode's current version. One
         whose pack is not built within the run deadline records why; its attempt stays spent (ADR 0003)."""
-        ready = self.workflow.evidence_pack_ids()
+        ready = inferences.evidence_pack_ids(self.workflow.inference_path)
         for identifier, since in list(self.waiting.items()):
             if self.stopped.is_set():
                 return

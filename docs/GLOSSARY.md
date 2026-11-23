@@ -162,7 +162,7 @@ A plain-language account of one incident episode, in the team's chosen language,
 _Avoid_: Diagnosis, AI answer
 
 **Evidence pack**:
-Everything an incident explanation may say about one incident episode, fixed when it is built: key observations with their evidence IDs, deviations, likely causes, where to fix, and the incident checklist. It holds only what was known when the fault was reported. An explanation that states anything not in it is rejected.
+Everything an incident explanation may say about one incident episode, fixed when it is built: key observations with their evidence IDs, deviations, likely causes, where to fix, and the incident checklist. It holds only what was known when the fault was reported. An explanation that states anything not in it is rejected. Code builds it; like incident explanations and follow-up answers, it is kept in the inference store, never with the team's records.
 
 **Template fallback**:
 The fixed template's incident explanation, shown when the local model's text fails the check against the evidence pack or the model gives no answer, including when it did not answer within the run's time limit, or its run was refused a queue place (the run claims one only once the evidence pack exists). It is labelled as a fallback and says why; the rejected text is never shown. The template is also the yardstick the model's text is scored against. A template the model was never asked to replace (another language not yet requested) is shown as the template, not as a fallback.
@@ -186,7 +186,7 @@ _Avoid_: Search result, default answer
 Static configuration that names each component a known cause can hit and where to find it on the machine, such as "fitting P1-F2, behind guard door 2". It is the same whatever fault occurs.
 
 **Confirmed cause**:
-The physical cause or causes, and the fix, that a named member of the response team recorded after the machine was checked or fixed. It is a human record and may differ from the likely causes; incident resolution does not require one. A mistaken one is corrected by a new linked record, never overwritten.
+The physical cause or causes, and the fix, that a named member of the response team recorded after the machine was checked or fixed. It is a human record and may differ from the likely causes; incident resolution does not require one. A mistaken one is corrected by a new linked record, never overwritten. It is kept in the team workflow store, which holds only human work; case memory and any training learn only from these records, never from AI-made text.
 _Avoid_: Diagnosis, label, ground truth
 
 **Case**:

@@ -1,12 +1,10 @@
-"""Inference store: what Embodiq infers from evidence, kept beside the observations and never mixed into them.
+"""Inference store: everything Embodiq makes from evidence, kept beside the observations and never mixed into them.
 
-ADR 0001 keeps observations free of explanations; this is where model inferences go. Its own SQLite file
-(`inferences.sqlite`), never the evidence store or the team workflow store. It belongs to one evidence file: every
-inference cites the observation ids it rests on, and copies no observation into itself.
-
-What the team reads per incident episode is kept in the team workflow store instead (`embodiq.workflow`, beside its
-incidents): the evidence pack, the incident explanations written from it and the follow-up answers. They cite the
-same observation ids and inference ids, and copy no observation either.
+The rule (ADR 0001, ADR 0002, owner decision J9 2026-11-23): what a model or code infers from evidence lives here,
+in its own SQLite file (`inferences.sqlite`). It never goes into the evidence store, and never into the team
+workflow store, which holds only human work. This file belongs to one evidence file and one team workflow store
+(`beside(workflow_path)`). Every row cites the observation ids or incident ids it rests on and copies no
+observation.
 
 - `models`: each model that wrote inferences, by id and version, with its fitted parameters (for bands: every band).
   An inference always names the model version that wrote it, so a refit never rewrites history.
@@ -16,15 +14,24 @@ same observation ids and inference ids, and copy no observation either.
     - "early_warning" (#57: one per method, straight-line trend or Chronos, open while it warns),
     - "case_match" (#58 case memory: one per fault incident episode, with `incident_id`: case matches, similar
       episodes and recurrence, compared only with what the team had recorded before the episode opened),
-    - later kinds: "likely_causes" (#51, with `incident_id`), ...
+    - "likely_causes" (#51, with `incident_id`).
   `source`/`endpoint` scope it to one machine, `subject` to one signal (or None for the whole machine). An inference
   spans receive time `started_at`..`ended_at` (None while it still holds) and rests on observations
   `first_observation_id`..`last_observation_id`. `payload_json` holds the kind's own fields.
 - `consumers`: how far each evaluating model has read the evidence (last observation id) and its running state, so a
   restart resumes without judging a report twice.
+- What the team reads per fault incident episode (`AI_TABLES`), each row labelled with who wrote it:
+    - `evidence_packs` (#53): the evidence pack, built by code alone.
+    - `written_explanations` (#54, #55): the incident explanation record per language. `writer` is "model" (the
+      local model's checked text) or "template"; `model_id` is the local model asked (None: not asked);
+      `fallback_reason` says why the template is shown instead of the model's text (None: no fallback).
+    - `follow_up_answers` (#56): one row per answer shown. `answerer` is "model" or "retrieval" (evidence lines);
+      `model_id` and `fallback_reason` as above.
+  None of this is training data. Case memory and any training read only the team's confirmed-cause records.
 
-Writers use `InferenceStore`; every page and API reads through `read_inferences`, which opens the file read-only
-and never creates it.
+Writers use `InferenceStore`. Every page and API reads through the read functions (`read_inferences`,
+`evidence_pack`, `written_explanation`, `follow_up_records`, ...); they open the file read-only and never create it.
+`migrate_from_workflow` moves these rows out of a team workflow file from before J9, once, at startup.
 """
 
 from contextlib import closing, contextmanager
@@ -33,6 +40,26 @@ from pathlib import Path
 import sqlite3
 
 from .store import connect_readonly, has_table, utc_now
+
+
+def beside(workflow_path):
+    """The inference store paired with a team workflow store: "x.workflow.sqlite" -> "x.inferences.sqlite",
+    "workflow.sqlite" -> "inferences.sqlite", any other name -> name + ".inferences.sqlite"."""
+    path = Path(workflow_path)
+    if path.name.endswith("workflow.sqlite"):
+        return path.with_name(path.name.removesuffix("workflow.sqlite") + "inferences.sqlite")
+    return path.with_name(path.name + ".inferences.sqlite")
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _label(record, shown):
+    """(model id, fallback reason) of an explanation or follow-up answer record: which local model was asked, and
+    why its text is not shown."""
+    model = shown.get("model") or record.get("model") or {}
+    return model.get("served_name"), (shown.get("fallback") or {}).get("reason")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS models (
@@ -48,7 +75,21 @@ CREATE TABLE IF NOT EXISTS inferences (
 CREATE INDEX IF NOT EXISTS inferences_by_source ON inferences(kind, source, started_at);
 CREATE TABLE IF NOT EXISTS consumers (
     id TEXT PRIMARY KEY, observation_id INTEGER NOT NULL, state_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS evidence_packs (
+    incident_id TEXT PRIMARY KEY, pack_id TEXT NOT NULL, payload_json TEXT NOT NULL, built_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS written_explanations (
+    incident_id TEXT NOT NULL, language TEXT NOT NULL, pack_id TEXT NOT NULL, run_id TEXT NOT NULL,
+    writer TEXT NOT NULL, model_id TEXT, fallback_reason TEXT, payload_json TEXT NOT NULL, written_at TEXT NOT NULL,
+    PRIMARY KEY (incident_id, language));
+CREATE TABLE IF NOT EXISTS follow_up_answers (
+    id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL, pack_id TEXT NOT NULL, answerer TEXT NOT NULL,
+    status TEXT NOT NULL, model_id TEXT, fallback_reason TEXT, payload_json TEXT NOT NULL, asked_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS follow_up_answers_by_incident ON follow_up_answers(incident_id, id);
 """
+# Made by code or a model from evidence, read by the team per incident episode: kept here, never in the team
+# workflow store (owner decision J9).
+AI_TABLES = ("evidence_packs", "written_explanations", "follow_up_answers")
+DEFAULT_LANGUAGE = "en"  # as embodiq.language; explanation records from before #55 are English
 
 
 class InferenceStore:
@@ -102,6 +143,35 @@ class InferenceStore:
         row = self.db.execute("SELECT observation_id, state_json FROM consumers WHERE id=?",
                               (consumer_id,)).fetchone()
         return (row[0], json.loads(row[1])) if row else (0, {})
+
+    def record_pack(self, incident_id, pack):
+        """Keep an incident episode's evidence pack; a pack, once built, is kept. Returns whether it was new."""
+        with self.db:
+            return self.db.execute("INSERT OR IGNORE INTO evidence_packs(incident_id,pack_id,payload_json,built_at) "
+                                   "VALUES(?,?,?,?)", (incident_id, pack["id"], encode(pack), utc_now())).rowcount == 1
+
+    def record_explanation(self, incident_id, run_id, record, written_at=None):
+        """Keep the local writer's latest record (`embodiq.writer.write`) of an incident episode in its language:
+        what is shown, the checked text, and its label."""
+        model_id, reason = _label(record, record["explanation"])
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO written_explanations(incident_id,language,pack_id,run_id,writer,model_id,"
+                "fallback_reason,payload_json,written_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (incident_id, record.get("language", DEFAULT_LANGUAGE), record["pack_id"], run_id, record["writer"],
+                 model_id, reason, encode(record | {"run_id": run_id}), written_at or utc_now()))
+
+    def record_follow_up(self, incident_id, record, asked_at=None, identifier=None):
+        """Keep one follow-up answer record (`embodiq.follow_up.answer`): what was shown, the checked text, and its
+        label. Returns its id."""
+        shown = record["shown"]
+        model_id, reason = _label(record, shown)
+        with self.db:
+            return self.db.execute(
+                "INSERT OR IGNORE INTO follow_up_answers(id,incident_id,pack_id,answerer,status,model_id,"
+                "fallback_reason,payload_json,asked_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (identifier, incident_id, shown["pack_id"], shown["answerer"], shown["status"], model_id, reason,
+                 encode(record), asked_at or utc_now())).lastrowid
 
     def advance(self, consumer_id, observation_id, state):
         self.db.execute("INSERT OR REPLACE INTO consumers (id, observation_id, state_json, updated_at) "
@@ -187,3 +257,97 @@ def consumer_state(path, consumer_id):
             return 0, {}
         row = db.execute("SELECT observation_id, state_json FROM consumers WHERE id=?", (consumer_id,)).fetchone()
     return (row[0], json.loads(row[1])) if row else (0, {})
+
+
+# ---- What the team reads per incident episode (AI_TABLES) --------------------------------------------------------
+
+def _read(path, table, query, args):
+    if path is None or not Path(path).exists():
+        return []
+    with closing(connect_readonly(path)) as db:
+        if not has_table(db, table):
+            return []
+        return db.execute(query, args).fetchall()
+
+
+def evidence_pack(path, incident_id):
+    """The incident episode's evidence pack, or None while it is not built."""
+    found = _read(path, "evidence_packs", "SELECT payload_json FROM evidence_packs WHERE incident_id=?",
+                  (incident_id,))
+    return json.loads(found[0][0]) if found else None
+
+
+def evidence_pack_ids(path):
+    """The incident ids that have an evidence pack."""
+    return {row[0] for row in _read(path, "evidence_packs", "SELECT incident_id FROM evidence_packs", ())}
+
+
+def evidence_packs(path):
+    """Every evidence pack, in the order built (the writer and follow-up benches read them)."""
+    return [json.loads(row[0]) for row in _read(path, "evidence_packs",
+                                                 "SELECT payload_json FROM evidence_packs ORDER BY rowid", ())]
+
+
+def written_explanation(path, incident_id, language=DEFAULT_LANGUAGE):
+    """The latest local-writer record of an incident episode in `language`, or None."""
+    found = _read(path, "written_explanations", "SELECT payload_json FROM written_explanations "
+                  "WHERE incident_id=? AND language=?", (incident_id, language))
+    return json.loads(found[0][0]) if found else None
+
+
+def follow_up_records(path, incident_id):
+    """Every follow-up answer record of an incident episode, oldest first, each with its id and asked_at."""
+    return [json.loads(row[1]) | {"id": row[0], "asked_at": row[2]} for row in _read(
+        path, "follow_up_answers", "SELECT id,payload_json,asked_at FROM follow_up_answers WHERE incident_id=? "
+        "ORDER BY id", (incident_id,))]
+
+
+def migrate_from_workflow(workflow_path, inference_path):
+    """Move the AI-made rows of a team workflow file from before J9 (`AI_TABLES`) into the inference store, then
+    drop those tables from the workflow file. Safe to repeat: a row already moved is not copied twice, and a crash
+    between the copy and the drop copies nothing new on the next start. Returns how many rows were found."""
+    if not Path(workflow_path).exists():
+        return 0
+    with closing(connect_readonly(workflow_path)) as db:
+        found = [name for name in AI_TABLES if has_table(db, name)]
+    if not found:
+        return 0
+    moved = 0
+    with closing(sqlite3.connect(workflow_path, timeout=5)) as old, InferenceStore(inference_path) as store:
+        old.row_factory = sqlite3.Row
+        if "evidence_packs" in found:
+            for row in old.execute("SELECT * FROM evidence_packs ORDER BY rowid").fetchall():
+                moved += 1
+                with store.db:
+                    store.db.execute("INSERT OR IGNORE INTO evidence_packs(incident_id,pack_id,payload_json,"
+                                     "built_at) VALUES(?,?,?,?)",
+                                     (row["incident_id"], row["pack_id"], row["payload"], row["built_at"]))
+        if "written_explanations" in found:
+            for row in old.execute("SELECT * FROM written_explanations ORDER BY rowid").fetchall():
+                moved += 1
+                language = row["language"] if "language" in row.keys() else DEFAULT_LANGUAGE  # before #55
+                if not store.db.execute("SELECT 1 FROM written_explanations WHERE incident_id=? AND language=?",
+                                        (row["incident_id"], language)).fetchone():
+                    store.record_explanation(row["incident_id"], row["run_id"],
+                                             json.loads(row["payload"]) | {"language": language}, row["written_at"])
+        if "follow_up_answers" in found:
+            for row in old.execute("SELECT * FROM follow_up_answers ORDER BY id").fetchall():
+                moved += 1
+                store.record_follow_up(row["incident_id"], json.loads(row["payload"]), row["asked_at"], row["id"])
+        with old:
+            for name in found:
+                old.execute(f"DROP TABLE IF EXISTS {name}")
+    return moved
+
+
+def packs_beside(workflow_path):
+    """Every evidence pack of a team workflow file's incidents, read-only, in the order built (the writer and
+    follow-up benches read them): from the inference store beside it, or, for a file from before J9 not yet
+    opened by the app, from its own old table."""
+    found = evidence_packs(beside(workflow_path))
+    if found or not Path(workflow_path).exists():
+        return found
+    with closing(connect_readonly(workflow_path)) as db:
+        if not has_table(db, "evidence_packs"):
+            return []
+        return [json.loads(row[0]) for row in db.execute("SELECT payload FROM evidence_packs ORDER BY rowid")]

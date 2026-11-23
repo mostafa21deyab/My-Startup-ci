@@ -9,6 +9,7 @@ import time
 from uuid import uuid4
 
 from .local_model import MAX_CONCURRENCY, LocalModel, LocalModelError, settings
+from . import inferences
 from .store import utc_now
 from .workflow import WorkflowError, encode
 
@@ -253,7 +254,7 @@ class Investigations:
             raise WorkflowError('Incident changed. Refresh and review before starting', 409)
         # An explanation run claims its queue place only once the episode's evidence pack exists (owner decision
         # 2026-11-22): waiting for the pack never holds a queue place or a model slot.
-        if self.explains(incident) and self.workflow.evidence_pack_of(identifier) is None:
+        if self.explains(incident) and inferences.evidence_pack(self.workflow.inference_path, identifier) is None:
             raise WorkflowError('No evidence pack for this incident episode yet; an explanation run starts once '
                                 'it is built', 409)
         context = self.freeze(incident, language)
@@ -276,13 +277,14 @@ class Investigations:
         fallback with the reason (#59), never unlabelled. A model-written text of the same evidence pack, or this
         run's own record, is kept."""
         from . import writer
-        pack = self.workflow.evidence_pack_of(identifier)
+        pack = inferences.evidence_pack(self.workflow.inference_path, identifier)
         if pack is None:
             return
-        record = self.workflow.explanation_record(identifier, language)
+        record = inferences.written_explanation(self.workflow.inference_path, identifier, language)
         if record and record['pack_id'] == pack['id'] and (record.get('run_id') == run_id or record['writer'] == 'model'):
             return
-        self.workflow.record_explanation(identifier, run_id, writer.missed(pack, self.provider, error, language, why))
+        with inferences.InferenceStore(self.workflow.inference_path) as store:
+            store.record_explanation(identifier, run_id, writer.missed(pack, self.provider, error, language, why))
 
     def claim(self, identifier, body, context, run_id):
         with self.lock:
@@ -385,7 +387,7 @@ class Investigations:
             question = follow_up.clean(body['question'])
         except ValueError as error:
             raise WorkflowError(str(error))
-        pack = self.workflow.evidence_pack_of(identifier)
+        pack = inferences.evidence_pack(self.workflow.inference_path, identifier)
         if pack is None:
             self.workflow.detail(identifier)  # unknown incident: 404
             raise WorkflowError('No evidence pack for this incident episode yet; follow-up questions need one', 409)
@@ -401,7 +403,8 @@ class Investigations:
         finally:
             if acquired:
                 self.slots.release()
-        self.workflow.record_follow_up(identifier, record)
+        with inferences.InferenceStore(self.workflow.inference_path) as store:
+            store.record_follow_up(identifier, record)
         return {'answer': record['shown'], 'follow_up': self.workflow.follow_up_view(identifier)}
 
     def explain(self, run_id, context, deadline):
@@ -412,7 +415,7 @@ class Investigations:
         from . import writer
         from .explanation import score, template
         self.update(run_id, rounds=1)
-        pack = self.workflow.evidence_pack_of(context['id'])
+        pack = inferences.evidence_pack(self.workflow.inference_path, context['id'])
         if pack is None:  # never claimed so; a pack, once built, is kept
             raise InvestigationFailure('No evidence pack for this incident episode')
         # One language per run (#59): the site's by default, or the one the viewer asked for.
@@ -424,7 +427,8 @@ class Investigations:
                               max_tokens=min(writer.MAX_TOKENS, self.limits['max_output_tokens']), language=language)
         if self.stopped.is_set():
             return
-        self.workflow.record_explanation(context['id'], run_id, record)
+        with inferences.InferenceStore(self.workflow.inference_path) as store:
+            store.record_explanation(context['id'], run_id, record)
         activity = [{'tool': 'read_evidence_pack', 'at': utc_now(),
                      'outcome': f"Worded evidence pack {pack['id']} ({language}): "
                                 + ('model text shown' if record['writer'] == 'model' else 'template shown')}]

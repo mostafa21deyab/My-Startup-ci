@@ -384,11 +384,14 @@ def checklist(record):
     found = [f"snapshot at {s['t']:+.1f} s: {s['found']}" for s in leaks["snapshots"] if s["found"]]
     found += [f"live log: {leaks['live_log']}"] if leaks["live_log"] else []
     found += [f"{name}: {words}" for name, words in leaks["stored"].items() if words]
+    found += [f"AI-made tables in the team workflow store: {leaks['workflow_ai_tables']}"] \
+        if leaks.get("workflow_ai_tables") else []
     live = [s for s in leaks["snapshots"] if s["live"]]
     routes = sum(s.get("routes", 0) for s in live)
     line("The injected fault never shows live", live and not found,
          "; ".join(found) if found else f"{len(live)} live snapshots ({routes} route reads), the live log and the "
-         f"stored evidence, workflow and inference files show none of it")
+         f"stored evidence, workflow and inference files show none of it; the team workflow store holds no "
+         f"AI-made table")
     narration = record["narration"]
     early = [n for n in narration if not n["shown"]]
     delay = max((n.get("delay", 0) for n in narration), default=0)
@@ -724,7 +727,7 @@ class Driver:
 
     def finish(self):
         from .fault_scenarios import load_scenario
-        from .leak_check import stored_text, truth_shown
+        from .leak_check import ai_made_tables, stored_text, truth_shown
         played = load_scenario(STORY)
         text = "\n".join(self.text)
         live_log = text[:text.index("Run ended")] if "Run ended" in text else text
@@ -734,6 +737,8 @@ class Driver:
                 path = Path(m[1]) / name
                 self.record["leaks"]["stored"][name] = truth_shown(
                     stored_text(path, human_records=("confirmed_causes",)), played) if path.exists() else ["missing"]
+            workflow = Path(m[1]) / "workflow.sqlite"
+            self.record["leaks"]["workflow_ai_tables"] = ai_made_tables(workflow) if workflow.exists() else ["missing"]
             self.record["demo_directory"] = m[1]
         if "Likely causes off" not in text:
             self.record["paths"]["likely_causes"] = f"Likely causes on: {self.likely_causes_dir}"

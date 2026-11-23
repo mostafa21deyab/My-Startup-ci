@@ -5,6 +5,7 @@ reads only what a viewer can reach (the dashboard's public HTTP routes) or the d
 """
 import json
 import re
+from pathlib import Path
 import sqlite3
 from urllib.request import urlopen
 
@@ -82,3 +83,12 @@ def stored_text(path, human_records=()):
                   if row[0] not in human_records]
         return " ".join(str(value) for table in tables for row in db.execute(f'SELECT * FROM "{table}"')
                         for value in row if isinstance(value, str))
+
+
+def ai_made_tables(workflow_path):
+    """Tables in a team workflow file that are not human work (owner decision J9): any table outside
+    `workflow.HUMAN_TABLES`. An empty list when the store holds only human work."""
+    from .workflow import HUMAN_TABLES
+    with sqlite3.connect(Path(workflow_path).resolve().as_uri() + "?mode=ro", uri=True) as db:
+        return sorted(row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                      if row[0] not in HUMAN_TABLES)

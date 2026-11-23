@@ -24,7 +24,8 @@ what an explanation may say: those numbers, the units, component, SOP, step and 
 deterministic wording: the same pack always gives the same explanation, and it passes `unsupported` by construction.
 
 `Explainer` builds one pack per fault incident episode, once its likely causes are named and the healthy baseline
-has judged its fault report, and stores it in the workflow store (ADR 0002) beside the references it cites.
+has judged its fault report, and stores it in the inference store (`embodiq.inferences`, never the team workflow
+store: owner decision J9). The evidence references it cites are kept in the workflow store (ADR 0002).
 """
 
 from contextlib import closing
@@ -32,11 +33,12 @@ from datetime import timedelta
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import re
 
 from . import workers
 from .baseline import DECIMALS, deviations_at
-from .inferences import consumer_state, evaluated_up_to, read_model
+from .inferences import InferenceStore, consumer_state, evaluated_up_to, evidence_pack_ids, read_model
 from .language import DEFAULT_LANGUAGE, localize, unit
 from .likely_causes import MODEL_ID as LIKELY_CAUSES, SOURCES, for_incident
 from .machine_map import component
@@ -628,6 +630,8 @@ class Explainer:
     def __init__(self, workflow, evidence_path, inference_path, *, likely_causes=False, baseline=False,
                  early_warning=False, case_memory=False, settle=1.0, patience=20.0):
         self.workflow, self.evidence_path, self.inference_path = workflow, evidence_path, inference_path
+        if Path(workflow.inference_path).resolve() != Path(inference_path).resolve():
+            raise ValueError("The explainer and the workflow must share one inference store")
         self.likely_causes, self.baseline, self.settle, self.patience = likely_causes, baseline, settle, patience
         self.early_warning, self.case_memory = early_warning, case_memory
 
@@ -656,7 +660,7 @@ class Explainer:
         now = instant(now or utc_now())
         if not self.workflow.path.exists():
             return 0
-        done = self.workflow.evidence_pack_ids()
+        done = evidence_pack_ids(self.inference_path)
         pending = [i for i in reversed(self.workflow.view()["incidents"])
                    if i["kind"] == "fault" and i["id"] not in done and self._ready(i, now)]
         if not pending:
@@ -681,16 +685,19 @@ class Explainer:
                     cases = case_memory.for_incident(self.inference_path, incident["id"])
                 chosen[incident["id"]] = (deviations, key_observations(db, incident, deviations), named,
                                           ((card or {}).get("params") or {}).get("measures"), forecast, cases)
-        with self.workflow.connection(True) as db:
+        packs = {}
+        with self.workflow.connection(True) as db:  # the evidence references: provenance, kept with the team record
             for incident in pending:
                 deviations, rows, named, measures, forecast, cases = chosen[incident["id"]]
                 evidence = []
                 for role, row in rows:
                     reference = self.workflow.reference(db, incident["dataset_id"], "observation", row)
                     evidence.append(evidence_item(role, row, reference))
-                pack = build_pack(incident, evidence, deviations, named, catalog, error, measures, forecast, cases)
-                db.execute("INSERT OR IGNORE INTO evidence_packs(incident_id,pack_id,payload,built_at) "
-                           "VALUES(?,?,?,?)", (incident["id"], pack["id"], encode(pack), utc_now()))
+                packs[incident["id"]] = build_pack(incident, evidence, deviations, named, catalog, error, measures,
+                                                   forecast, cases)
+        with InferenceStore(self.inference_path) as store:  # the packs: made by code from evidence
+            for identifier, pack in packs.items():
+                store.record_pack(identifier, pack)
         return len(pending)
 
 
