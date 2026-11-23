@@ -177,17 +177,22 @@ class Investigations:
         if self.has_runs():
             with self.workflow.connection() as db:
                 query, values = (' WHERE incident_id=?', (incident_id,)) if incident_id else ('', ())
-                rows = db.execute('SELECT * FROM investigation_runs' + query + ' ORDER BY rowid DESC LIMIT 50', values)
-                runs = [self.public(row, detail=False) for row in rows]
+                rows = db.execute('SELECT * FROM investigation_runs' + query + ' ORDER BY rowid DESC LIMIT 50',
+                                  values).fetchall()
+            results = inferences.investigation_results(self.workflow.inference_path, [row['id'] for row in rows])
+            runs = [self.public(row, results.get(row['id']), detail=False) for row in rows]
         return {'availability': 'configured' if self.configured else 'not_configured',
                 'setup': SETUP, 'model': self.model, 'model_title': self.provider.title,
                 'limits': self.limits, 'environment': getattr(self.provider, 'environment', 'local_runtime'), 'runs': runs}
 
     @staticmethod
-    def public(row, detail=True):
+    def public(row, output, detail=True):
+        """A run as the API shows it: its claim and progress from the team workflow store, and what the model
+        produced (`output`, from the inference store) as `result`."""
         result = dict(row)
-        for key in ('context', 'activity', 'result', 'constraints'):
+        for key in ('context', 'activity', 'constraints'):
             result[key] = json.loads(result[key]) if result[key] else None
+        result['result'] = output
         if not detail:
             result.pop('context')
         return result
@@ -196,8 +201,9 @@ class Investigations:
         if self.has_runs():
             with self.workflow.connection() as db:
                 row = db.execute('SELECT * FROM investigation_runs WHERE id=?', (identifier,)).fetchone()
-                if row:
-                    return self.public(row)
+            if row:
+                output = inferences.investigation_results(self.workflow.inference_path, [identifier])
+                return self.public(row, output.get(identifier))
         raise WorkflowError('Investigation not found', 404)
 
     def freeze(self, incident, language=None):
@@ -249,7 +255,7 @@ class Investigations:
             raise WorkflowError('Unknown explanation language; choose one of: ' + ', '.join(self.languages))
         if not self.configured:
             raise WorkflowError('Investigator is off for this server. ' + SETUP, 503)
-        incident = self.workflow.detail(identifier)
+        incident = self.workflow.team_record(identifier)  # a run freezes the team's record, nothing inferred
         if incident['version'] != body['version']:
             raise WorkflowError('Incident changed. Refresh and review before starting', 409)
         # An explanation run claims its queue place only once the episode's evidence pack exists (owner decision
@@ -295,7 +301,7 @@ class Investigations:
                     id TEXT PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES incidents(id),
                     provider TEXT NOT NULL, environment TEXT NOT NULL, model TEXT NOT NULL, status TEXT NOT NULL,
                     created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, context TEXT NOT NULL,
-                    constraints TEXT NOT NULL, activity TEXT NOT NULL, result TEXT, error TEXT,
+                    constraints TEXT NOT NULL, activity TEXT NOT NULL, error TEXT,
                     rounds INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0)''')
                 active = db.execute("SELECT incident_id FROM investigation_runs WHERE status IN ('queued','running')").fetchall()
                 if any(row['incident_id'] == identifier for row in active):
@@ -311,7 +317,9 @@ class Investigations:
             Thread(target=self.execute, args=(run_id, context), daemon=True).start()
             return result
 
-    def update(self, run_id, *, deadline=None, **fields):
+    def update(self, run_id, *, deadline=None, result=None, **fields):
+        """Advance a queued or running run. `result` (what the model produced) goes to the inference store, in the
+        same step: it is kept only when the run row changed, and the run row only when it was kept."""
         # Once stopping, close() owns the outcome: a worker that notices the stop first must not save its
         # own failure over the interruption.
         if self.stopped.is_set() and fields.get('status', 'interrupted') != 'interrupted':
@@ -321,9 +329,14 @@ class Investigations:
                 raise InvestigationFailure('Investigation deadline exceeded')
             changed = db.execute('UPDATE investigation_runs SET ' + ','.join(key + '=?' for key in fields) +
                               " WHERE id=? AND status IN ('queued','running')", (*fields.values(), run_id)).rowcount
-            if changed and 'status' in fields:
-                incident_id = db.execute('SELECT incident_id FROM investigation_runs WHERE id=?', (run_id,)).fetchone()[0]
-                self.workflow.record_investigation_status(db, incident_id, run_id, fields['status'])
+            if changed and ('status' in fields or result is not None):
+                incident_id, model = db.execute('SELECT incident_id, model FROM investigation_runs WHERE id=?',
+                                                (run_id,)).fetchone()
+                if result is not None:
+                    with inferences.InferenceStore(self.workflow.inference_path) as store:
+                        store.record_investigation_result(run_id, incident_id, model, result)
+                if 'status' in fields:
+                    self.workflow.record_investigation_status(db, incident_id, run_id, fields['status'])
             return changed
 
     def tool(self, name, args, context):
@@ -429,15 +442,15 @@ class Investigations:
             return
         with inferences.InferenceStore(self.workflow.inference_path) as store:
             store.record_explanation(context['id'], run_id, record)
+        # The run's activity says what was read; which path showed the explanation is model output (`result`).
         activity = [{'tool': 'read_evidence_pack', 'at': utc_now(),
-                     'outcome': f"Worded evidence pack {pack['id']} ({language}): "
-                                + ('model text shown' if record['writer'] == 'model' else 'template shown')}]
+                     'outcome': f"Read evidence pack {pack['id']} to word it ({language})"}]
         written = {'writer': record['writer'], 'fallback': record['explanation']['fallback'],
                    'path': writer.path(record['explanation'], language),
                    'model_score': writer.scored(record['score']),
                    'template_score': writer.scored(score(template(pack, language), pack, language)),
                    'seconds': record['seconds']}
-        summary = encode({'kind': 'explanation', 'pack_id': pack['id'], **written, 'languages': {language: written}})
+        summary = {'kind': 'explanation', 'pack_id': pack['id'], **written, 'languages': {language: written}}
         if record['error']:
             self.update(run_id, activity=encode(activity), result=summary)
             raise InvestigationFailure(record['error'])
@@ -542,7 +555,7 @@ class Investigations:
                     except ValueError:
                         raise InvestigationFailure('Malformed structured final output')
                     result = self.accepted(result, context)
-                    self.update(run_id, deadline=deadline, status='completed', finished_at=utc_now(), result=encode(result))
+                    self.update(run_id, deadline=deadline, status='completed', finished_at=utc_now(), result=result)
                     return
                 raise InvestigationFailure('Investigation model-round limit exceeded')
             finally:

@@ -3,7 +3,8 @@
 The rule (ADR 0002, owner decision J9 2026-11-23): this store holds only what people do and decide, and the
 bookkeeping that serves it: incidents, their evidence references, team actions (activity), checklists,
 notifications and technician-confirmed causes (`HUMAN_TABLES`). Nothing a model or code infers from evidence is
-written here. Evidence packs, incident explanations and follow-up answers live in the inference store
+written here. Investigation runs keep only their queue claim and progress here (ADR 0003); what the model produced
+goes to the inference store (`investigation_results`). Evidence packs, incident explanations and follow-up answers live in the inference store
 (`embodiq.inferences`, `inference_path`). `detail()` reads them from there to show them beside the team's record;
 `team_record()` is the same record without them. Case memory, and any training on team records, reads
 `team_record()` and the confirmed-cause records only.
@@ -29,10 +30,12 @@ from .rules import downstream_interlock, command_feedback_mismatch, usable_value
 
 TABLES = {"observation": "observations", "diagnostic": "collection_diagnostics"}
 # Every table the team workflow store may hold: human work and its bookkeeping. The last three are the automatic
-# investigation queue (ADR 0003) and its settings.
+# investigation queue (ADR 0003) and its settings: a run's claim and progress, never what the model produced.
 HUMAN_TABLES = ("datasets", "incidents", "evidence_refs", "fingerprints", "activity", "checklist_activity",
                 "checklists", "notifications", "confirmed_causes", "investigation_runs", "watch_settings",
                 "automatic_attempts")
+# Columns that held model output in a team workflow file from before the split; none may remain (`leak_check`).
+MODEL_OUTPUT_COLUMNS = {"investigation_runs": ("result",)}
 
 
 class WorkflowError(ValueError):

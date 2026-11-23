@@ -27,11 +27,17 @@ observation.
       `fallback_reason` says why the template is shown instead of the model's text (None: no fallback).
     - `follow_up_answers` (#56): one row per answer shown. `answerer` is "model" or "retrieval" (evidence lines);
       `model_id` and `fallback_reason` as above.
+    - `investigation_results`: what an investigation run produced, by run id: the investigator's written report
+      (`kind` "report") or the explanation run's summary (`kind` "explanation": which path showed the explanation
+      and both check scores). `label` names it ("Investigation report (local model <id>)", or the explanation's path
+      name); `model_id` is the local model asked. The run itself, its claim on the queue (ADR 0003), stays in the
+      team workflow store.
   None of this is training data. Case memory and any training read only the team's confirmed-cause records.
 
 Writers use `InferenceStore`. Every page and API reads through the read functions (`read_inferences`,
 `evidence_pack`, `written_explanation`, `follow_up_records`, ...); they open the file read-only and never create it.
-`migrate_from_workflow` moves these rows out of a team workflow file from before J9, once, at startup.
+`migrate_from_workflow` moves these rows, and the investigation runs' results, out of a team workflow file from
+before J9, once, at startup.
 """
 
 from contextlib import closing, contextmanager
@@ -85,6 +91,9 @@ CREATE TABLE IF NOT EXISTS follow_up_answers (
     id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL, pack_id TEXT NOT NULL, answerer TEXT NOT NULL,
     status TEXT NOT NULL, model_id TEXT, fallback_reason TEXT, payload_json TEXT NOT NULL, asked_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS follow_up_answers_by_incident ON follow_up_answers(incident_id, id);
+CREATE TABLE IF NOT EXISTS investigation_results (
+    run_id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, kind TEXT NOT NULL, model_id TEXT, label TEXT NOT NULL,
+    payload_json TEXT NOT NULL, written_at TEXT NOT NULL);
 """
 # Made by code or a model from evidence, read by the team per incident episode: kept here, never in the team
 # workflow store (owner decision J9).
@@ -172,6 +181,17 @@ class InferenceStore:
                 "fallback_reason,payload_json,asked_at) VALUES(?,?,?,?,?,?,?,?,?)",
                 (identifier, incident_id, shown["pack_id"], shown["answerer"], shown["status"], model_id, reason,
                  encode(record), asked_at or utc_now())).lastrowid
+
+    def record_investigation_result(self, run_id, incident_id, model_id, result, written_at=None):
+        """Keep what an investigation run produced (`embodiq.agent`), labelled; a later write for the run replaces
+        it."""
+        kind = result.get("kind", "report")
+        label = ((result.get("path") or {}).get("label") or "Incident explanation run" if kind == "explanation"
+                 else f"Investigation report (local model {model_id})")
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO investigation_results(run_id,incident_id,kind,model_id,label,"
+                            "payload_json,written_at) VALUES(?,?,?,?,?,?,?)",
+                            (run_id, incident_id, kind, model_id, label, encode(result), written_at or utc_now()))
 
     def advance(self, consumer_id, observation_id, state):
         self.db.execute("INSERT OR REPLACE INTO consumers (id, observation_id, state_json, updated_at) "
@@ -302,17 +322,46 @@ def follow_up_records(path, incident_id):
         "ORDER BY id", (incident_id,))]
 
 
+def investigation_results(path, run_ids):
+    """What each listed investigation run produced: {run id: result}; a run with none is left out."""
+    run_ids = list(run_ids)
+    if not run_ids:
+        return {}
+    marks = ",".join("?" * len(run_ids))
+    return {row[0]: json.loads(row[1]) for row in _read(
+        path, "investigation_results", f"SELECT run_id,payload_json FROM investigation_results WHERE run_id IN ({marks})",
+        run_ids)}
+
+
+def _migrate_run_results(workflow_path, inference_path):
+    """Move the `result` column of a workflow file's `investigation_runs` (from before the split) into
+    `investigation_results`, then drop the column. The run rows, the queue claim, stay. Safe to repeat."""
+    with closing(connect_readonly(workflow_path)) as db:
+        if not has_table(db, "investigation_runs") or "result" not in {
+                row[1] for row in db.execute("PRAGMA table_info(investigation_runs)")}:
+            return 0
+    with closing(sqlite3.connect(workflow_path, timeout=5)) as old, InferenceStore(inference_path) as store:
+        found = old.execute("SELECT id,incident_id,model,result,COALESCE(finished_at,created_at) FROM "
+                            "investigation_runs WHERE result IS NOT NULL ORDER BY rowid").fetchall()
+        for run_id, incident_id, model, result, at in found:
+            if not store.db.execute("SELECT 1 FROM investigation_results WHERE run_id=?", (run_id,)).fetchone():
+                store.record_investigation_result(run_id, incident_id, model, json.loads(result), at)
+        with old:
+            old.execute("ALTER TABLE investigation_runs DROP COLUMN result")
+    return len(found)
+
+
 def migrate_from_workflow(workflow_path, inference_path):
     """Move the AI-made rows of a team workflow file from before J9 (`AI_TABLES`) into the inference store, then
     drop those tables from the workflow file. Safe to repeat: a row already moved is not copied twice, and a crash
     between the copy and the drop copies nothing new on the next start. Returns how many rows were found."""
     if not Path(workflow_path).exists():
         return 0
+    moved = _migrate_run_results(workflow_path, inference_path)
     with closing(connect_readonly(workflow_path)) as db:
         found = [name for name in AI_TABLES if has_table(db, name)]
     if not found:
-        return 0
-    moved = 0
+        return moved
     with closing(sqlite3.connect(workflow_path, timeout=5)) as old, InferenceStore(inference_path) as store:
         old.row_factory = sqlite3.Row
         if "evidence_packs" in found:
