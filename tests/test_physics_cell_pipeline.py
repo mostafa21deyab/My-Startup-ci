@@ -74,7 +74,8 @@ def test_the_demo_plays_the_physics_cell_through_the_same_servers_collectors_and
                                     "--fault-scenario", "healthy", "--run-seconds", "20", "--duration", "30"],
                                    stdout=out, stderr=subprocess.PIPE, text=True)
         try:
-            wait_for(output, process, "Run ended", 240)
+            # Fitting the physics bands (12 healthy seeds) and, when set up, the TSPulse limits come first.
+            wait_for(output, process, "Run ended", 600)
             url = re.search(r"Live board: (http://127\.0\.0\.1:\d+)", output.read_text())[1]
             board, evidence, incidents = get(url, "/api/live"), get(url, "/api/evidence"), get(url, "/api/incidents")
             process.send_signal(signal.SIGINT)
@@ -87,7 +88,7 @@ def test_the_demo_plays_the_physics_cell_through_the_same_servers_collectors_and
     log = output.read_text()
     assert process.returncode == 0, errors
     assert "Traceback" not in errors, errors
-    assert "simulator physics" in log and "Fault scenario: healthy" in log
+    assert "simulator physics" in log and "Fault scenario: healthy" in log and "Case memory off" in log
     machines = {m["id"]: m for m in board["machines"]}
     assert all(m["reported_state"] == "Running" and m["reporting_status"] == "Reporting" for m in machines.values())
     signals = {}

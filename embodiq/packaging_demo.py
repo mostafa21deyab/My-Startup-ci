@@ -444,13 +444,19 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
             await _until(lambda: accepting(broker_port), exit_event, "Mosquitto did not start; see mosquitto.log",
                          checks=[lambda: broker_process.poll() is None or "Mosquitto exited; see mosquitto.log"])
             health = health_model() if simulator == DEFAULT_SIMULATOR else health_model(simulator)
+            memory = None
+            if simulator == DEFAULT_SIMULATOR:
+                memory = case_memory_model(health)
+            else:  # its generated incidents come from the legacy cell; the physics cell has no faults yet (#70)
+                print(f"Case memory off: it learns from incidents generated on the legacy cell, and simulator "
+                      f"{simulator} plays healthy runs only.", flush=True)
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
                                  investigation_config=None if live_explanation else {}, live_areas=areas(),
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(simulator),
                                  inference_path=directory / "inferences.sqlite", likely_causes=named,
                                  procedure_catalog=catalog, health=health,
                                  early_warning={"forecaster": forecaster(), "threshold": warning_threshold},
-                                 explanations=True, case_memory=case_memory_model(health), language=language)
+                                 explanations=True, case_memory=memory, language=language)
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}"
@@ -521,7 +527,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                       "in area Packaging, line Cell 1.", flush=True)
                 began = time.monotonic()
                 await narrate(url, events, until, lambda index: max(0, began + index * PERIOD - time.monotonic()),
-                              likely_causes=named is not None, case_memory=True)
+                              likely_causes=named is not None, case_memory=memory is not None)
                 await until(lambda: playback.done(), "the end of playback", timing["run_seconds"] + 20)
                 truth.end_run(run)
                 if live_explanation:
