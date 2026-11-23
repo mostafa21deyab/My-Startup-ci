@@ -413,12 +413,11 @@ def gaps(record):
     for episode in record["episodes"]:
         for language, shown in sorted(episode["explanation"].items()):
             if shown["writer"] != "model":
-                found.append(f"Episode {episode.get('number', '?')} ({episode['asset']}), {NAMES[language]}: "
-                             f"template{' fallback: ' + shown['fallback'] if shown['fallback'] else ', unlabelled'}")
+                named = (shown.get("path") or shown["fallback"]) if shown["fallback"] else "template, unlabelled"
+                found.append(f"Episode {episode.get('number', '?')} ({episode['asset']}), {NAMES[language]}: {named}")
     for asked in record["follow_ups"]:
         if asked.get("answerer") != "model":
-            found.append(f"Follow-up ({asked['phase']}): answered by {asked.get('answerer')}"
-                         f"{': ' + asked['fallback'] if asked.get('fallback') else ''}")
+            found.append(f"Follow-up ({asked['phase']}): {asked.get('path') or asked.get('answerer')}")
     for name, value in record["paths"].items():
         if " off" in value or name == "case_memory_fallback":
             found.append(f"{name}: {value.split(' TSPulse held-out')[0]}")
@@ -458,15 +457,15 @@ def render(record, lines):
         cells = []
         for code in LANGUAGES:
             shown = e["explanation"].get(code) or {}
-            cells.append("model" if shown.get("writer") == "model" else
-                         f"fallback: {shown['fallback']}" if shown.get("fallback") else shown.get("writer") or "–")
+            cells.append(shown.get("path") or ("model" if shown.get("writer") == "model" else
+                                               shown.get("fallback") or shown.get("writer") or "–"))
         causes = "; ".join(e["likely_causes"] or []) if e["likely_causes"] is not None else "–"
         out.append(f"| {e.get('number', '')} | {e['asset']} | {e.get('opened_t', 0):+.1f} s | {causes or 'none'} | "
                    f"{'yes' if e['unfamiliar'] else ''} | {'yes' if e['case_match'] else ''} | "
                    f"{e.get('early_warning') or ''} | " + " | ".join(cells) + " |")
     out += ["", "## Follow-up questions", ""]
-    out += [f"- {a['phase']}, episode {a.get('episode')}: \"{a.get('question')}\" → {a.get('answerer')} "
-            f"({a.get('status')}){', ' + a['fallback'] if a.get('fallback') else ''}; {a.get('seconds', 0):.1f} s"
+    out += [f"- {a['phase']}, episode {a.get('episode')}: \"{a.get('question')}\" → "
+            f"{a.get('path') or a.get('answerer')} ({a.get('status')}); {a.get('seconds', 0):.1f} s"
             for a in record["follow_ups"]] or ["- none asked"]
     out += ["", "## Narration against the evidence on screen", ""]
     out += [f"- {'✅' if n['shown'] else '❌'} {n['t']:+.1f} s · {n['claim']} · {n['evidence']}"
@@ -607,6 +606,7 @@ class Driver:
         fallback = answer.get("fallback")
         entry = {"phase": phase, "episode": episode_number, "question": question, "t": self.now(),
                  "answerer": answer.get("answerer"), "status": answer.get("status") or result.get("refused"),
+                 "path": (answer.get("path") or {}).get("label"),
                  "fallback": (fallback.get("reason") if isinstance(fallback, dict) else fallback) or
                  answer.get("notice") or None, "seconds": seconds}
         self.record["follow_ups"].append(entry)
@@ -637,7 +637,7 @@ class Driver:
                 self.tracker.first("explanation_on_request", self.now(), f"workspace incident episode {number} "
                                    f"({incident['asset_name']}), language switch", f"{NAMES[other]}, model-written")
             self.say(f"viewer asks for {NAMES[other]} on episode {number} ({incident['asset_name']}): "
-                     f"{shown['writer']}{' fallback: ' + shown['fallback'] if shown['fallback'] else ''} "
+                     f"{shown.get('path') or shown['writer']} "
                      f"after {time.monotonic() - started:.0f} s")
 
     # -- the run --
