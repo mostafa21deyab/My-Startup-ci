@@ -7,8 +7,8 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
-from urllib.request import urlopen
 
+from .datasets import fetch
 from .local_model import LocalModel
 
 HUB = 'https://huggingface.co'
@@ -16,33 +16,9 @@ MODELS_DIR = 'data/models'
 
 
 def download(profile, target, hub, out):
-    part = target.with_name(target.name + '.part')
-    digest, size, shown = hashlib.sha256(), 0, 0
-    shown_size = f'{profile.size / 1e9:.2f} GB' if profile.size >= 1e8 else f'{profile.size / 1e6:.1f} MB'
-    out(f'Downloading {profile.file} ({shown_size}) from {hub}/{profile.repo} ...')
     revision = getattr(profile, 'revision', 'main')
-    try:
-        with urlopen(f'{hub}/{profile.repo}/resolve/{revision}/{profile.file}', timeout=60) as response, part.open('wb') as file:
-            while chunk := response.read(1 << 20):
-                file.write(chunk)
-                digest.update(chunk)
-                size += len(chunk)
-                if size > profile.size:
-                    break
-                if size * 10 // profile.size > shown:
-                    shown = size * 10 // profile.size
-                    out(f'  {shown * 10}%')
-    except OSError as error:
-        part.unlink(missing_ok=True)
-        out(f'❌ Download failed: {error}. Check the internet connection for this one-time setup and retry.')
-        return False
-    if size != profile.size or digest.hexdigest() != profile.sha256:
-        part.unlink(missing_ok=True)
-        out('❌ Downloaded file failed its size or checksum check; it was discarded. Retry the setup command.')
-        return False
-    part.replace(target)
-    out(f'✅ Downloaded {target}')
-    return True
+    return fetch(f'{hub}/{profile.repo}/resolve/{revision}/{profile.file}', target, profile.size, profile.sha256,
+                 out, label=f'{profile.file} from {hub}/{profile.repo}')
 
 
 def setup_model(profile, models_dir=MODELS_DIR, base_url=None, check_only=False, hub=None, out=print):

@@ -114,12 +114,14 @@ def load(name, directory=None):
     return adapter(directory)
 
 
-def fetch(url, target, size, sha256, out=print):
+def fetch(url, target, size, sha256, out=print, label=None):
     """Download `url` to `target` once, checking its size and sha256; a failed check discards the file. Returns
-    True when `target` now holds the checked file. The only network use in Embodiq besides model setup."""
+    True when `target` now holds the checked file. Setup only (datasets here, model files in `setup_model`):
+    Embodiq opens no other internet connection (ADR 0005)."""
     part = target.with_name(target.name + ".part")
-    digest, got = hashlib.sha256(), 0
-    out(f"Downloading {url} ({size / 1e6:.1f} MB) ...")
+    digest, got, shown = hashlib.sha256(), 0, 0
+    shown_size = f"{size / 1e9:.2f} GB" if size >= 1e8 else f"{size / 1e6:.1f} MB"
+    out(f"Downloading {label or url} ({shown_size}) ...")
     try:
         with urlopen(url, timeout=60) as response, part.open("wb") as file:
             while chunk := response.read(1 << 20):
@@ -128,6 +130,9 @@ def fetch(url, target, size, sha256, out=print):
                 got += len(chunk)
                 if got > size:
                     break
+                if got * 10 // size > shown:
+                    shown = got * 10 // size
+                    out(f"  {shown * 10}%")
     except OSError as error:
         part.unlink(missing_ok=True)
         out(f"❌ Download failed: {error}. Check the internet connection for this one-time setup and retry.")

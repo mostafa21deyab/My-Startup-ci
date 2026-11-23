@@ -454,7 +454,8 @@ def dataset_baseline_wins(rows):
     return wins
 
 
-def evaluate_dataset(name, directory=None, scorer=None, methods=tuple(METHODS), workdir=None, log=None):
+def evaluate_dataset(name, directory=None, scorer=None, methods=tuple(METHODS), workdir=None, log=None,
+                     scorer_off=None):
     """The benchmark on one public dataset: fit on its training split, replay its held-out split offline into a
     fresh evidence store, run the dashboard's evaluators (bands; TSPulse when `scorer`, the model seam, is given) in
     order, end the run, then score each method against the recorded faults. Raises MissingBaseline before anything
@@ -474,7 +475,7 @@ def evaluate_dataset(name, directory=None, scorer=None, methods=tuple(METHODS), 
     kind, channels = adapter.scored["kind"], adapter.scored["channels"]
     off = []
     if "tspulse" in methods and scorer is None:
-        off.append("TSPulse off (healthy bands only): no TSPulse scorer set up")
+        off.append(f"TSPulse off (healthy bands only): {scorer_off or 'no TSPulse scorer given'}")
     say(f"Fitting on the {name} training split...")
     bands, health = fit_dataset(adapter, channels, kind, scorer if "tspulse" in methods else None)
     workdir = Path(workdir or tempfile.mkdtemp(prefix=f"embodiq-{name}-"))
@@ -618,7 +619,8 @@ def _utc(moment):
 
 def evaluate(out, story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, case_seeds=CASE_SEEDS,
              cause_seeds=CAUSE_SEEDS, health=None, forecaster=None, likely_causes=None, threshold=0.5, log=None,
-             workdir=None, datasets=(), dataset_dir=None, scorer=None, simulator=True, smoke_seconds=0):
+             workdir=None, datasets=(), dataset_dir=None, scorer=None, simulator=True, smoke_seconds=0,
+             scorer_off=None):
     """Run every comparison and write the report to `out` (JSON). Returns the report. `datasets` adds one section
     per public dataset (`evaluate_dataset`, with `scorer` at the TSPulse seam); `simulator=False` leaves out the
     simulated cell's sections."""
@@ -638,7 +640,7 @@ def evaluate(out, story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, case_see
         report["datasets"] = {}
         for name in datasets:
             where = Path(workdir) / name if workdir else None
-            section = evaluate_dataset(name, dataset_dir, scorer, workdir=where, log=log)
+            section = evaluate_dataset(name, dataset_dir, scorer, workdir=where, log=log, scorer_off=scorer_off)
             if smoke_seconds:
                 section["network_smoke"] = network_smoke(name, dataset_dir, smoke_seconds,
                                                          where / "smoke" if where else None, log)
@@ -657,6 +659,7 @@ def main(args, say=print):
     """The `evaluate-seeds` command: real TSPulse and Chronos when set up (else says which runs without them).
     With `--dataset`, one benchmark section per public dataset; `--skip-simulator` runs only those."""
     health = forecaster = model = scorer = None
+    scorer_off = "--no-tspulse" if args.no_tspulse else None
     simulator, datasets = not args.skip_simulator, tuple(args.dataset or ())
     if not args.no_tspulse:
         from . import tspulse
@@ -669,6 +672,7 @@ def main(args, say=print):
                 scorer = tspulse.TSPulseScorer()
                 say(f"TSPulse on: {scorer.title}")
         except tspulse.Unavailable as error:
+            scorer_off = str(error)
             say(f"TSPulse off (bands only): {error}")
     if simulator and not args.no_chronos:
         from .early_warning import ChronosForecaster, Unavailable, model_dir
@@ -687,7 +691,7 @@ def main(args, say=print):
     report = evaluate(args.out, _seeds(args.story_seeds), _seeds(args.healthy_seeds), _seeds(args.case_seeds),
                       _seeds(args.cause_seeds), health, forecaster, model, log=lambda m: say(m), datasets=datasets,
                       dataset_dir=args.dataset_dir, scorer=scorer, simulator=simulator,
-                      smoke_seconds=args.network_smoke_seconds)
+                      smoke_seconds=args.network_smoke_seconds, scorer_off=scorer_off)
     say(f"Report written to {args.out}")
     for section in ("streams", "case_memory", "likely_causes"):
         for line in (report.get(section) or {}).get("baseline_wins", ()):
