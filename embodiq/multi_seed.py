@@ -83,18 +83,22 @@ def _paths(directory):
     return {name: directory / f"{name}.sqlite" for name in ("evidence", "workflow", "inferences", "truth")}
 
 
-def record(directory, scenario, seed, run_seconds=60):
+def record(directory, scenario, seed, run_seconds=60, cell="legacy"):
     """Write one played run to `directory`: evidence (as collected) and truth (on the replay clock). Returns the
-    paths."""
-    from .packaging import NAMESPACE, PERIOD, SIGNAL_TYPES, STATIONS, play
+    paths. `cell` names the simulator that plays it (`embodiq.simulators`)."""
+    from .simulators import simulator
     from .store import Store
+    played = simulator(cell)
+    NAMESPACE, PERIOD, SIGNAL_TYPES, STATIONS, play = (played.NAMESPACE, played.PERIOD, played.SIGNAL_TYPES,
+                                                        played.STATIONS, played.play)
     from .truth import TruthStore
     paths = _paths(directory)
     clock = {"now": START}
     store = Store(paths["evidence"])
     collected = Collected(store)
     with TruthStore(paths["truth"], clock=lambda: clock["now"].isoformat()) as truth:
-        run = truth.start_run(scenario, seed, run_seconds, machine_start=START)
+        run = truth.start_run(scenario if cell == "legacy" else dict(scenario, simulator=cell), seed, run_seconds,
+                              machine_start=START)
         received = START
         for sample in play(scenario, seed, run_seconds):
             received = START + timedelta(seconds=sample["index"] * PERIOD)
@@ -116,15 +120,15 @@ def record(directory, scenario, seed, run_seconds=60):
 
 
 def replay(directory, scenario, seed, health=None, forecaster=None, likely_causes=None, threshold=0.5,
-           run_seconds=60):
+           run_seconds=60, cell="legacy"):
     """Record one run, run the evaluators on it and score it with the scorecard's sections."""
     from .baseline import Evaluator, healthy_bands
     from .early_warning import Watcher
     from .scorecard import Run, _tspulse_section, bands_section, early_warning_section
     from .truth import read_run
     from .workflow import Workflow
-    paths = record(directory, scenario, seed, run_seconds)
-    _drain(Evaluator(paths["evidence"], paths["inferences"], healthy_bands()))
+    paths = record(directory, scenario, seed, run_seconds, cell)
+    _drain(Evaluator(paths["evidence"], paths["inferences"], healthy_bands(cell)))
     if health is not None:
         from .tspulse import HealthEvaluator
         _drain(HealthEvaluator(paths["evidence"], paths["inferences"], health))
@@ -195,8 +199,8 @@ def _faults(per_seed, method, key="lead_hours"):
 
 
 def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, health=None, forecaster=None,
-                     likely_causes=None, threshold=0.5, run_seconds=60, workdir=None, log=None):
-    """Bands vs TSPulse and trend vs Chronos over the story and healthy seeds."""
+                     likely_causes=None, threshold=0.5, run_seconds=60, workdir=None, log=None, cell="legacy"):
+    """Bands vs TSPulse and trend vs Chronos over the story and healthy seeds, on the named simulated cell."""
     from .fault_scenarios import load_scenario
     say = log or (lambda message: None)
     workdir = Path(workdir or tempfile.mkdtemp(prefix="embodiq-seeds-"))
@@ -207,7 +211,7 @@ def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, healt
         for seed in seeds:
             say(f"Replaying {name} seed {seed}...")
             run, sections = replay(workdir / f"{kind}-{seed}", scenario, seed, health, forecaster, likely_causes,
-                                   threshold, run_seconds)
+                                   threshold, run_seconds, cell)
             entry = {"seed": seed, "bands": deviation_result(run, sections["bands"], "healthy-bands"),
                      "warnings": warning_result(sections["warnings"])}
             if "tspulse" in sections:
@@ -230,7 +234,7 @@ def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, healt
             "false_warnings_story": spread([s["warnings"][method]["false_warnings"] for s in runs]),
             "false_warnings_healthy": spread([s["warnings"][method]["false_warnings"] for s in healthy
                                               if s["warnings"]])}
-    return {"story_seeds": list(story_seeds), "healthy_seeds": list(healthy_seeds),
+    return {"simulator": cell, "story_seeds": list(story_seeds), "healthy_seeds": list(healthy_seeds),
             "tspulse": health.model["title"] if health is not None else None,
             "chronos": getattr(forecaster, "title", None), "likely_causes_gate": likely_causes is not None,
             "per_seed": {"story": story, "healthy": healthy}, "summary": summary,
@@ -620,15 +624,15 @@ def _utc(moment):
 def evaluate(out, story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, case_seeds=CASE_SEEDS,
              cause_seeds=CAUSE_SEEDS, health=None, forecaster=None, likely_causes=None, threshold=0.5, log=None,
              workdir=None, datasets=(), dataset_dir=None, scorer=None, simulator=True, smoke_seconds=0,
-             scorer_off=None):
+             scorer_off=None, cell="legacy"):
     """Run every comparison and write the report to `out` (JSON). Returns the report. `datasets` adds one section
     per public dataset (`evaluate_dataset`, with `scorer` at the TSPulse seam); `simulator=False` leaves out the
-    simulated cell's sections."""
+    simulated cell's sections; `cell` names the simulator that plays them (`embodiq.simulators`)."""
     report = {"note": "Simulated packaging cell only: not evidence about a real machine. Median and range across "
                       "seeds; per-seed values kept. Thresholds and levels are settings, not measured calibration."}
     if simulator:
         report["streams"] = evaluate_streams(story_seeds, healthy_seeds, health, forecaster, likely_causes,
-                                             threshold, workdir=workdir, log=log)
+                                             threshold, workdir=workdir, log=log, cell=cell)
         if case_seeds:
             report["case_memory"] = evaluate_case_memory(case_seeds, health, log)
         if cause_seeds:
@@ -661,11 +665,19 @@ def main(args, say=print):
     health = forecaster = model = scorer = None
     scorer_off = "--no-tspulse" if args.no_tspulse else None
     simulator, datasets = not args.skip_simulator, tuple(args.dataset or ())
+    cell = getattr(args, "simulator", "legacy")
+    story_seeds, case_seeds, cause_seeds = _seeds(args.story_seeds), _seeds(args.case_seeds), _seeds(args.cause_seeds)
+    if simulator and cell != "legacy":
+        # The physics cell plays healthy runs only (#70 adds faults); case memory and likely causes are trained on
+        # incidents the legacy cell generates, so they are not this simulator's results.
+        say(f"Simulator {cell}: healthy seeds only; full-story, case-memory and likely-causes sections skipped "
+            f"(they need injected faults)")
+        story_seeds = case_seeds = cause_seeds = ()
     if not args.no_tspulse:
         from . import tspulse
         try:
             if simulator:
-                health = tspulse.load()
+                health = tspulse.load(simulator=cell)
                 scorer = health.scorer
                 say(f"TSPulse on: {health.model['title']}")
             elif datasets:
@@ -688,10 +700,10 @@ def main(args, say=print):
             say(f"Early-warning likely-causes gate on: model {model.version}")
         except ModelMissing as error:
             say(f"Early-warning likely-causes gate off: {error}")
-    report = evaluate(args.out, _seeds(args.story_seeds), _seeds(args.healthy_seeds), _seeds(args.case_seeds),
-                      _seeds(args.cause_seeds), health, forecaster, model, log=lambda m: say(m), datasets=datasets,
-                      dataset_dir=args.dataset_dir, scorer=scorer, simulator=simulator,
-                      smoke_seconds=args.network_smoke_seconds, scorer_off=scorer_off)
+    report = evaluate(args.out, story_seeds, _seeds(args.healthy_seeds), case_seeds, cause_seeds, health, forecaster,
+                      model, log=lambda m: say(m), datasets=datasets, dataset_dir=args.dataset_dir, scorer=scorer,
+                      simulator=simulator, smoke_seconds=args.network_smoke_seconds, scorer_off=scorer_off,
+                      cell=cell)
     say(f"Report written to {args.out}")
     for section in ("streams", "case_memory", "likely_causes"):
         for line in (report.get(section) or {}).get("baseline_wins", ()):

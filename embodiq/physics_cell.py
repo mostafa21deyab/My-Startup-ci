@@ -223,17 +223,20 @@ def _element(C_dm3, b, m=M_DEFAULT):
 
 
 def _vflow(p1, p2, C, b, m):
-    """Signed ISO 6358 mass flow from node 1 to node 2 (arrays)."""
+    """Signed ISO 6358 mass flow from node 1 to node 2 (arrays), and the element's conductance dq/dΔp where the flow
+    is linear (near equal pressures; 0 elsewhere), for the linearly implicit pressure step."""
     up, down = np.maximum(p1, p2), np.minimum(p1, p2)
     r = down / up
     x = (np.minimum(r, R_LIN) - b) / (1 - b)
     phi = np.where(r <= b, 1.0, np.clip(1 - x * x, 0.0, None) ** m)
-    phi = np.where(r > R_LIN, phi * (1 - r) / (1 - R_LIN), phi)
-    return np.sign(p1 - p2) * C * RHO0 * up * phi
+    linear = r > R_LIN
+    phi = np.where(linear, phi * (1 - r) / (1 - R_LIN), phi)
+    conductance = np.where(linear, C * RHO0 * (1 - ((R_LIN - b) / (1 - b)) ** 2) ** m / (1 - R_LIN), 0.0)
+    return np.sign(p1 - p2) * C * RHO0 * up * phi, conductance
 
 
 # --- The cylinder cycle, many at once ----------------------------------------------------------------------------
-DT_MOVE, DT_PARK = 5e-4, 2e-3  # s; the stroke converges to < 1 ms at 1 ms (docs/physics-cell.md)
+DT_MOVE, DT_PARK = 1e-3, 1e-2  # s; the stroke converges to < 0.5 ms at 1 ms (docs/physics-cell.md)
 LANE_KEYS = ("AA", "AB", "Arod", "L", "M_ext", "M_ret", "V0A", "V0B", "ps", "half", "Fs_e", "Fc_e", "vs_e", "n_e",
              "s2_e", "Fs_r", "Fc_r", "vs_r", "n_r", "s2_r", "Fload", "Fg", "td", "tau", "on_ext", "on_ret", "hyst",
              "cushion", "phase") + tuple(f"{path}_{k}" for path in ("sup", "exA", "exB", "cuA", "cuB")
@@ -243,8 +246,9 @@ LANE_KEYS = ("AA", "AB", "Arod", "L", "M_ext", "M_ret", "V0A", "V0B", "ps", "hal
 def cycles(lanes, count=2, window=None):
     """Integrate `count` machine cycles of every lane (one cylinder each) in lockstep and measure the last one.
 
-    A cycle starts with the valve energised (extend), de-energises at `half` (retract) and ends at 2·`half`; the
-    first cycles start from rest (retracted, rod side at supply) and bring the chambers to their periodic state.
+    A cycle starts with the valve energised (extend), de-energises at `half` (retract) and ends at 2·`half`. One
+    cycle starts from rest (retracted, rod side at supply); more start at the first retract from rest (extended,
+    cap side at supply), and the cycles before the last bring the chambers to their periodic state.
     Returns per lane: extend and retract times (s, from command to end sensor; nan if never reached), header air
     used in the last cycle (kg), and at the moment `phase` (s into the last cycle): position, valve command, end
     sensors, instantaneous header flow and its mean over the `window` (s, default the flow filter) before it
@@ -261,11 +265,12 @@ def cycles(lanes, count=2, window=None):
     whole, rest = np.floor(window / T), np.mod(window, T)
     wraps = g["phase"] < rest  # the window's partial cycle starts in the cycle before
     snap_at, window_at = last_start + g["phase"], last_start + np.mod(g["phase"] - rest, T)
-    t, x, v = np.zeros(n), np.zeros(n), np.zeros(n)
-    pA, pB = np.full(n, P_ATM), ps.copy()
+    warm = count > 1
+    t, x, v = (half.copy(), L.copy(), np.zeros(n)) if warm else (np.zeros(n), np.zeros(n), np.zeros(n))
+    pA, pB = (ps.copy(), np.full(n, P_ATM)) if warm else (np.full(n, P_ATM), ps.copy())
     used = np.zeros(n)
     ext_t, ret_t = np.full(n, np.nan), np.full(n, np.nan)
-    ext_on, ret_on = np.zeros(n, bool), np.ones(n, bool)
+    ext_on, ret_on = np.full(n, warm), np.full(n, not warm)
     snap = {k: np.full(n, np.nan) for k in ("x", "command", "extended", "retracted", "flow", "total", "before")}
     while True:
         active = t < finish
@@ -282,10 +287,13 @@ def cycles(lanes, count=2, window=None):
         # Volumes and flows (supply path into each chamber, exhaust path through its meter-out and cushion).
         VA, VB = g["V0A"] + AA * x, g["V0B"] + AB * (L - x)
         cushionA, cushionB = x < g["cushion"], x > L - g["cushion"]
-        qAs = s * _vflow(ps, pA, *sup)
-        qBs = (1 - s) * _vflow(ps, pB, *sup)
-        qAe = (1 - s) * np.where(cushionA, _vflow(pA, P_ATM, *cuA), _vflow(pA, P_ATM, *exA))
-        qBe = s * np.where(cushionB, _vflow(pB, P_ATM, *cuB), _vflow(pB, P_ATM, *exB))
+        (qAs, kAs), (qBs, kBs) = _vflow(ps, pA, *sup), _vflow(ps, pB, *sup)
+        (qAc, kAc), (qAx, kAx) = _vflow(pA, P_ATM, *cuA), _vflow(pA, P_ATM, *exA)
+        (qBc, kBc), (qBx, kBx) = _vflow(pB, P_ATM, *cuB), _vflow(pB, P_ATM, *exB)
+        qAs, qBs = s * qAs, (1 - s) * qBs
+        qAe, qBe = (1 - s) * np.where(cushionA, qAc, qAx), s * np.where(cushionB, qBc, qBx)
+        kA = s * kAs + (1 - s) * np.where(cushionA, kAc, kAx)  # linear-flow conductance on each chamber
+        kB = (1 - s) * kBs + s * np.where(cushionB, kBc, kBx)
         inA, outA = np.maximum(qAs, 0) + np.maximum(-qAe, 0), np.maximum(-qAs, 0) + np.maximum(qAe, 0)
         inB, outB = np.maximum(qBs, 0) + np.maximum(-qBe, 0), np.maximum(-qBs, 0) + np.maximum(qBe, 0)
         dpA = RT / VA * (A_IN * inA - A_OUT * outA) - A_VOL * pA / VA * AA * v
@@ -309,7 +317,9 @@ def cycles(lanes, count=2, window=None):
         vn = np.where((high & (vn > 0)) | (low & (vn < 0)), 0.0, vn)
         header = qAs + qBs
         used = used + header * dt * (k == count - 1)
-        pA, pB = np.maximum(pA + dpA * dt, 1e3), np.maximum(pB + dpB * dt, 1e3)
+        # Linearly implicit in the linear-flow part, so a resting chamber settles stably at long steps.
+        pA = np.maximum(pA + dpA * dt / (1 + dt * RT / VA * A_IN * kA), 1e3)
+        pB = np.maximum(pB + dpB * dt / (1 + dt * RT / VB * A_IN * kB), 1e3)
         x, v, t = xn, vn, t + dt
         # End sensors: on at the switch point, off past it by the hysteresis.
         ext_on = np.where(x >= L - g["on_ext"], True, np.where(x < L - g["on_ext"] - g["hyst"], False, ext_on))
@@ -441,32 +451,39 @@ def _lanes(units, **overrides):
     return lanes
 
 
-OPENINGS = np.geomspace(0.03, _v("speed_controller_open_C"), 12)  # needle openings tried, dm³/(s·bar)
+OPENINGS = np.geomspace(0.03, _v("speed_controller_open_C"), 12)  # needle openings tried first, dm³/(s·bar)
+REFINE = np.geomspace(0.8, 1.25, 6)  # then around the first pick
 
 
 def commission(units, supply_bar):
     """The technician's job: turn each meter-out needle until the PLC reads the unit's target stroke times at the
-    commissioning line speed. Done on this model: every unit's needles over a range of openings at once, then
-    log-log interpolation to the targets (a target faster than fully open leaves the needle fully open). Returns
-    each unit with its meter-out openings (dm³/(s·bar); A: retract, B: extend), its flow paths and its air per
-    cycle (Nl, interpolated the same way)."""
+    commissioning line speed. Done on this model in two rounds: every unit's needles over a range of openings at
+    once, then a narrow range around the first pick, each time log-log interpolation to the targets (no needle
+    opens past fully open). Returns each unit with its meter-out openings (dm³/(s·bar); A: retract, B: extend),
+    its flow paths and its air per cycle (Nl, interpolated the same way)."""
     half = 60 / _v("commissioning_line_speed") / 2
     operate = _v("sensor_operate_time") * MM
-    probe = [dict(unit, **_paths(unit["valve"], (C, C), LINE, SUPPLY_LINE, cushion=True))
-             for unit in units for C in OPENINGS]
-    out = cycles(_lanes(probe, ps=P_ATM + supply_bar * BAR, half=half, phase=0.0), count=1)
-    done, k, log_openings = [], len(OPENINGS), np.log(OPENINGS)
-    for i, unit in enumerate(units):
-        part = slice(i * k, (i + 1) * k)
-        chosen = []
-        for times, target in ((out["retract"][part], unit["target_ms"][1]), (out["extend"][part],
-                                                                              unit["target_ms"][0])):
-            reads = -np.log(np.nan_to_num((times + operate) * 1e3, nan=1e6))  # rises as the needle opens
-            chosen.append(float(np.exp(np.interp(-math.log(target), reads, log_openings))))
-        air = float(np.interp(math.log(chosen[1]), log_openings, out["used"][part])) / NORMAL_LITRE
-        done.append(dict(unit, meter_out=tuple(chosen), air_per_cycle_nl=air,
-                         **_paths(unit["valve"], tuple(chosen), LINE, SUPPLY_LINE, cushion=True)))
-    return done
+    full = _v("speed_controller_open_C")
+    picks = [(OPENINGS, OPENINGS)] * len(units)
+    for round_ in range(2):
+        probe = [dict(unit, **_paths(unit["valve"], (a, b), LINE, SUPPLY_LINE, cushion=True))
+                 for unit, (A, B) in zip(units, picks) for a, b in zip(A, B)]
+        out = cycles(_lanes(probe, ps=P_ATM + supply_bar * BAR, half=half, phase=0.0), count=1)
+        chosen, start = [], 0
+        for unit, (A, B) in zip(units, picks):
+            part = slice(start, start + len(A))
+            start += len(A)
+            pair = []
+            for times, target, tried in ((out["retract"][part], unit["target_ms"][1], A),
+                                         (out["extend"][part], unit["target_ms"][0], B)):
+                reads = -np.log(np.nan_to_num((times + operate) * 1e3, nan=1e6))  # rises as the needle opens
+                pair.append(min(full, float(np.exp(np.interp(-math.log(target), reads, np.log(tried))))))
+            air = float(np.interp(math.log(pair[1]), np.log(B), out["used"][part])) / NORMAL_LITRE
+            chosen.append((pair, air))
+        picks = [(np.minimum(pair[0] * REFINE, full), np.minimum(pair[1] * REFINE, full)) for pair, _ in chosen]
+    return [dict(unit, meter_out=tuple(pair), air_per_cycle_nl=air,
+                 **_paths(unit["valve"], tuple(pair), LINE, SUPPLY_LINE, cushion=True))
+            for unit, (pair, air) in zip(units, chosen)]
 
 
 # --- Air supply: compressor, receiver, regulated cell header ------------------------------------------------------

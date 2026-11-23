@@ -27,8 +27,8 @@ from .dashboard import make_server
 from .demo import DemoStopped, request
 from .fault_scenarios import DEFAULT_SCENARIO, load_scenario
 from .mqtt_recorder import HOST_ID
-from .packaging import (NAMESPACE, PALLETIZER, PERIOD, STATIONS, TRANSFER_TIMEOUT, plan, play, station_server,
-                        write_sample)
+from .packaging import NAMESPACE, PALLETIZER, PERIOD, STATIONS, TRANSFER_TIMEOUT
+from .simulators import DEFAULT as DEFAULT_SIMULATOR, simulator as select_simulator
 from .robot import SimulatedRobot
 from .robot_demo import ROBOT_LOGIN, Recorder, _until
 from .truth import TruthStore
@@ -290,10 +290,10 @@ def stops(samples):
     return events
 
 
-def health_model():
+def health_model(simulator=None):
     """The local TSPulse health model, or None (the demo then runs with the healthy bands only)."""
     try:
-        health = tspulse.load()
+        health = tspulse.load(simulator=simulator)
     except tspulse.Unavailable as error:
         print(f"TSPulse health score off: {error}", flush=True)
         return None
@@ -399,11 +399,15 @@ async def report_writers(url, until):
 
 
 async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60,
-                         likely_causes=None, warning_threshold=0.5, live_explanation=False, language=None):
+                         likely_causes=None, warning_threshold=0.5, live_explanation=False, language=None,
+                         simulator=DEFAULT_SIMULATOR):
     """`likely_causes`: {"model": trained model directory, "confidence_level": 0.9}. Without a trained model the
     demo runs without likely causes and says how to train one. `warning_threshold`: the chance an early warning
     needs. `live_explanation`: the local model (EMBODIQ_MODEL_URL, EMBODIQ_MODEL) words each fault episode's
-    evidence pack through the automatic investigation flow, one attempt per episode; else the template writes."""
+    evidence pack through the automatic investigation flow, one attempt per episode; else the template writes.
+    `simulator`: which simulated cell plays (`embodiq.simulators`); the same servers, collectors, dashboard and
+    evaluators run either way, with that cell's signals, healthy bands and TSPulse limits."""
+    cell = select_simulator(simulator)
     scenario = load_scenario(scenario_name)  # fail before starting anything
     if live_explanation:
         from .demo import local_model_ready
@@ -417,9 +421,9 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
             print(f"Likely causes off: {error}", flush=True)
     find_mosquitto()
     seed = scenario["seed"] if seed is None else seed
-    timing = plan(scenario, run_seconds)
+    timing = cell.plan(scenario, run_seconds)
     # The whole run is fixed here, before anything starts: nothing can inject a fault while it plays.
-    samples = list(play(scenario, seed, run_seconds))
+    samples = list(cell.play(scenario, seed, run_seconds))
     events = stops(samples)
     directory = Path(tempfile.mkdtemp(prefix="embodiq-packaging-demo-"))
     evidence, workflow = directory / "evidence.sqlite", directory / "workflow.sqlite"
@@ -435,14 +439,14 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
         truth = sync_stack.enter_context(TruthStore(directory / "truth.sqlite"))
         async with AsyncExitStack() as stack:
             nodes = {station: await stack.enter_async_context(
-                station_server(endpoint, station, samples[0]["stations"][station]))
+                cell.station_server(endpoint, station, samples[0]["stations"][station]))
                 for station, endpoint in endpoints.items()}
             await _until(lambda: accepting(broker_port), exit_event, "Mosquitto did not start; see mosquitto.log",
                          checks=[lambda: broker_process.poll() is None or "Mosquitto exited; see mosquitto.log"])
-            health = health_model()
+            health = health_model(simulator)
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
                                  investigation_config=None if live_explanation else {}, live_areas=areas(),
-                                 truth_path=directory / "truth.sqlite", baseline=healthy_bands(),
+                                 truth_path=directory / "truth.sqlite", baseline=healthy_bands(simulator),
                                  inference_path=directory / "inferences.sqlite", likely_causes=named,
                                  procedure_catalog=catalog, health=health,
                                  early_warning={"forecaster": forecaster(), "threshold": warning_threshold},
@@ -453,7 +457,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
             stop = asyncio.Event()
             collectors = [asyncio.create_task(collect(
                 evidence, endpoint, STATIONS[station]["source"], stop=stop,
-                namespace=NAMESPACE.format(station=station), signals=STATIONS[station]["signals"]))
+                namespace=NAMESPACE.format(station=station), signals=cell.STATIONS[station]["signals"]))
                 for station, endpoint in endpoints.items()]
             recorder = Recorder(evidence, broker, recorder_log, source=PALLETIZER["source"])
             palletizer = Palletizer(broker)
@@ -473,7 +477,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                     source_time = start + timedelta(hours=sample["machine_hours"])
                     now = datetime.now(timezone.utc)
                     for station in sorted(STATIONS, key=lambda name: not sample["stations"][name]["FaultCode"]):
-                        await write_sample(nodes[station], sample["stations"][station], source_time, now)
+                        await cell.write_sample(nodes[station], sample["stations"][station], source_time, now)
                     palletizer.mode = sample["palletizer"]
 
             def health():
@@ -497,7 +501,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
             try:
                 await recorder.start()
                 palletizer.start()
-                print(f"\nSimulated packaging cell (experimental input, not machine evidence)\n"
+                print(f"\nSimulated packaging cell (experimental input, not machine evidence), simulator "
+                      f"{simulator}\n"
                       f"Live board: {url}/live\nOwned demo data/config: {directory}\n"
                       f"{timing['machine_hours']:g} h of machine time in about {timing['run_seconds']:g} s",
                       flush=True)
@@ -509,7 +514,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                 await asyncio.to_thread(request, url, "/api/watch", {"enabled": True, "automatic": live_explanation,
                                                                     "limit": 20 if live_explanation else 1})
                 start = datetime.now(timezone.utc)
-                run = truth.start_run(scenario, seed, run_seconds, machine_start=start)
+                played = scenario if simulator == DEFAULT_SIMULATOR else dict(scenario, simulator=simulator)
+                run = truth.start_run(played, seed, run_seconds, machine_start=start)
                 playback = asyncio.create_task(play_back(run, start))
                 print("Step 1: the infeed, pusher, sealer, palletizer and air line appear Running on the live board, "
                       "in area Packaging, line Cell 1.", flush=True)

@@ -88,6 +88,12 @@ def main():
                              help="With --packaging: a built-in fault scenario name or a scenario JSON file, chosen "
                                   f"at start (default {DEFAULT_SCENARIO}; built in: {', '.join(builtin_scenarios())})")
     walkthrough.add_argument("--seed", type=int, help="With --packaging: seed for the run (default: the scenario's)")
+    from .simulators import DEFAULT as DEFAULT_SIMULATOR, SIMULATORS
+    simulator_help = (f"Which simulated packaging cell plays (default {DEFAULT_SIMULATOR}): legacy = the first, "
+                      "fictional physics, every fault scenario; physics = ISO 6358 flow, chamber ODE and a real part "
+                      "set (docs/physics-cell.md), healthy scenarios only until #70")
+    walkthrough.add_argument("--simulator", choices=sorted(SIMULATORS), default=DEFAULT_SIMULATOR,
+                             help=f"With --packaging: {simulator_help}")
     walkthrough.add_argument("--run-seconds", type=positive, default=60.0,
                              help="With --packaging: real seconds the scenario's machine time plays in (default 60)")
     walkthrough.add_argument("--likely-causes-model", default=str(likely_causes_dir()),
@@ -140,6 +146,7 @@ def main():
     seeds.add_argument("--dataset-dir", help="The dataset's unpacked files (default: data/datasets/NAME/raw of the "
                        "main checkout, or EMBODIQ_DATASETS_DIR/NAME/raw)")
     seeds.add_argument("--skip-simulator", action="store_true", help="Only the dataset sections; no simulated runs")
+    seeds.add_argument("--simulator", choices=sorted(SIMULATORS), default=DEFAULT_SIMULATOR, help=simulator_help)
     seeds.add_argument("--network-smoke-seconds", type=int, default=0,
                        help="With --dataset: also send this many seconds of the held-out split over the real OPC UA "
                             "path into the collector and compare with the replay from files (600 = 10 minutes)")
@@ -252,9 +259,12 @@ def main():
                     parser.error("--run-seconds must be between 1 and 3600")
                 from .fault_scenarios import ScenarioError, load_scenario
                 try:
-                    load_scenario(args.fault_scenario)
+                    chosen = load_scenario(args.fault_scenario)
                 except ScenarioError as error:
                     parser.error(str(error))
+                if args.simulator != "legacy" and chosen["faults"]:
+                    parser.error(f"Simulator {args.simulator} plays healthy scenarios only until wear and injected "
+                                 f"faults exist (#70); pick --fault-scenario healthy or --simulator legacy")
                 from .likely_causes import check_confidence_level
                 try:
                     check_confidence_level(args.confidence_level)
@@ -271,7 +281,8 @@ def main():
                              "warning_threshold": args.warning_threshold,
                              # The local model words each fault episode's evidence pack (#54), through the
                              # automatic investigation flow; without it the template writes every explanation.
-                             "live_explanation": args.live_investigation, "language": args.language}
+                             "live_explanation": args.live_investigation, "language": args.language,
+                             "simulator": args.simulator}
             asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds, packaging))
         elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario))

@@ -30,6 +30,7 @@ from .fault_scenarios import load_scenario
 from .inferences import InferenceStore, latest_inference
 from .model_files import Unavailable as _Unavailable, Weights
 from .packaging import STATIONS, play
+from .simulators import simulator as _simulator
 from .store import connect_readonly, has_table
 
 MODEL_ID, KIND = "tspulse", "health_score"
@@ -57,10 +58,10 @@ def model_dir(directory=None):
     return WEIGHTS.directory(directory)
 
 
-def channels():
-    """source -> its scored signals, in report order."""
+def channels(simulator=None):
+    """source -> its scored signals, in report order (on the named simulated cell; default legacy)."""
     out = {}
-    for source, signal in banded_signals():
+    for source, signal in banded_signals(simulator):
         out.setdefault(source, []).append(signal)
     return out
 
@@ -160,13 +161,14 @@ def calibrate_on(scorer, bands, scored, stretches):
     return {source: dict(zip(MODES, (round(v, 6) for v in values))) for source, values in limits.items()}
 
 
-def calibrate(scorer, bands, seeds=CALIBRATION_SEEDS):
+def calibrate(scorer, bands, seeds=CALIBRATION_SEEDS, simulator=None):
     """source -> mode -> the highest error of that mode on any scored sample of the simulated healthy runs."""
-    scored, scenario = channels(), load_scenario("healthy")
+    scored, scenario = channels(simulator), load_scenario("healthy")
+    cell = _simulator(simulator) if simulator else None
     stretches = []
     for seed in seeds:
         runs = {source: [] for source in scored}
-        for sample in play(scenario, seed):
+        for sample in (cell.play if cell else play)(scenario, seed):
             for station, report in sample["stations"].items():
                 source = STATIONS[station]["source"]
                 if source in scored and report.get("Running") is True and not report.get("FaultCode"):
@@ -212,12 +214,15 @@ def calibration_key(scorer, bands):
                                       WARMUP, CALIBRATION_SEEDS]).encode()).hexdigest()[:16]
 
 
-def load(directory=None, calibrate_if_missing=True):
+def load(directory=None, calibrate_if_missing=True, simulator=None):
     """The real TSPulse health model from local files. Healthy limits are cached beside the weights (the setup step
-    writes them; a missing cache is refit here, about 20 s). Raises Unavailable."""
+    writes them; a missing cache is refit here, about 20 s). `simulator` names the simulated cell its bands and
+    limits come from (default legacy; another simulator keeps its own limits file). Raises Unavailable."""
     directory = model_dir(directory)
-    scorer, bands = TSPulseScorer(directory), healthy_bands()
-    key, cache = calibration_key(scorer, bands), directory / LIMITS_FILE
+    other = simulator not in (None, "legacy")
+    scorer, bands = TSPulseScorer(directory), healthy_bands(simulator)
+    key = calibration_key(scorer, bands)
+    cache = directory / (LIMITS_FILE.replace(".json", f"-{simulator}.json") if other else LIMITS_FILE)
     try:
         cached = json.loads(cache.read_text())
         limits = cached["limits"] if cached.get("key") == key else None
@@ -226,11 +231,13 @@ def load(directory=None, calibrate_if_missing=True):
     if limits is None:
         if not calibrate_if_missing:
             raise Unavailable(f"TSPulse healthy limits not fitted in {directory}; run: {SETUP}")
-        limits = calibrate(scorer, bands)
+        limits = calibrate(scorer, bands, simulator=simulator if other else None)
         try:
             cache.write_text(json.dumps({"key": key, "limits": limits}, indent=1))
         except OSError:
             pass
+    if other:
+        return Health(scorer, bands, limits, scored=channels(simulator))
     return Health(scorer, bands, limits)
 
 
