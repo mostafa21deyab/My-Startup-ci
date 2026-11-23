@@ -25,7 +25,9 @@ whether it was mapped. Every result names the channel it used.
 `channels` ({name: Channel}), `assumed` (lines: what the replay assumes that the source does not state),
 `split(train_share)` (by time, never random rows), `samples(part, channels)` and `recorded_faults(part)` for one
 part of the split ("train" or "held-out"), and `scored` (the recorded-fault kind the benchmark scores, its analogue
-in our cell and the channels chosen for it, with why).
+in our cell and the channels chosen for it, with why). A dataset whose files are separate sessions of its rig (SKAB)
+instead offers `runs()`: one such adapter per session, each split, fitted and replayed on its own; and optionally
+`summarise(results, methods)`, its own views of the finished runs (SKAB: per onset profile, its leaderboard).
 
 ## Files
 
@@ -83,12 +85,14 @@ class Download:
     members: tuple
     licence: str
     licence_url: str
+    strip: str = ""  # a folder prefix every member has in the archive, left out when unpacked
 
 
 def datasets():
     """name -> (adapter class, Download)."""
-    from . import uci_hydraulic
-    return {uci_hydraulic.NAME: (uci_hydraulic.UCIHydraulic, uci_hydraulic.DOWNLOAD)}
+    from . import skab, uci_hydraulic
+    return {uci_hydraulic.NAME: (uci_hydraulic.UCIHydraulic, uci_hydraulic.DOWNLOAD),
+            skab.NAME: (skab.SKAB, skab.DOWNLOAD)}
 
 
 def data_dir(name):
@@ -181,8 +185,10 @@ def setup_dataset(name, directory=None, download=None, out=print):
         if missing:
             out(f"❌ The archive lacks {', '.join(missing)}; it was not unpacked.")
             return 1
-        for member in spec.members:  # only the expected flat names: nothing can land outside raw/
-            (raw / member).write_bytes(bundle.read(member))
+        for member in spec.members:  # only the pinned names (no ".."): nothing can land outside raw/
+            target = raw / member.removeprefix(spec.strip)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(bundle.read(member))
     manifest = {"dataset": name, "title": adapter.title, "url": spec.url, "file": spec.file, "size": spec.size,
                 "sha256": spec.sha256, "licence": spec.licence, "licence_url": spec.licence_url,
                 "citation": adapter.citation, "files": list(spec.members),
