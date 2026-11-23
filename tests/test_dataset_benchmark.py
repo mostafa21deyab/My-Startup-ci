@@ -226,8 +226,8 @@ def test_a_slice_over_the_real_opc_ua_path_gives_the_same_evidence_as_the_offlin
     smoke = multi_seed.network_smoke("uci-hydraulic", FIXTURE, seconds=30, workdir=tmp_path)
     assert smoke["seconds"] == 30 and smoke["channels"] == ["CycleCount", "PS2"]
     # Change-only, as the collector stores: PS2 reads 0.0 bar for several seconds of each cycle, so fewer rows.
-    assert smoke["observations"]["offline"] == smoke["observations"]["network"] > 10
-    assert smoke["same_evidence"] is True and smoke["only_offline"] == smoke["only_network"] == []
+    assert smoke["observations"]["replayed"] == smoke["observations"]["network"] > 10
+    assert smoke["same_evidence"] is True and smoke["only_replayed"] == smoke["only_network"] == []
 
 
 @contextmanager

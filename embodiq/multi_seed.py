@@ -479,7 +479,7 @@ def evaluate_dataset(name, directory=None, scorer=None, methods=tuple(METHODS), 
     say(f"Fitting on the {name} training split...")
     bands, health = fit_dataset(adapter, channels, kind, scorer if "tspulse" in methods else None)
     workdir = Path(workdir or tempfile.mkdtemp(prefix=f"embodiq-{name}-"))
-    say(f"Replaying the {name} held-out split offline...")
+    say(f"Replaying the {name} held-out split from files...")
     paths, truth, run, observations = record_source(workdir, adapter, "held-out", channels)
     try:
         say("Running the evaluators...")
@@ -505,7 +505,7 @@ def evaluate_dataset(name, directory=None, scorer=None, methods=tuple(METHODS), 
         rows.append(_row(method, sections[method], runs, channels, kind, episodes))
     require_baselines(rows)
     split = adapter.split()
-    return {"note": "Real analogue: a public dataset (hydraulic test rig) replayed offline through the data "
+    return {"note": "Real analogue: a public dataset (hydraulic test rig) replayed from files through the data "
                     "contract; not a pneumatic cell and not evidence about a real factory. Median and range across "
                     "the held-out recorded faults. Thresholds and persistence are settings, not tuned here.",
             "dataset": {"name": name, "title": adapter.title, "licence": adapter.licence,
@@ -545,10 +545,10 @@ async def _network_smoke(name, directory, seconds, workdir, say):
     types = _types(adapter, channels)
     workdir = Path(workdir or tempfile.mkdtemp(prefix=f"embodiq-{name}-smoke-"))
     workdir.mkdir(parents=True, exist_ok=True)
-    offline, network = workdir / "offline.sqlite", workdir / "network.sqlite"
-    for path in (offline, network):
+    replayed, network = workdir / "replayed.sqlite", workdir / "network.sqlite"
+    for path in (replayed, network):
         path.unlink(missing_ok=True)
-    store = Store(offline)
+    store = Store(replayed)
     collected, expected = Collected(store), []
     for sample in samples:
         collected.write(name, _endpoint(name), _namespace(name), sample.values, types, sample.time, sample.time)
@@ -598,10 +598,10 @@ async def _network_smoke(name, directory, seconds, workdir, say):
             rows = db.execute("SELECT signal, source_timestamp, value_json FROM observations").fetchall()
         return sorted((r[0], _utc(instant(r[1])), r[2]) for r in rows)
 
-    a, b = evidence(offline), evidence(network)
+    a, b = evidence(replayed), evidence(network)
     return {"dataset": name, "seconds": len(samples), "channels": list(types), "endpoint": endpoint,
-            "observations": {"offline": len(a), "network": len(b)}, "same_evidence": a == b,
-            "only_offline": [list(x) for x in sorted(set(a) - set(b))[:5]],
+            "observations": {"replayed": len(a), "network": len(b)}, "same_evidence": a == b,
+            "only_replayed": [list(x) for x in sorted(set(a) - set(b))[:5]],
             "only_network": [list(x) for x in sorted(set(b) - set(a))[:5]],
             "wall_seconds": round(time.monotonic() - started, 1),
             "note": "Compared: signal, source timestamp and value. Endpoint port and receive times differ by "
@@ -708,6 +708,6 @@ def main(args, say=print):
             say(f"Baseline wins ({name}): {line}")
         smoke = section.get("network_smoke")
         if smoke:
-            say(f"{name} network smoke test: {smoke['seconds']} s over OPC UA, same evidence as offline: "
+            say(f"{name} network smoke test: {smoke['seconds']} s over OPC UA, same evidence as the replay from files: "
                 f"{smoke['same_evidence']} ({smoke['observations']})")
     return report

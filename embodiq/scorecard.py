@@ -230,10 +230,10 @@ def recorded_fault_section(truth, deviations, kind, section_id="recorded-faults"
                      "delay_seconds": round((at(shown_at(first)) - began).total_seconds(), 3)
                      if first and not cut else None})
     false = [d for when, d in declared if not any(began <= when < ended for _, began, ended in windows)]
-    faulty = sum((min(ended, end) - max(began, start)).total_seconds() for _, began, ended in windows)
-    healthy_hours = round(((end - start).total_seconds() - faulty) / 3600, 4)
+    in_faults = sum((min(ended, end) - max(began, start)).total_seconds() for _, began, ended in windows)
+    healthy_hours = round(((end - start).total_seconds() - in_faults) / 3600, 4)
     return {"id": section_id, "title": title or f"Recorded faults ({kind}) vs deviations",
-            "note": "Real analogue (a public dataset replayed offline), not a simulated cell and not a factory. A "
+            "note": "Real analogue (a public dataset replayed from files), not a simulated cell and not a factory. A "
                     "deviation counts from when it was declared. Recorded faults of other kinds are context only.",
             "measures": [measure("Recorded faults", len(rows)),
                          measure("Hits", sum(r["result"] == "Hit" for r in rows)),

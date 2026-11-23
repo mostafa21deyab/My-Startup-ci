@@ -135,14 +135,14 @@ def main():
     from .datasets import datasets as known_datasets
     seeds.add_argument("--dataset", action="append", choices=sorted(known_datasets()),
                        help="Also benchmark on a public dataset (repeatable): fit on its training split, replay its "
-                            "held-out split offline, score each method beside its baseline against its recorded "
+                            "held-out split from files (no network), score each method beside its baseline against its recorded "
                             "faults. Needs setup-dataset once")
     seeds.add_argument("--dataset-dir", help="The dataset's unpacked files (default: data/datasets/NAME/raw of the "
                        "main checkout, or EMBODIQ_DATASETS_DIR/NAME/raw)")
     seeds.add_argument("--skip-simulator", action="store_true", help="Only the dataset sections; no simulated runs")
     seeds.add_argument("--network-smoke-seconds", type=int, default=0,
                        help="With --dataset: also send this many seconds of the held-out split over the real OPC UA "
-                            "path into the collector and compare with the offline replay (600 = 10 minutes)")
+                            "path into the collector and compare with the replay from files (600 = 10 minutes)")
     dataset_setup = commands.add_parser("setup-dataset", help="Download a public dataset once (checksum and licence "
                                         "recorded) into data/datasets/NAME of the main checkout")
     dataset_setup.add_argument("name", choices=sorted(known_datasets()))
