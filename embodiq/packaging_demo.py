@@ -443,7 +443,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                 for station, endpoint in endpoints.items()}
             await _until(lambda: accepting(broker_port), exit_event, "Mosquitto did not start; see mosquitto.log",
                          checks=[lambda: broker_process.poll() is None or "Mosquitto exited; see mosquitto.log"])
-            health = health_model(simulator)
+            health = health_model() if simulator == DEFAULT_SIMULATOR else health_model(simulator)
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
                                  investigation_config=None if live_explanation else {}, live_areas=areas(),
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(simulator),
