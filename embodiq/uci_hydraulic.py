@@ -75,6 +75,18 @@ class UCIHydraulic:
                      "second 9 of the cycle separates 73 % lag from optimal by about 36 healthy standard deviations, "
                      "more than any other channel (measured 2026-11-23)"}
 
+    methods = ("healthy-bands", "tspulse")
+    system = "a hydraulic test rig (not a pneumatic cell)"
+
+    def measured_rate(self):
+        """The files carry no timestamps: the rate is values per row over the stated 60 s cycle, per channel file."""
+        rates = {}
+        for name in self.scored["channels"]:
+            with (self.directory / f"{name}.txt").open() as file:
+                rates[name] = len(file.readline().split()) / CYCLE_SECONDS
+        return {"from": f"values per row of each channel file / {CYCLE_SECONDS} s (no timestamps in the files)",
+                "hz": rates}
+
     def __init__(self, directory):
         self.directory = Path(directory)
         profile = self.directory / "profile.txt"

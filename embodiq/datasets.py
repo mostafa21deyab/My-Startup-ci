@@ -25,7 +25,12 @@ whether it was mapped. Every result names the channel it used.
 `channels` ({name: Channel}), `assumed` (lines: what the replay assumes that the source does not state),
 `split(train_share)` (by time, never random rows), `samples(part, channels)` and `recorded_faults(part)` for one
 part of the split ("train" or "held-out"), and `scored` (the recorded-fault kind the benchmark scores, its analogue
-in our cell and the channels chosen for it, with why).
+in our cell and the channels chosen for it, with why). Also `system` (what the source is, in the report's labels),
+`methods` (the benchmark's methods on it, `multi_seed.METHODS`) and `measured_rate()` (the sample rate measured from
+the files, beside the documented one). Optional: `method_channels` ({method: channels it uses}), `rules()` (rule
+baselines fitted on the training split), `series()` (what the early warning forecasts, `early_warning.Series`),
+`gap_seconds` / `period_seconds` (a silence longer than this is a collection gap, not healthy time) and
+`early_hours` (alarms this long before out of spec are also counted on their own line).
 
 ## Files
 
@@ -87,8 +92,9 @@ class Download:
 
 def datasets():
     """name -> (adapter class, Download)."""
-    from . import uci_hydraulic
-    return {uci_hydraulic.NAME: (uci_hydraulic.UCIHydraulic, uci_hydraulic.DOWNLOAD)}
+    from . import metropt3, uci_hydraulic
+    return {uci_hydraulic.NAME: (uci_hydraulic.UCIHydraulic, uci_hydraulic.DOWNLOAD),
+            metropt3.NAME: (metropt3.MetroPT3, metropt3.DOWNLOAD)}
 
 
 def data_dir(name):

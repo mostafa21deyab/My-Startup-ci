@@ -173,6 +173,18 @@ class Evaluator:
             self.store.advance(self.model[0], rows[-1]["id"], state)
         return len(rows)
 
+    def judge(self, state, machine, row, value):
+        """(signal, value, band) to judge this report against, or None when it is not judged. Here: a banded
+        signal's number while its machine is judged, against its fitted band. A rule baseline
+        (`embodiq.rule_baselines`) computes its own value and band from the reports so far instead."""
+        source, signal = row["source"], row["signal"]
+        if (source, signal) not in self.signals or type(value) not in (int, float):
+            return None
+        if not self.condition.judged(machine):
+            return None  # stopped or faulted: not judged
+        band = self.bands.get((source, signal, self.condition.value(machine, row["source_timestamp"])))
+        return None if band is None else (signal, value, band)
+
     def _judge(self, row, state):
         source, signal = row["source"], row["signal"]
         usable = row["status_code"] is not None and row["status_code"] >> 30 == 0
@@ -180,13 +192,10 @@ class Evaluator:
         machine = state["machines"].setdefault(source, {"running": None, "fault": None, "speed": None})
         if self.condition.note(machine, signal, value, row["source_timestamp"]):
             return
-        if (source, signal) not in self.signals or type(value) not in (int, float):
+        judged = self.judge(state, machine, row, value)
+        if judged is None:
             return
-        if not self.condition.judged(machine):
-            return  # stopped or faulted: not judged
-        band = self.bands.get((source, signal, self.condition.value(machine, row["source_timestamp"])))
-        if band is None:
-            return
+        signal, value, band = judged
         track = state["signals"].setdefault(f"{source}\t{signal}", {"out": 0, "back": 0, "first": None,
                                                                      "returned": None, "open": None,
                                                                      "payload": None})
