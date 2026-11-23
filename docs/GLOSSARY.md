@@ -112,6 +112,13 @@ _Avoid_: Resolution
 **Incident resolution**:
 An explicit team decision to close operational follow-up, with an actor and outcome note. Resolution is independent of observed recovery.
 
+**CMMS**:
+The plant's own maintenance management system, such as SAP PM or Maximo, holding work orders, spare parts and repair history. It stays the system of record for maintenance work; Embodiq connects to it and never replaces it.
+_Avoid_: Maintenance module
+
+**Work order**:
+A CMMS record of maintenance work to be done on an asset, with its status from request to completion. It belongs to the CMMS; Embodiq keeps none of its own.
+
 **Recorded import**:
 Evidence already present when a dataset is attached to the workspace. It remains historical context rather than a new live alert.
 
@@ -192,7 +199,7 @@ _Avoid_: Search result, default answer
 Static configuration that names each component a known cause can hit and where to find it on the machine, such as "fitting P1-F2, behind guard door 2". It is the same whatever fault occurs.
 
 **Confirmed cause**:
-The physical cause or causes, and the fix, that a named member of the response team recorded after the machine was checked or fixed. It is a human record and may differ from the likely causes; incident resolution does not require one. A mistaken one is corrected by a new linked record, never overwritten. It is kept in the team workflow store, which holds only human work; case memory and any training learn only from these records, never from AI-made text.
+The physical cause or causes, and the fix, that a named member of the response team recorded after the machine was checked or fixed. It is a human record and may differ from the likely causes; incident resolution does not require one. A mistaken one is corrected by a new linked record, never overwritten. Case memory and any training learn only from these records, never from AI-made text.
 _Avoid_: Diagnosis, label, ground truth
 
 **Case**:
@@ -216,12 +223,22 @@ _Avoid_: Diagnosis history, learned labels
 What a data source states really went wrong, where, when it began and when it was repaired, such as a maintenance report's "air leak, 28 Feb" in a public dataset. It is ground truth for scoring, kept apart from observations, hidden while incidents are handled and read only afterwards. It is never evidence a model may see.
 _Avoid_: Label (unqualified), confirmed cause
 
+**Out of spec**:
+The condition of a part once it crosses a stated limit for its kind, such as a valve whose switch-off delay exceeds 2.5 times its catalog value. It is recorded-fault truth, not an inference; a part can be out of spec for a long time before the machine stops.
+_Avoid_: Faulty, worn out
+
+**Not detectable**:
+A recorded fault that none of the available signals or tests could show, such as an internal leak too small for any running sensor. It is counted apart from missed warnings, with the sensor or test that would show it.
+
+**Leak-down test**:
+A check at an idle time that shuts off a station's air and times how fast its pressure falls; a faster fall means a bigger leak. Its readings are observations like any other.
+
 **Injected fault**:
 The recorded fault of a simulated run: the fault the simulated packaging cell was scripted to produce. It is the experiment's ground truth, hidden while the incident is handled and used only to score Embodiq afterwards.
 _Avoid_: Confirmed cause
 
 **Fault scenario**:
-A scripted, repeatable sequence of injected faults that the simulated packaging cell plays, such as "air leak, then valve sticking twice". The presenter picks one before a run; no fault is injected by hand during it.
+The starting point a simulated run plays from: each part's starting age, the injected faults and when they begin, and operating conditions such as line speed or lubrication. The presenter picks one before a run; how fast a part then wears follows from its use, not from the scenario, and no fault is injected by hand during the run.
 
 **Scorecard**:
 The page shown only after a simulated run ends that scores each injected fault against what Embodiq showed: incident episodes, deviations, likely causes, early warnings and case matches, each beside its simple baseline. It holds measured values only, with no pass marks, and is not evidence about a real machine.
