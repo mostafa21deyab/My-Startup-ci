@@ -158,7 +158,7 @@ BAR, MM, DM3 = 1e5, 1e-3, 1e-8  # Pa, m, m³/(s·Pa) per dm³/(s·bar)
 RT = R * T0
 A_IN, A_OUT, A_VOL = _v("alpha_charging"), _v("alpha_discharging"), _v("alpha_volume")
 M_DEFAULT, R_LIN = _v("subsonic_index_default"), _v("laminar_ratio")
-NORMAL_LITRE = RHO0 * 1e-3  # kg of air in one litre at ISO 6358 reference conditions (20 °C, 100 kPa)
+REFERENCE_LITRE = RHO0 * 1e-3  # kg of air in one litre at ISO 6358 reference conditions (20 °C, 100 kPa)
 
 
 # --- ISO 6358 elements -----------------------------------------------------------------------------------------
@@ -174,7 +174,7 @@ def _flow(p1, p2, C, b, m):
     return C * RHO0 * p1 * phi
 
 
-def _down(p1, q, C, b, m):
+def _outlet_pressure(p1, q, C, b, m):
     """Downstream pressure at which an element passes q from p1; None when q is above its choked flow."""
     qmax = C * RHO0 * p1
     if q > qmax:
@@ -190,7 +190,7 @@ def series(*elements, p1=7 * BAR):
     def end(q):
         p = p1
         for C, b, m in elements:
-            p = _down(p, q, C, b, m)
+            p = _outlet_pressure(p, q, C, b, m)
             if p is None:
                 return -1.0
         return p
@@ -225,14 +225,14 @@ def _element(C_dm3, b, m=M_DEFAULT):
 def _vflow(p1, p2, C, b, m):
     """Signed ISO 6358 mass flow from node 1 to node 2 (arrays), and the element's conductance dq/dΔp where the flow
     is linear (near equal pressures; 0 elsewhere), for the linearly implicit pressure step."""
-    up, down = np.maximum(p1, p2), np.minimum(p1, p2)
-    r = down / up
+    high, low = np.maximum(p1, p2), np.minimum(p1, p2)
+    r = low / high
     x = (np.minimum(r, R_LIN) - b) / (1 - b)
     phi = np.where(r <= b, 1.0, np.clip(1 - x * x, 0.0, None) ** m)
     linear = r > R_LIN
     phi = np.where(linear, phi * (1 - r) / (1 - R_LIN), phi)
     conductance = np.where(linear, C * RHO0 * (1 - ((R_LIN - b) / (1 - b)) ** 2) ** m / (1 - R_LIN), 0.0)
-    return np.sign(p1 - p2) * C * RHO0 * up * phi, conductance
+    return np.sign(p1 - p2) * C * RHO0 * high * phi, conductance
 
 
 # --- The cylinder cycle, many at once ----------------------------------------------------------------------------
@@ -478,7 +478,7 @@ def commission(units, supply_bar):
                                          (out["extend"][part], unit["target_ms"][0], B)):
                 reads = -np.log(np.nan_to_num((times + operate) * 1e3, nan=1e6))  # rises as the needle opens
                 pair.append(min(full, float(np.exp(np.interp(-math.log(target), reads, np.log(tried))))))
-            air = float(np.interp(math.log(pair[1]), np.log(B), out["used"][part])) / NORMAL_LITRE
+            air = float(np.interp(math.log(pair[1]), np.log(B), out["used"][part])) / REFERENCE_LITRE
             chosen.append((pair, air))
         picks = [(np.minimum(pair[0] * REFINE, full), np.minimum(pair[1] * REFINE, full)) for pair, _ in chosen]
     return [dict(unit, meter_out=tuple(pair), air_per_cycle_nl=air,
@@ -562,7 +562,7 @@ def _inlet(header_abs, flow):
     if flow <= 0:
         return header_abs
     C, b, m = SUPPLY_LINE
-    return _down(header_abs, min(flow, C * RHO0 * header_abs), C, b, m)
+    return _outlet_pressure(header_abs, min(flow, C * RHO0 * header_abs), C, b, m)
 
 
 def play(scenario, seed=None, run_seconds=DEFAULT_RUN_SECONDS):
@@ -628,9 +628,9 @@ def play(scenario, seed=None, run_seconds=DEFAULT_RUN_SECONDS):
                 if index:
                     cycles_done = speed[index] * steps["step_hours"] * 60
                     counts[name] += cycles_done
-                    used[name] += cycles_done * float(out["used"][i]) / NORMAL_LITRE
+                    used[name] += cycles_done * float(out["used"][i]) / REFERENCE_LITRE
                     demand += float(out["used"][i]) * speed[index] / 60
-                flow = float(out["mean_flow"][i]) / NORMAL_LITRE * 60 * (1 + noise.normal(0, _v("flow_noise") / 100))
+                flow = float(out["mean_flow"][i]) / REFERENCE_LITRE * 60 * (1 + noise.normal(0, _v("flow_noise") / 100))
                 inlet = _bar_g(_inlet(P_ATM + header[index] * BAR, float(out["flow"][i])))
                 report.update(ValveCommand=bool(out["command"][i]), ExtendedSensor=bool(out["extended"][i]),
                               RetractedSensor=bool(out["retracted"][i]), StrokeTime=round(min(extend, 9999.0), 1),
