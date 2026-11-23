@@ -25,7 +25,7 @@ import json
 import math
 from pathlib import Path
 
-from .baseline import SPEED, Monitor as _Monitor, banded_signals, healthy_bands
+from .baseline import SPEED, Condition, Monitor as _Monitor, banded_signals, healthy_bands
 from .fault_scenarios import load_scenario
 from .inferences import InferenceStore, latest_inference
 from .model_files import Unavailable as _Unavailable, Weights
@@ -138,34 +138,50 @@ def _windows(history):
 
 
 def _band_index(bands):
-    return {(b["source"], b["signal"], b["line_speed"]): b for b in bands["bands"]}
+    condition = Condition(bands["model"])
+    return {(b["source"], b["signal"], condition.key(b)): b for b in bands["bands"]}
 
 
-def calibrate(scorer, bands, seeds=CALIBRATION_SEEDS):
-    """source -> mode -> the highest error of that mode on any scored sample of the healthy runs."""
-    index, scored, scenario = _band_index(bands), channels(), load_scenario("healthy")
+def calibrate_on(scorer, bands, scored, stretches):
+    """source -> mode -> the highest error of that mode on any scored sample of the healthy stretches. `scored` is
+    source -> its signals; each stretch is (source, [(report, condition value), ...]) of one unbroken healthy run,
+    so no window spans a fault."""
+    index = _band_index(bands)
     limits = {source: [0.0] * len(MODES) for source in scored}
-    for seed in seeds:
-        histories, windows = {source: [] for source in scored}, {source: [] for source in scored}
-        for sample in play(scenario, seed):
-            for station, report in sample["stations"].items():
-                source = STATIONS[station]["source"]
-                if source not in scored or report.get("Running") is not True or report.get("FaultCode"):
-                    continue
-                z = _z(source, report, report.get(SPEED), index, scored[source])
-                if z is not None:
-                    histories[source].append(z)
-                    windows[source].extend(_windows(histories[source]) or [])
-        for source, items in windows.items():
-            for error in scorer.errors(items):
-                limits[source] = [max(a, b) for a, b in zip(limits[source], error)]
+    for source, samples in stretches:
+        history, windows = [], []
+        for report, condition in samples:
+            z = _z(source, report, condition, index, scored[source])
+            if z is not None:
+                history.append(z)
+                windows.extend(_windows(history) or [])
+        for error in scorer.errors(windows) if windows else ():
+            limits[source] = [max(a, b) for a, b in zip(limits[source], error)]
     return {source: dict(zip(MODES, (round(v, 6) for v in values))) for source, values in limits.items()}
 
 
-class Health:
-    """A scorer, the bands it normalizes with, and its healthy limits: everything one health score needs."""
+def calibrate(scorer, bands, seeds=CALIBRATION_SEEDS):
+    """source -> mode -> the highest error of that mode on any scored sample of the simulated healthy runs."""
+    scored, scenario = channels(), load_scenario("healthy")
+    stretches = []
+    for seed in seeds:
+        runs = {source: [] for source in scored}
+        for sample in play(scenario, seed):
+            for station, report in sample["stations"].items():
+                source = STATIONS[station]["source"]
+                if source in scored and report.get("Running") is True and not report.get("FaultCode"):
+                    runs[source].append((report, report.get(SPEED)))
+        stretches += list(runs.items())
+    return calibrate_on(scorer, bands, scored, stretches)
 
-    def __init__(self, scorer, bands=None, limits=None):
+
+class Health:
+    """A scorer, the bands it normalizes with, and its healthy limits: everything one health score needs. By
+    default the simulated packaging cell's: its stations' banded signals (`channels`), bands and calibration
+    seeds. A public dataset (#66) passes its own `scored` signals (source -> signals), bands, limits (`calibrate_on`)
+    and a line saying what they were calibrated on."""
+
+    def __init__(self, scorer, bands=None, limits=None, scored=None, calibration=CALIBRATION_SEEDS):
         self.scorer, self.bands = scorer, bands or healthy_bands()
         self.limits = limits or calibrate(scorer, self.bands)
         zero = [f"{source} {mode}" for source, modes in self.limits.items() for mode, limit in modes.items()
@@ -173,10 +189,12 @@ class Health:
         if zero:  # its errors could not be scaled: refuse visibly rather than score them as 0
             raise Unavailable(f"TSPulse healthy limit is 0 for {', '.join(zero)} (no healthy run moved it); refit "
                               f"the limits: {SETUP}")
-        self.channels = channels()
+        self.channels = scored or channels()
+        self.units = {(b["source"], b["signal"]): b["unit"] for b in self.bands["bands"]}
+        self.condition = Condition(self.bands["model"])
         params = {"scorer": {"id": scorer.id, "version": scorer.version}, "method": METHOD,
                   "bands_version": self.bands["model"]["version"], "context": CONTEXT, "patch": PATCH,
-                  "warmup": WARMUP, "persist": PERSIST, "modes": MODES, "calibration_seeds": CALIBRATION_SEEDS,
+                  "warmup": WARMUP, "persist": PERSIST, "modes": MODES, "calibration_seeds": calibration,
                   "signals": self.channels, "limits": self.limits}
         version = hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()[:12]
         self.model = {"id": MODEL_ID, "version": version, "title": f"TSPulse health score · {scorer.title}",
@@ -237,20 +255,18 @@ class Sampler:
         state["pending"]["last"] = [row["id"], row["received_at"]]
         usable = row["status_code"] is not None and row["status_code"] >> 30 == 0
         value = json.loads(row["value_json"]) if usable else None
-        signal = row["signal"]
-        if signal in ("Running", "FaultCode", SPEED):
-            state[{"Running": "running", "FaultCode": "fault", SPEED: "speed"}[signal]] = value
-        else:
-            state["last"][signal] = value
+        if not self.health.condition.note(state, row["signal"], value, row["source_timestamp"]):
+            state["last"][row["signal"]] = value
         return done
 
     def complete(self):
         """Close the pending sample. Returns it with its windows when it was scored-ready, else None."""
         state, pending = self.state, self.state["pending"]
         state["pending"] = None
-        if pending is None or state["running"] is not True or state["fault"] not in (0, None):
+        if pending is None or not self.health.condition.judged(state):
             return None
-        z = _z(self.source, state["last"], state["speed"], self.index, self.health.channels[self.source])
+        condition = self.health.condition.value(state, pending["key"])
+        z = _z(self.source, state["last"], condition, self.index, self.health.channels[self.source])
         if z is None:
             return None
         state["history"].append(z)
@@ -306,7 +322,7 @@ class HealthEvaluator:
         score, c, mode = result
         signal = self.health.channels[source][c]
         (first_id, first_at), (last_id, last_at) = sample["first"], sample["last"]
-        unit = banded_signals()[(source, signal)]
+        unit = self.health.units[(source, signal)]
         payload = {"score": round(score, 3), "limit": 1, "mode": mode, "signal": signal, "unit": unit,
                    "value": sample["values"][signal], "line_speed": sample["speed"], "last_observation_id": last_id}
         scored = self.store.open(KIND, self.model, source, sample["endpoint"], signal, first_at, first_id, payload)

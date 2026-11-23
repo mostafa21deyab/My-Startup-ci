@@ -208,30 +208,41 @@ def play(scenario, seed=None, run_seconds=DEFAULT_RUN_SECONDS):
 
 
 @asynccontextmanager
-async def station_server(endpoint, station, initial):
-    """One station's OPC UA server, starting with the `initial` report. Clients cannot write its variables."""
-    spec = STATIONS[station]
+async def signal_server(endpoint, title, namespace_uri, signals, initial, object_id=None):
+    """An OPC UA server with one read-only variable per signal ({name: VariantType}), starting with the `initial`
+    values: a packaging-cell station, or a public dataset replayed over the network (`multi_seed.network_smoke`)."""
     server = Server()
     await server.init()
     server.set_endpoint(endpoint)
-    server.set_server_name(f"Embodiq simulated packaging cell · {spec['name']}")
+    server.set_server_name(title)
     server.set_security_policy([ua.SecurityPolicyType.NoSecurity])
     server.set_identity_tokens([ua.AnonymousIdentityToken])
-    namespace = await server.register_namespace(NAMESPACE.format(station=station))
-    machine = await server.nodes.objects.add_object(ua.NodeId(station, namespace), spec["name"])
+    namespace = await server.register_namespace(namespace_uri)
+    machine = await server.nodes.objects.add_object(ua.NodeId(object_id or "machine", namespace), title)
     nodes = {}
-    for name, (kind, _) in spec["signals"].items():
+    for name, kind in signals.items():
         nodes[name] = await machine.add_variable(ua.NodeId(name, namespace), name, ua.Variant(initial[name], kind))
         # Do not call set_writable(): internal updates need no client write permission.
     async with server:
         yield nodes
 
 
-async def write_sample(nodes, report, source_time, server_time):
+@asynccontextmanager
+async def station_server(endpoint, station, initial):
+    """One station's OPC UA server, starting with the `initial` report. Clients cannot write its variables."""
+    spec = STATIONS[station]
+    async with signal_server(endpoint, f"Embodiq simulated packaging cell · {spec['name']}",
+                             NAMESPACE.format(station=station),
+                             {name: kind for name, (kind, _) in spec["signals"].items()}, initial,
+                             object_id=station) as nodes:
+        yield nodes
+
+
+async def write_sample(nodes, report, source_time, server_time, types=None):
     """Write one station's report. The source timestamp is the station's own (simulated, fast) machine clock;
     Embodiq orders evidence by its own receive time, never by this claim."""
     for name, value in report.items():
-        await nodes[name].write_value(ua.DataValue(ua.Variant(value, SIGNAL_TYPES[name]),
+        await nodes[name].write_value(ua.DataValue(ua.Variant(value, (types or SIGNAL_TYPES)[name]),
                                                    SourceTimestamp=source_time, ServerTimestamp=server_time))
 
 

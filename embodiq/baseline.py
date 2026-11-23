@@ -14,6 +14,11 @@ judged. `Monitor` judges new observations on a server thread; it resumes from it
 
 #50 (TSPulse, `embodiq.tspulse`) writes the same "deviation" kind under model id "tspulse", so the tile, incident
 and scorecard read both the same way (`deviation_view`).
+
+Bands fitted for a public dataset (#66, `multi_seed.evaluate_dataset`) can key on another operating condition and
+skip the Running gate when the source reports no running state (`Condition`): for a cyclic rig such as UCI
+Hydraulic the condition is the second within the machine cycle (`cycle_second`, the source-clock seconds since its
+`CycleCount` last changed), as a line speed is for the packaging cell.
 """
 
 from collections import defaultdict
@@ -34,6 +39,8 @@ TITLE = "Healthy baseline · median ± 3·MAD bands"
 K, PERSIST, MAD_SCALE = 3, 3, 1.4826
 FIT_SEEDS = tuple(range(1, 13))  # healthy runs to fit from; the demo plays seed 45, never fitted
 SPEED = "LineSpeed"
+CYCLE = "CycleCount"
+LINE_SPEED, CYCLE_SECOND = "line_speed", "cycle_second"  # what a band is keyed by, beside source and signal
 DECIMALS = {"ms": 1, "bar": 3}
 
 
@@ -43,8 +50,11 @@ def banded_signals():
             for name, (kind, unit) in spec["signals"].items() if kind.name == "Double" and name != SPEED}
 
 
-def fit(rows, units, k=K, persist=PERSIST):
-    """Bands from healthy (source, signal, line_speed, value) rows. A group with no spread (MAD 0) gets no band."""
+def fit(rows, units, k=K, persist=PERSIST, condition=LINE_SPEED, gate="running", title=TITLE):
+    """Bands from healthy (source, signal, condition value, value) rows. A group with no spread (MAD 0) gets no
+    band. `condition` names what the third value is (LINE_SPEED or CYCLE_SECOND); `gate` "running" judges a report
+    only while its machine reports Running with no fault code, None judges every report (a source with no running
+    state)."""
     groups = defaultdict(list)
     for source, signal, speed, value in rows:
         groups[(source, signal, speed)].append(value)
@@ -54,14 +64,51 @@ def fit(rows, units, k=K, persist=PERSIST):
         mad = median(abs(value - middle) for value in values) * MAD_SCALE
         if mad <= 0:
             continue
-        bands.append({"source": source, "signal": signal, "unit": units[(source, signal)], "line_speed": speed,
+        bands.append({"source": source, "signal": signal, "unit": units[(source, signal)], condition: speed,
                       "median": round(middle, 4), "mad": round(mad, 4), "low": round(middle - k * mad, 4),
                       "high": round(middle + k * mad, 4), "samples": len(values)})
-    params = {"method": "median ± k·MAD per line speed", "k": k, "persist": persist, "mad_scale": MAD_SCALE,
+    per = "line speed" if condition == LINE_SPEED else "second of the machine cycle"
+    params = {"method": f"median ± k·MAD per {per}", "k": k, "persist": persist, "mad_scale": MAD_SCALE,
               "bands": bands}
+    extra = {}
+    if (condition, gate) != (LINE_SPEED, "running"):  # the packaging cell's bands keep their version
+        extra = {"condition": condition, "gate": gate}
+        params |= extra
     version = hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()[:12]
-    return {"model": {"id": MODEL_ID, "version": version, "title": TITLE, "k": k, "persist": persist,
-                      "mad_scale": MAD_SCALE}, "bands": bands}
+    return {"model": {"id": MODEL_ID, "version": version, "title": title, "k": k, "persist": persist,
+                      "mad_scale": MAD_SCALE, **extra}, "bands": bands}
+
+
+class Condition:
+    """How a baseline reads its machines' state from their reports: which reports it judges (the gate) and the
+    operating condition its bands are keyed by. The machine state is a plain dict, so a consumer can store it."""
+
+    def __init__(self, model):
+        self.kind, self.gate = model.get("condition", LINE_SPEED), model.get("gate", "running")
+
+    def key(self, band):
+        return band[self.kind]
+
+    def note(self, machine, signal, value, source_time):
+        """Take a state report (Running, FaultCode, LineSpeed, or CycleCount when keyed by cycle second). Returns
+        whether it was one."""
+        if signal in ("Running", "FaultCode", SPEED):
+            machine[{"Running": "running", "FaultCode": "fault", SPEED: "speed"}[signal]] = value
+            return True
+        if signal == CYCLE and self.kind == CYCLE_SECOND:
+            machine["cycle_start"] = source_time
+            return True
+        return False
+
+    def judged(self, machine):
+        return self.gate is None or (machine.get("running") is True and machine.get("fault") in (0, None))
+
+    def value(self, machine, source_time):
+        """The machine's condition for a report at `source_time`: its line speed, or the second within its cycle."""
+        if self.kind == LINE_SPEED:
+            return machine.get("speed")
+        start, now = instant(machine.get("cycle_start")), instant(source_time)
+        return int((now - start).total_seconds()) if start and now else None
 
 
 def simulated_healthy(seeds=FIT_SEEDS):
@@ -96,7 +143,8 @@ class Evaluator:
         self.evidence_path, self.baseline = evidence_path, baseline
         model = baseline["model"]
         self.model, self.persist = (model["id"], model["version"]), model["persist"]
-        self.bands = {(b["source"], b["signal"], b["line_speed"]): b for b in baseline["bands"]}
+        self.condition = Condition(model)
+        self.bands = {(b["source"], b["signal"], self.condition.key(b)): b for b in baseline["bands"]}
         self.signals = {(b["source"], b["signal"]) for b in baseline["bands"]}
         self.store = InferenceStore(inference_path)
         self.store.register_model(model["id"], model["version"], "deviation", model["title"], baseline)
@@ -114,8 +162,9 @@ class Evaluator:
         with closing(connect_readonly(self.evidence_path)) as db:
             if not has_table(db, "observations"):
                 return 0
-            rows = db.execute("SELECT id, source, endpoint, signal, value_json, status_code, received_at "
-                              "FROM observations WHERE id > ? ORDER BY id LIMIT ?", (cursor, limit)).fetchall()
+            rows = db.execute("SELECT id, source, endpoint, signal, value_json, status_code, source_timestamp, "
+                              "received_at FROM observations WHERE id > ? ORDER BY id LIMIT ?",
+                              (cursor, limit)).fetchall()
         if not rows:
             return 0
         with self.store.transaction():
@@ -129,14 +178,13 @@ class Evaluator:
         usable = row["status_code"] is not None and row["status_code"] >> 30 == 0
         value = json.loads(row["value_json"]) if usable else None
         machine = state["machines"].setdefault(source, {"running": None, "fault": None, "speed": None})
-        if signal in ("Running", "FaultCode", SPEED):
-            machine[{"Running": "running", "FaultCode": "fault", SPEED: "speed"}[signal]] = value
+        if self.condition.note(machine, signal, value, row["source_timestamp"]):
             return
         if (source, signal) not in self.signals or type(value) not in (int, float):
             return
-        if machine["running"] is not True or machine["fault"] not in (0, None):
+        if not self.condition.judged(machine):
             return  # stopped or faulted: not judged
-        band = self.bands.get((source, signal, machine["speed"]))
+        band = self.bands.get((source, signal, self.condition.value(machine, row["source_timestamp"])))
         if band is None:
             return
         track = state["signals"].setdefault(f"{source}\t{signal}", {"out": 0, "back": 0, "first": None,

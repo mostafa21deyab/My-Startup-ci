@@ -11,6 +11,11 @@ incidents are handled.
   the run stopped is never recorded), with the wall time and machine hours it began. `params` keeps the full
   scenario entry, so causes added later need no schema change. With a fault reset, `repaired_at` and
   `repaired_machine_hours` say when maintenance fixed it (both empty if it was never repaired in the run).
+- `recorded_faults` (#66): what a public dataset states really went wrong in a replayed part of it, in the data
+  contract's shape (`embodiq.datasets`): kind, where, began, out of spec, stop and repair times on the source clock
+  (None when the source does not say), and the source's own params. An injected fault is the simulator's kind of
+  recorded fault; a replay run's scenario names the dataset and part instead of a fault scenario. They are written
+  before the replay and stay hidden, like injected faults, until the run ends.
 """
 
 from contextlib import closing
@@ -18,7 +23,7 @@ import json
 import sqlite3
 
 from .fault_scenarios import known_cause_name
-from .store import connect_readonly, utc_now
+from .store import connect_readonly, has_table, utc_now
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -28,6 +33,10 @@ CREATE TABLE IF NOT EXISTS injected_faults (
     run_id INTEGER NOT NULL REFERENCES runs(id), fault_id TEXT NOT NULL, cause TEXT NOT NULL,
     station TEXT NOT NULL, component TEXT NOT NULL, onset_hours REAL NOT NULL, began_at TEXT NOT NULL,
     began_machine_hours REAL NOT NULL, params_json TEXT NOT NULL, repaired_at TEXT, repaired_machine_hours REAL,
+    PRIMARY KEY (run_id, fault_id));
+CREATE TABLE IF NOT EXISTS recorded_faults (
+    run_id INTEGER NOT NULL REFERENCES runs(id), fault_id TEXT NOT NULL, kind TEXT NOT NULL, location TEXT NOT NULL,
+    began_at TEXT NOT NULL, out_of_spec_at TEXT, stop_at TEXT, repaired_at TEXT, params_json TEXT NOT NULL,
     PRIMARY KEY (run_id, fault_id));
 """
 
@@ -76,6 +85,16 @@ class TruthStore:
                             "WHERE run_id=? AND fault_id=? AND repaired_at IS NULL",
                             (self.clock(), machine_hours, run_id, fault_id))
 
+    def record_fault(self, run_id, fault):
+        """A recorded fault of a replayed source (the data contract's dict: id, kind, where, began_at, and optional
+        out_of_spec_at, stop_at, repaired_at, params)."""
+        with self.db:
+            self.db.execute(
+                "INSERT INTO recorded_faults (run_id, fault_id, kind, location, began_at, out_of_spec_at, stop_at, "
+                "repaired_at, params_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (run_id, fault["id"], fault["kind"], fault["where"], fault["began_at"], fault.get("out_of_spec_at"),
+                 fault.get("stop_at"), fault.get("repaired_at"), json.dumps(fault.get("params") or {})))
+
     def end_run(self, run_id):
         with self.db:
             self.db.execute("UPDATE runs SET ended_at=? WHERE id=? AND ended_at IS NULL", (self.clock(), run_id))
@@ -92,6 +111,8 @@ def read_run(path, run_id=None):
             raise RunStillLive("The run has not ended; injected faults stay hidden")
         faults = db.execute("SELECT * FROM injected_faults WHERE run_id=? ORDER BY began_machine_hours, fault_id",
                             (run["id"],)).fetchall()
+        recorded = db.execute("SELECT * FROM recorded_faults WHERE run_id=? ORDER BY began_at, fault_id",
+                              (run["id"],)).fetchall() if has_table(db, "recorded_faults") else []
     return {"id": run["id"], "scenario": json.loads(run["scenario_json"]), "seed": run["seed"],
             "run_seconds": run["run_seconds"], "compression": run["compression"], "started_at": run["started_at"],
             "machine_start": run["machine_start"], "ended_at": run["ended_at"],
@@ -100,4 +121,8 @@ def read_run(path, run_id=None):
                                  "onset_hours": f["onset_hours"], "began_at": f["began_at"],
                                  "began_machine_hours": f["began_machine_hours"], "repaired_at": f["repaired_at"],
                                  "repaired_machine_hours": f["repaired_machine_hours"],
-                                 "params": json.loads(f["params_json"])} for f in faults]}
+                                 "params": json.loads(f["params_json"])} for f in faults],
+            "recorded_faults": [{"id": f["fault_id"], "kind": f["kind"], "where": f["location"],
+                                 "began_at": f["began_at"], "out_of_spec_at": f["out_of_spec_at"],
+                                 "stop_at": f["stop_at"], "repaired_at": f["repaired_at"],
+                                 "params": json.loads(f["params_json"])} for f in recorded]}

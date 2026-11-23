@@ -17,7 +17,7 @@ function and append it to `SECTIONS`. The page renders any section from this sha
 opened for each injected fault, so later layers score the same incident episode.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import cached_property
 from html import escape
 from pathlib import Path
@@ -202,6 +202,50 @@ def baseline_section(model_id, section_id, title):
                 "rows": rows}
 
     return section
+
+
+def recorded_fault_section(truth, deviations, kind, section_id="recorded-faults", title=None):
+    """One deviation method against the recorded faults of one kind in a replayed public dataset (#66), read after
+    the run ended (`truth.read_run`). Times are the replay clock's.
+    - Hit: a deviation declared inside the fault (from it began until it was repaired, or the run's end); the delay
+      is seconds from its start to the first one declared.
+    - Miss: none declared inside it.
+    - Not scored: a fault the time split cut (it began before this part, or went on after it), counted apart.
+    - False deviation: declared outside every recorded fault of this kind. Healthy hours: run time outside them.
+    Recorded faults of other kinds (other components) are context: a deviation they cause counts as false here."""
+    start = at(truth["machine_start"])
+    end = start + timedelta(seconds=truth["run_seconds"])
+    faults = [f for f in truth["recorded_faults"] if f["kind"] == kind]
+    windows = [(f, at(f["began_at"]), at(f["repaired_at"]) if f["repaired_at"] else end) for f in faults]
+    declared = sorted(((at(shown_at(d)), d) for d in deviations), key=lambda item: item[0])
+    rows = []
+    for fault, began, ended in windows:
+        first = next((d for when, d in declared if began <= when < ended), None)
+        cut = bool(fault["params"].get("clipped"))
+        rows.append({"fault": fault["id"], "where": fault["where"], "began_at": fault["began_at"],
+                     "repaired_at": fault["repaired_at"], "scored": not cut,
+                     "result": "Not scored (cut by the split)" if cut else "Hit" if first else "Miss",
+                     "deviation_at": shown_at(first) if first else None,
+                     "deviation_signal": first["subject"] if first else None,
+                     "delay_seconds": round((at(shown_at(first)) - began).total_seconds(), 3)
+                     if first and not cut else None})
+    false = [d for when, d in declared if not any(began <= when < ended for _, began, ended in windows)]
+    faulty = sum((min(ended, end) - max(began, start)).total_seconds() for _, began, ended in windows)
+    healthy_hours = round(((end - start).total_seconds() - faulty) / 3600, 4)
+    return {"id": section_id, "title": title or f"Recorded faults ({kind}) vs deviations",
+            "note": "Real analogue (a public dataset replayed offline), not a simulated cell and not a factory. A "
+                    "deviation counts from when it was declared. Recorded faults of other kinds are context only.",
+            "measures": [measure("Recorded faults", len(rows)),
+                         measure("Hits", sum(r["result"] == "Hit" for r in rows)),
+                         measure("Misses", sum(r["result"] == "Miss" for r in rows)),
+                         measure("Not scored (cut by the split)", sum(not r["scored"] for r in rows)),
+                         measure("False deviations", len(false)), measure("Healthy hours", healthy_hours, "h"),
+                         measure("Deviation channels", sorted({d["subject"] for d in deviations}))],
+            "columns": [column("fault", "Recorded fault"), column("where", "Component"),
+                        column("began_at", "Began at", "time"), column("result", "Result"),
+                        column("deviation_signal", "Signal"), column("deviation_at", "Deviation at", "time"),
+                        column("delay_seconds", "Delay", "s")],
+            "rows": rows}
 
 
 def likely_causes_section(run):
