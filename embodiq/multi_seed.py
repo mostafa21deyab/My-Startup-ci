@@ -13,7 +13,7 @@ measure the median and the spread (lowest to highest) across seeds.
    the whole replay at once gives what reading it live gives, without processing lag.
    - Lead time counts from when a deviation was declared (could be shown); the lead from its first report outside
      healthy is kept beside it (`first_report_lead_hours`) to show what that difference is.
-   - On healthy seeds every deviation and every early warning is a false alarm (no fault was injected).
+   - On healthy seeds every deviation and every early warning is a false positive (no fault was injected).
 2. Case memory vs its baseline rule: calibrated and measured on generated incidents with several generation seeds.
 3. Likely causes vs the nearest-centroid baseline: trained on generated incidents with several seeds (smaller than
    the shipped model, so faster), measured on each seed's held-out incidents.
@@ -237,7 +237,7 @@ def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, healt
             "lead_hours": _faults(legacy_story, method), "first_report_lead_hours": _faults(
                 legacy_story, method, "first_report_lead_hours"),
             "false_deviations_story": spread([s[method]["false_deviations"] for s in legacy_story]),
-            "false_alarms_healthy": spread([s[method]["deviations"] for s in healthy])}
+            "false_positives_healthy": spread([s[method]["deviations"] for s in healthy])}
     chronos_ran = any((s.get("warnings") or {}).get("chronos_ran") for s in legacy_story + healthy)
     for method in ("trend", "chronos") if chronos_ran else ("trend",):
         runs = [s for s in legacy_story if s["warnings"]]
@@ -262,7 +262,7 @@ def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, healt
     return report
 
 
-# Each method on a physics story run: (report key, model id or None for the Chronos forecaster, alarm kind, its
+# Each method on a physics story run: (report key, model id or None for the Chronos forecaster, inference kind, its
 # baseline's key). Bands and the straight-line trend are the simple baselines.
 SUDDEN = "Not scored (sudden: out of spec at the stop, ② = ③)"  # no window a warning could fall in
 PHYSICS_METHODS = (("bands", "healthy-bands", "deviation", None), ("tspulse", "tspulse", "deviation", "bands"),
@@ -281,9 +281,9 @@ def physics_story_result(run, seed, tspulse_on, forecaster):
     """One physics story run against its recorded faults (#70), read after the run ended: when each went out of
     spec (②) and stopped the cell (③), the ones no signal or test could show (not detectable, listed apart, not
     scored), and per method the scorecard's `recorded_fault_section` for each scored fault on the sources it acts
-    on: hit (an alarm inside ②→③, or ② to its repair or the run's end), its delay from ② and lead to ③ in
-    machine hours. An alarm before a part's ② on its sources is a false alarm, also counted on its own line (real
-    wear may have been seen early); every alarm in no fault's window on its sources is a false alarm."""
+    on: hit (a deviation or warning inside ②→③, or ② to its repair or the run's end), its delay from ② and lead to ③ in
+    machine hours. A deviation or warning before a part's ② on its sources is a false positive, also counted on its own line (real
+    wear may have been seen early); every deviation or warning in no fault's window on its sources is a false positive."""
     from .inferences import read_inferences
     truth = run.truth
     faults = truth["recorded_faults"]
@@ -302,16 +302,16 @@ def physics_story_result(run, seed, tspulse_on, forecaster):
         if (key == "tspulse" and not tspulse_on) or (key == "chronos" and forecaster is None):
             continue
         wanted = model_id or forecaster.id
-        alarms = [a for a in read_inferences(run.inference_path, kind=kind, limit=10 ** 7)
+        raised = [a for a in read_inferences(run.inference_path, kind=kind, limit=10 ** 7)
                   if a["model"]["id"] == wanted]
-        entry["methods"][key] = {"model_id": wanted, "baseline": baseline} | physics_method(truth, alarms, kind)
+        entry["methods"][key] = {"model_id": wanted, "baseline": baseline} | physics_method(truth, raised, kind)
     return entry
 
 
-def physics_method(truth, alarms, kind):
-    """One alarm method's alarms (deviations, or early warnings with `kind` "early_warning") against a physics run's
+def physics_method(truth, raised, kind):
+    """One method's deviations or warnings (deviations, or early warnings with `kind` "early_warning") against a physics run's
     scored recorded faults, on the sources each acts on: per fault its result, signal, delay from ② and lead to ③
-    in machine hours; the alarms, the false ones, and the false ones before a part's ② (real wear seen early)."""
+    in machine hours; the deviations or warnings, the false ones, and the false ones before a part's ② (real wear seen early)."""
     from .scorecard import affected_sources, at, deviation_sources, recorded_fault_section
     scored = [f for f in truth["recorded_faults"] if f["out_of_spec_at"] and not f["params"]["not_detectable"]]
     end = at(truth["machine_start"]) + timedelta(seconds=truth["run_seconds"])
@@ -320,7 +320,7 @@ def physics_method(truth, alarms, kind):
     for fault in scored:
         station = fault["where"].split(" · ")[0]
         sources = deviation_sources({"station": station}) if kind == "deviation" else affected_sources(station)
-        mine = [a for a in alarms if a["source"] in sources]
+        mine = [a for a in raised if a["source"] in sources]
         row = recorded_fault_section(dict(truth, recorded_faults=[fault]), mine, fault["kind"])["rows"][0]
         began, spec = at(fault["began_at"]), at(fault["out_of_spec_at"])
         stop = at(fault["stop_at"] or fault["repaired_at"]) if fault["stop_at"] or fault["repaired_at"] else end
@@ -336,13 +336,13 @@ def physics_method(truth, alarms, kind):
                                  row["delay_seconds"] * hours, 2),
                              "lead_hours": None if row.get("lead_seconds") is None else round(
                                  row["lead_seconds"] * hours, 2)}
-    return {"faults": rows, "alarms": len(alarms), "false_alarms": sum(a["id"] not in inside for a in alarms),
-            "false_alarms_before_out_of_spec": len(early - inside)}
+    return {"faults": rows, "raised": len(raised), "false_positives": sum(a["id"] not in inside for a in raised),
+            "false_positives_before_out_of_spec": len(early - inside)}
 
 
 def physics_story_summary(story):
     """Per method across the physics story seeds: hits and misses of the scored recorded faults, the spread of
-    lead to the stop per fault, false alarms; and the not-detectable recorded faults, counted apart."""
+    lead to the stop per fault, false positives; and the not-detectable recorded faults, counted apart."""
     methods = {}
     for key, _, _, baseline in PHYSICS_METHODS:
         runs = [s["methods"][key] for s in story if key in s["methods"]]
@@ -355,8 +355,8 @@ def physics_story_summary(story):
                         "sudden": sum(r["result"] == SUDDEN for r in results),
                         "lead_hours": {fid: spread([run["faults"].get(fid, {}).get("lead_hours") for run in runs])
                                        for fid in ids},
-                        "false_alarms": spread([run["false_alarms"] for run in runs]),
-                        "false_alarms_before_out_of_spec": spread([run["false_alarms_before_out_of_spec"]
+                        "false_positives": spread([run["false_positives"] for run in runs]),
+                        "false_positives_before_out_of_spec": spread([run["false_positives_before_out_of_spec"]
                                                                    for run in runs])}
     return {"label": "simulated (physics cell)", "methods": methods,
             "out_of_spec_and_stop": {str(s["seed"]): {f["id"]: [f["out_of_spec_hours"], f["stop_hours"]]
@@ -367,7 +367,7 @@ def physics_story_summary(story):
 
 
 def physics_baseline_wins(summary):
-    """Where the simple baseline beats the learned model on the physics story runs (hits, false alarms)."""
+    """Where the simple baseline beats the learned model on the physics story runs (hits, false positives)."""
     wins = []
     for key, row in summary["methods"].items():
         base = summary["methods"].get(row["baseline"]) if row["baseline"] else None
@@ -375,9 +375,9 @@ def physics_baseline_wins(summary):
             continue
         if base["hits"] > row["hits"]:
             wins.append(f"physics story hits: {row['baseline']} {base['hits']} vs {key} {row['hits']}")
-        if _better(base["false_alarms"]["median"], row["false_alarms"]["median"], False):
-            wins.append(f"physics story false alarms (median): {row['baseline']} {base['false_alarms']['median']} "
-                        f"vs {key} {row['false_alarms']['median']}")
+        if _better(base["false_positives"]["median"], row["false_positives"]["median"], False):
+            wins.append(f"physics story false positives (median): {row['baseline']} {base['false_positives']['median']} "
+                        f"vs {key} {row['false_positives']['median']}")
     return wins
 
 
@@ -633,14 +633,14 @@ def _row(method, sections, runs, channels, kind, adapter, model_id=None, spec=No
            "hit_share_ci_95": wilson(total("Hits"), episodes),
            "not_scored": total("Not scored (cut by the split)") + total("Not scored (no observations in it)"),
            "detection_delay_s": spread([r["delay_seconds"] for r in scored]),
-           "false_alarms": false, "healthy_hours": healthy,
-           "false_alarms_per_healthy_hour": round(false / healthy, 3) if healthy else None,
+           "false_positives": false, "healthy_hours": healthy,
+           "false_positives_per_healthy_hour": round(false / healthy, 3) if healthy else None,
            f"{noun.replace(' ', '_')}_channels": sorted({c for m in measures for c in m[f"{noun.capitalize()} channels"]})}
     if any("lead_seconds" in r for r in scored):
         row["lead_to_stop_s"] = spread([r.get("lead_seconds") for r in scored])
     early = [value for m in measures for label, value in m.items() if label.startswith(f"False {noun}s in the ")]
     if early:
-        row["false_alarms_before_out_of_spec"] = sum(early)
+        row["false_positives_before_out_of_spec"] = sum(early)
     return row
 
 
@@ -668,9 +668,9 @@ def _wins(base, row):
                                             row.get("lead_to_stop_s", {}).get("median"), True):
         wins.append(f"median lead to the stop: {base['method']} {base['lead_to_stop_s']['median']} s vs "
                     f"{row['method']} {row['lead_to_stop_s']['median']} s")
-    if base["false_alarms"] < row["false_alarms"]:
-        wins.append(f"false alarms: {base['method']} {base['false_alarms']} vs {row['method']} "
-                    f"{row['false_alarms']} in {row['healthy_hours']} healthy h")
+    if base["false_positives"] < row["false_positives"]:
+        wins.append(f"false positives: {base['method']} {base['false_positives']} vs {row['method']} "
+                    f"{row['false_positives']} in {row['healthy_hours']} healthy h")
     return wins
 
 
@@ -735,7 +735,7 @@ def _replay_run(part, name, methods, channels, where, scorer, forecaster, say, o
     finally:
         truth.close()
     recorded = read_run(paths["truth"], run)
-    alarms = {"deviation": read_inferences(paths["inferences"], kind="deviation", limit=10 ** 7),
+    raised = {"deviation": read_inferences(paths["inferences"], kind="deviation", limit=10 ** 7),
               "early_warning": read_inferences(paths["inferences"], kind="early_warning", limit=10 ** 7)}
     mine, sections, ids = {}, {}, {}
     for method in methods:
@@ -743,7 +743,7 @@ def _replay_run(part, name, methods, channels, where, scorer, forecaster, say, o
             continue
         spec = METHODS[method]
         ids[method] = forecaster.id if method == "chronos" else method
-        mine[method] = [a for a in alarms[spec["kind"]] if a["model"]["id"] == ids[method]]
+        mine[method] = [a for a in raised[spec["kind"]] if a["model"]["id"] == ids[method]]
         sections[method] = recorded_fault_section(recorded, mine[method], kind, f"{name}-{method}",
                                                   f"{spec['title']} · {kind}", noun=_noun(method), covered=covered,
                                                   early_hours=getattr(part, "early_hours", None))
@@ -1028,7 +1028,7 @@ def main(args, say=print):
             lead_text = f", median lead to the stop {lead['median']} s" if lead else ""
             say(f"{name} · {row['method']} on {', '.join(row['channels'])}: {row['hits']} of {row['episodes']} "
                 f"recorded faults hit (95% interval {row['hit_share_ci_95']} %), median delay {delay['median']} s "
-                f"(range {delay['low']}-{delay['high']}){lead_text}, {row['false_alarms']} false alarms in "
+                f"(range {delay['low']}-{delay['high']}){lead_text}, {row['false_positives']} false positives in "
                 f"{row['healthy_hours']} healthy h ({row['label']})")
         for line in section["baseline_wins"]:
             say(f"Baseline wins ({name}): {line}")

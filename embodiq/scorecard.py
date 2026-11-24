@@ -206,20 +206,20 @@ def baseline_section(model_id, section_id, title):
 
 def recorded_fault_section(truth, deviations, kind, section_id="recorded-faults", title=None, noun="deviation",
                            covered=None, early_hours=None):
-    """One alarm method (deviations, or early warnings with `noun` "early warning") against the recorded faults of
+    """One method (deviations, or early warnings with `noun` "early warning") against the recorded faults of
     one kind in a replayed public dataset (#66, #67), read after the run ended (`truth.read_run`). Times are the
-    replay clock's. An alarm counts from when it could be shown: a deviation when declared, a warning when opened.
+    replay clock's. A deviation or warning counts from when it could be shown: a deviation when declared, a warning when opened.
     - A fault's scored window runs from when it was out of spec (else when it began) to when it stopped the machine
       (else until it was repaired, or the run's end).
-    - Hit: an alarm inside the window; the delay is seconds from the window's start to the first one, the lead
+    - Hit: a deviation or warning inside the window; the delay is seconds from the window's start to the first one, the lead
       seconds from it to the stop (when the source states one).
     - Miss: none inside it. Not scored: a fault the time split cut (it began before this part, or went on after it),
       or, with `covered`, one with no observations in its window (the source was silent throughout).
-    - False alarm: outside every window. With `early_hours`, one in the hours before a window's start is also
-      counted on its own line (real wear may have been seen early); it stays a false alarm.
+    - False positive: outside every window. With `early_hours`, one in the hours before a window's start is also
+      counted on its own line (real wear may have been seen early); it stays a false positive.
     - Healthy hours: time with observations (`covered` (start, end) spans; default the whole run) outside every
       recorded fault of this kind (began to repaired or stop).
-    Recorded faults of other kinds (other components) are context: an alarm they cause counts as false here."""
+    Recorded faults of other kinds (other components) are context: a deviation or warning they cause counts as false here."""
     start = at(truth["machine_start"])
     end = start + timedelta(seconds=truth["run_seconds"])
     faults = [f for f in truth["recorded_faults"] if f["kind"] == kind]

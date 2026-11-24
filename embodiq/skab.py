@@ -241,7 +241,7 @@ def summary_lines(views):
         for method, r in profile["methods"].items():
             delay = f"{r['delay_seconds']:g} s after it began" if r["delay_seconds"] is not None else "no delay"
             lines.append(f"{onset} onset ({profile['experiment']}, {profile['kind']}, N = 1) · {method}: "
-                         f"{r['result']}, {delay}, first on {r['channel']}, {r['false_alarms']} false alarms in "
+                         f"{r['result']}, {delay}, first on {r['channel']}, {r['false_positives']} false positives in "
                          f"{r['healthy_seconds']} healthy s")
     board = views["leaderboard"]
     for method, row in board["ours"].items():
@@ -366,7 +366,7 @@ def _result(result, method):
     row = next((r for r in section["rows"] if fault and r["fault"] == fault["id"]), None)
     return {"role": METHODS[method]["role"], "baseline": METHODS[method]["baseline"],
             "result": row["result"] if row else None, "delay_seconds": row["delay_seconds"] if row else None,
-            "channel": row["deviation_signal"] if row else None, "false_alarms": measures["False deviations"],
+            "channel": row["deviation_signal"] if row else None, "false_positives": measures["False deviations"],
             "healthy_seconds": round(measures["Healthy hours"] * 3600),
             "deviation_channels": measures["Deviation channels"],
             **{k: v for k, v in _binary(list(_marks(result, result["deviations"][method]))).items()
@@ -390,7 +390,7 @@ def by_onset(results, methods):
 
 
 def by_onset_class(results, methods):
-    """sudden / gradual (assumed grouping) -> per method: hits of N, delays (median and range), false alarms."""
+    """sudden / gradual (assumed grouping) -> per method: hits of N, delays (median and range), false positives."""
     from .multi_seed import spread
     groups = {}
     for result in results:
@@ -407,5 +407,5 @@ def by_onset_class(results, methods):
                 out[group]["methods"][method] = {
                     "hits": sum(r["result"] == "Hit" for r in mine), "of": len(mine),
                     "delay_seconds": spread([r["delay_seconds"] for r in mine if r["result"] == "Hit"]),
-                    "false_alarms": sum(r["false_alarms"] for r in mine)}
+                    "false_positives": sum(r["false_positives"] for r in mine)}
     return out

@@ -11,7 +11,7 @@ board read them the same way); only the value judged and its band differ.
   `max_step_seconds` apart; above its healthy band (median + k·MAD of the same share on the training split, one-sided:
   an air leak makes the compressor load more, a stopped one less).
 
-Every number here is a setting, not tuned (#72 tunes at a matched false-alarm rate).
+Every number here is a setting, not tuned (#72 tunes at a matched false-positive rate).
 """
 
 import hashlib

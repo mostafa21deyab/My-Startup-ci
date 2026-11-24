@@ -156,7 +156,7 @@ def main():
     seeds.add_argument("--fair", action="store_true",
                        help="Only the fair setup (#72): each model as its docs say it works best (Chronos history "
                             "sweep at every size set up, TSPulse with 512 points and the vendor AD pipeline) "
-                            "beside every simple baseline, every threshold tuned to one rate of false alarms on held-out "
+                            "beside every simple baseline, every threshold tuned to one rate of false positives on held-out "
                             "healthy time; on the --dataset sections and, with --simulator physics, the physics cell")
     seeds.add_argument("--report", action="store_true",
                        help="The one report (#73): the fair setup on every --dataset and on the physics cell (Track "

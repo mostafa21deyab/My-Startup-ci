@@ -32,7 +32,7 @@ Optional (#67, MetroPT-3): `system` (what the source is, in the report's labels)
 on it, `multi_seed.METHODS`), `measured_rate()` (the sample rate measured from the files, beside the documented
 one), `method_channels` ({method: channels it uses}), `rules()` (rule baselines fitted on the training split),
 `series()` (what the early warning forecasts, `early_warning.Series`), `gap_seconds` / `period_seconds` (a silence
-longer than this is a collection gap, not healthy time) and `early_hours` (alarms this long before out of spec are
+longer than this is a collection gap, not healthy time) and `early_hours` (deviations or warnings this long before out of spec are
 also counted on their own line).
 
 ## Files

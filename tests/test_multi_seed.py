@@ -38,7 +38,7 @@ def test_the_report_has_every_seed_and_the_median_and_spread_of_each_comparison(
             if fault["lead_hours"] is not None:
                 assert fault["first_report_lead_hours"] >= fault["lead_hours"]
         summary = streams["summary"]["deviations"][method]
-        assert summary["false_alarms_healthy"]["values"] == [healthy[method]["deviations"]]  # all false: no fault
+        assert summary["false_positives_healthy"]["values"] == [healthy[method]["deviations"]]  # all false: no fault
         assert summary["lead_hours"]["A1"]["values"] == [faults["A1"]["lead_hours"]]
     warnings = streams["summary"]["early_warning"]
     assert set(warnings) == {"trend", "chronos"} and set(warnings["trend"]["lead_hours"]) <= {"A1", "C1", "D1"}

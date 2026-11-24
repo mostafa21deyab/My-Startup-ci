@@ -77,7 +77,7 @@ def rows(report):
     return {row["method"]: row for row in report["rows"]}
 
 
-def test_each_onset_profile_is_reported_per_method_with_its_delay_false_alarms_and_channel(tmp_path):
+def test_each_onset_profile_is_reported_per_method_with_its_delay_false_positives_and_channel(tmp_path):
     report = evaluate_dataset("skab", skab_files(tmp_path / "data"), scorer=FakeScorer(), workdir=tmp_path / "run")
     assert "real analogue" in report["note"].lower() and "water" in report["note"]
     by_onset = report["by_onset"]
@@ -95,7 +95,7 @@ def test_each_onset_profile_is_reported_per_method_with_its_delay_false_alarms_a
     # Linear: 0.207 g at row 454 is the first value above 0.20645; declared at row 456: 6 s.
     assert bands_linear["result"] == "Hit" and bands_linear["delay_seconds"] == 6.0
     for result in (bands_sharp, bands_linear):
-        assert result["channel"] == "Accelerometer1RMS" and result["false_alarms"] == 0
+        assert result["channel"] == "Accelerometer1RMS" and result["false_positives"] == 0
         assert result["healthy_seconds"] == 110  # held-out rows 400-449 and 540-599
     # Pooled rows: N = 2 recorded faults, median delay 4 s (2 and 6), each number labelled, channels named.
     bands = rows(report)["healthy-bands"]

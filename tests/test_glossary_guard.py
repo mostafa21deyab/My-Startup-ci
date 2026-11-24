@@ -116,18 +116,26 @@ def texts():
             yield f"{path.relative_to(ROOT)}:{line}", text
 
 
+def plural(term):
+    """A regex for the term and its plural ("alarm", "alarms"; "anomaly", "anomalies"), as whole words."""
+    word = re.escape(term)
+    if term.endswith("y"):
+        return rf"\b(?:{word}|{re.escape(term[:-1])}ies)\b"
+    return rf"\b{word}(?:s|es)?\b"
+
+
 def hits():
     avoided, defined = terms()
     blank = re.compile(r"\b(" + "|".join(re.escape(d) for d in sorted(defined, key=len, reverse=True)) + r")\b")
     for where, text in texts():
         words = split(text)
         for term in avoided:
-            if not re.search(rf"\b{re.escape(term)}\b", words):
+            if not re.search(plural(term), words):
                 continue
             rest = words
             for allowed in ALLOWED.get(term, ()):
                 rest = re.sub(allowed, " ", rest)
-            left = re.search(rf".{{0,40}}\b{re.escape(term)}\b.{{0,40}}", blank.sub(" ", rest))
+            left = re.search(rf".{{0,40}}{plural(term)}.{{0,40}}", blank.sub(" ", rest))
             if left:
                 yield f"{where}: {term!r} in {left.group()!r}"
 
@@ -148,3 +156,9 @@ def test_the_guard_catches_an_avoided_term_in_an_identifier():
     avoided, _ = terms()
     assert "root cause" in avoided and re.search(r"\broot cause\b", split("rootCause_score"))
     assert not re.search(r"\bdown\b", split("downstream"))  # a word inside a larger word never counts
+
+
+def test_the_guard_catches_an_avoided_term_in_its_plural():
+    # Review T3: "false alarms" reached the report while the guard matched only "alarm".
+    assert re.search(plural("alarm"), split("false_alarms_per_hour")) and re.search(plural("anomaly"), "anomalies")
+    assert not re.search(plural("alarm"), "alarmist")

@@ -92,7 +92,7 @@ def test_each_method_is_scored_beside_its_baseline_on_the_held_out_split_with_kn
         assert (row["hits"], row["misses"]) == (1, 0)
         assert row["detection_delay_s"] | {"values": None} == {"median": 11.0, "low": 11.0, "high": 11.0, "n": 1,
                                                                 "missing": 0, "values": None}
-        assert row["false_alarms"] == 0 and row["false_alarms_per_healthy_hour"] == 0.0
+        assert row["false_positives"] == 0 and row["false_positives_per_healthy_hour"] == 0.0
         assert row["deviation_channels"] == ["PS2"]
 
 
@@ -161,7 +161,7 @@ def test_no_model_input_changes_when_only_the_held_out_recorded_faults_change(tm
     assert seen["a"] == seen["b"]
     assert first["fitted"] == second["fitted"]
     assert rows(first)["healthy-bands"]["hits"] != rows(second)["healthy-bands"]["hits"] or \
-        rows(first)["healthy-bands"]["false_alarms"] != rows(second)["healthy-bands"]["false_alarms"]
+        rows(first)["healthy-bands"]["false_positives"] != rows(second)["healthy-bands"]["false_positives"]
 
 
 def test_the_time_split_keeps_held_out_cycles_out_of_fitting_and_calibration(tmp_path):

@@ -82,7 +82,7 @@ def test_each_method_beside_its_baselines_on_the_hand_built_leak_with_known_answ
         # Only the fourth window has observations; the other three reports are not scored, not misses.
         assert (row["episodes"], row["not_scored"], row["hits"], row["misses"]) == (1, 3, 1, 0), method
         # 13 h of held-out rows, 4.5 h of them inside the window; the months without rows are not healthy time.
-        assert row["healthy_hours"] == 8.5 and row["false_alarms"] == 0 and row["false_alarms_per_healthy_hour"] == 0
+        assert row["healthy_hours"] == 8.5 and row["false_positives"] == 0 and row["false_positives_per_healthy_hour"] == 0
         assert row["hit_share_ci_95"][1] == 100.0 and row["hit_share_ci_95"][0] < 25  # one event: a wide interval
         assert row["lead_to_stop_s"]["n"] == 1
     # Below 7 bar from 16:40 (1 bar/h from 9.0), every row from 16:41:12 (odd rows 0.02 higher): 3rd report.

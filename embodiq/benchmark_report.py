@@ -41,7 +41,7 @@ from pathlib import Path
 import tempfile
 
 from . import fair_setup
-from .fair_setup import SETTINGS, alarms, family_of, healthy_mask
+from .fair_setup import SETTINGS, raised, family_of, healthy_mask
 from .multi_seed import spread
 
 NOTE = ("Simulation and public analogues only: the simulated physics cell and public datasets replayed from files. "
@@ -171,9 +171,9 @@ def physics_track(forecasters=(), likely_causes=None, run_seconds=60, workdir=No
     for fair_row in fair["rows"]:
         method, theta = fair_row["method"], thresholds[fair_row["method"]]["value"]
         rules = fair_setup._rules(method)
-        story = [stop_episode_section(r["truth"], alarms(r["tracks"][method], theta, method, *rules), _kind(method))
+        story = [stop_episode_section(r["truth"], raised(r["tracks"][method], theta, method, *rules), _kind(method))
                  for r in runs["story"]]
-        healthy = [(len(alarms(r["tracks"][method], theta, method, *rules)),
+        healthy = [(len(raised(r["tracks"][method], theta, method, *rules)),
                     fair_setup._as_tuned(r["tracks"][method], healthy_mask(r["truth"], None), theta, method))
                    for r in runs["healthy"]]
         rows.append(pooled_row(method, fair_row["title"], fair_row["role"], label, story, healthy, hours,
@@ -307,11 +307,11 @@ def dataset_track(name, directory=None, scorer=None, forecasters=(), workdir=Non
             row.update(title=TODAY_TITLES[method], role="baseline" if method == "trend" else "learned",
                        family="forecast", gate="cause-table", cause_table=False,
                        groups=dataset_groups(sections, tests),
-                       false_alarms_counted_as_tuned={"count": sum(_renewed(f[method], r["truth"])
+                       false_positives_counted_as_tuned={"count": sum(_renewed(f[method], r["truth"])
                                                                    for r, f in zip(tests, found))})
             hours = row["healthy_hours"]
-            row["false_alarms_counted_as_tuned"]["per_healthy_hour"] = round(
-                row["false_alarms_counted_as_tuned"]["count"] / hours, 4) if hours else None
+            row["false_positives_counted_as_tuned"]["per_healthy_hour"] = round(
+                row["false_positives_counted_as_tuned"]["count"] / hours, 4) if hours else None
             gate.setdefault("today", {})[method] = row
     return {"label": "real analogue", "track": name, "fair": fair, "rows": rows,
             "gate": gate_section(name, rows, gate, False, forecaster) if gate else None}
@@ -325,11 +325,11 @@ def compare(row):
         return {"hits": row["hits"], "of": row["stops"], "false_rate": row["false_per_healthy_hour"],
                 "lead": row["lead_to_stop"]["median"], "delay": row["delay"]["median"],
                 "early": row["false_before_out_of_spec"]}
-    counted = row.get("false_alarms_counted_as_tuned") or {}
+    counted = row.get("false_positives_counted_as_tuned") or {}
     return {"hits": row["hits"], "of": row["episodes"],
-            "false_rate": counted.get("per_healthy_hour", row.get("false_alarms_per_healthy_hour")),
+            "false_rate": counted.get("per_healthy_hour", row.get("false_positives_per_healthy_hour")),
             "lead": (row.get("lead_to_stop") or {}).get("median"), "delay": row["detection_delay"]["median"],
-            "early": row.get("false_alarms_before_out_of_spec")}
+            "early": row.get("false_positives_before_out_of_spec")}
 
 
 def decided_by(mine, other):
@@ -565,7 +565,7 @@ def _track_section(name, track):
             "note": note + " Thresholds tuned to one false-warning rate on validation healthy time only.",
             "measures": [measure("Methods", len(rows)),
                          measure("Target false warnings per healthy h (setting)",
-                                 SETTINGS["target_false_alarms_per_healthy_hour"])],
+                                 SETTINGS["target_false_positives_per_healthy_hour"])],
             "columns": columns, "rows": rows}
 
 
