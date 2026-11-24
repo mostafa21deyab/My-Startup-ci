@@ -349,6 +349,15 @@ def forecaster():
     return chronos
 
 
+# The spec's decision gate: a learned model is kept only where it beats its simple baseline on real data; else the
+# simple rule ships. In the benchmark report (`evaluate-seeds --report`, #73 and the owner-decisions rerun) TSPulse
+# was not kept on any track and Chronos only on MetroPT-3 with thin evidence (2 of 4 stops), so the simple rules
+# lead and the learned models are shown beside them, labelled.
+LEADS = ("the simple rules lead (healthy bands for deviations, the straight-line trend for early warnings); TSPulse "
+         "and Chronos are shown beside them as comparisons, because the benchmark report did not keep them over "
+         "their simple baselines (Chronos only with thin evidence on one real dataset)")
+
+
 def warning_options(simulator, budget=None):
     """The early warning the dashboard runs: the signal-only gate (owner Q7), its levels tuned to the false-warning
     budget on the simulator's held-out healthy seeds (cached), said with what they are."""
@@ -357,6 +366,7 @@ def warning_options(simulator, budget=None):
     levels = tuned_levels(simulator, chronos, budget=budget or BUDGET_PER_HOUR,
                           log=lambda message: print(message, flush=True))
     print(f"Early warning: {levels_text(levels)}.", flush=True)
+    print(f"Which method leads: {LEADS}", flush=True)
     return {"forecaster": chronos, "levels": {m: levels[m] for m in ("trend", "chronos") if m in levels}}
 
 
