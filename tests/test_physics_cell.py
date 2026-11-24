@@ -171,6 +171,7 @@ def test_the_physics_cell_refuses_fault_scenarios_until_wear_and_faults_exist():
 
 def test_the_equations_and_every_parameter_with_its_source_are_documented():
     doc = (Path(__file__).resolve().parent.parent / "docs" / "physics-cell.md").read_text()
+    doc = doc[doc.index("## 8. Parameter table"):doc.index("## 9.")]  # §10 holds the wear table (#70)
     rows = {m[0]: m[1:] for m in re.findall(r"^\| `(\w+)` \| ([^|]+) \| ([^|]*) \| (\w+) \| ([^|]+) \|$", doc, re.M)}
     assert set(rows) == set(PHYSICS.PARAMETERS)
     for name, parameter in PHYSICS.PARAMETERS.items():

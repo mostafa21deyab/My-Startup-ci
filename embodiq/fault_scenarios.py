@@ -18,6 +18,11 @@ stays latched to the end of the run.
 
 An injected fault is the experiment's ground truth. The scenario and the faults are never written to evidence or
 to the workflow store; the demo records them in the separate truth store (`embodiq.truth`) for the scorecard.
+
+Everything above is the first simulator's format (`embodiq.packaging`), unchanged. The physics cell (#70) reads a
+scenario with `"format": "physics"` instead: each wearing part's starting age, events that begin at an hour, and
+operating conditions; no ramp and no severity (`embodiq.physics_faults`, docs/physics-cell.md §10). Built in:
+`physics-story`.
 """
 
 import json

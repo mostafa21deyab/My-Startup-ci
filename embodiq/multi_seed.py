@@ -312,12 +312,12 @@ def physics_story_result(run, seed, tspulse_on, forecaster):
             row = recorded_fault_section(dict(truth, recorded_faults=[fault]), mine, fault["kind"])["rows"][0]
             began, spec = at(fault["began_at"]), at(fault["out_of_spec_at"])
             stop = at(fault["stop_at"] or fault["repaired_at"]) if fault["stop_at"] or fault["repaired_at"] else end
-            for alarm in mine:
-                when = at(alarm["payload"].get("declared_at") or alarm["started_at"])
+            for shown in mine:
+                when = at(shown["payload"].get("declared_at") or shown["started_at"])
                 if spec <= when < stop:
-                    inside.add(alarm["id"])
+                    inside.add(shown["id"])
                 elif began <= when < spec:
-                    early.add(alarm["id"])
+                    early.add(shown["id"])
             rows[fault["id"]] = {"result": row["result"], "signal": row["deviation_signal"],
                                  "delay_hours": None if row["delay_seconds"] is None else round(
                                      row["delay_seconds"] * hours, 2),

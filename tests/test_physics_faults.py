@@ -12,8 +12,14 @@ from the code's own output:
   10× a new one, and adds only ≈ 0.00075 bar/min to the whole-cell decay of a 270 L receiver.
 """
 
-from embodiq.fault_scenarios import parse_scenario
+import re
+from pathlib import Path
+
+import pytest
+
+from embodiq.fault_scenarios import ScenarioError, load_scenario, parse_scenario
 from embodiq.leak_check import truth_shown
+from embodiq.physics_faults import UNLISTED, WEAR
 from embodiq.simulators import simulator
 
 PHYSICS = simulator("physics")
@@ -86,6 +92,47 @@ def test_starting_ages_and_drawn_lives_live_only_in_the_recorded_faults_which_ke
     # The leak check that guards every live page and API knows these fields and the unlisted faults' ids.
     for shown in (repr({"starting_age": 2.1}), repr({"life_multiplier": 1.1}), "out_of_spec_at", "U5 began"):
         assert truth_shown(shown, scenario)
+
+
+def wear_rows(text):
+    return {m[0]: m[1:] for m in re.findall(r"^\| `(\w+)` \| ([^|]+) \| ([^|]*) \| (\w+) \| ([^|]+) \|$", text, re.M)}
+
+
+def test_every_wear_parameter_cites_a_source_or_says_assumed_in_the_code_the_cell_doc_and_the_research_note():
+    root = Path(__file__).resolve().parent.parent
+    doc = (root / "docs" / "physics-cell.md").read_text()
+    cell = wear_rows(doc[doc.index("## 10. Wear and faults"):doc.index("## 11.")])
+    note = (root / "docs" / "research" / "2026-11-23-unlisted-faults-and-usage-wear.md").read_text()
+    research = wear_rows(note[note.index("Addendum 2026-11-24: wear parameters"):])
+    for rows in (cell, research):
+        assert set(rows) == set(WEAR)
+        for name, parameter in WEAR.items():
+            value = parameter["value"]
+            shown = " / ".join(f"{v:g}" if isinstance(v, float) else str(v) for v in value) if isinstance(
+                value, tuple) else (f"{value:g}" if isinstance(value, float) else str(value))
+            assert rows[name][0].strip() == shown and rows[name][2] == parameter["status"]
+            assert parameter["status"] in {"claim", "paper", "derived", "assumed", "unverified"}
+            assert parameter["source"].strip()
+
+
+def test_no_fault_speed_or_ramp_in_a_physics_scenario_and_legacy_scenarios_keep_their_simulator():
+    # A physics fault has a state (a starting age) or an event hour, never a speed or a ramp.
+    for field in ("ramp_hours", "severity", "rate", "onset_hours"):
+        with pytest.raises(ScenarioError, match="Unknown fields"):
+            physics([{"id": "C1", "kind": "C", "station": "pusher", "component": "g", "starting_age": 0.5,
+                      field: 1}])
+    with pytest.raises(ScenarioError, match="begins_hours"):  # a wearing part has no begin hour
+        physics([{"id": "C1", "kind": "C", "station": "pusher", "component": "g", "begins_hours": 2}])
+    with pytest.raises(ScenarioError, match="starting_age"):  # an event has no starting age
+        physics([{"id": "U1", "kind": "U1", "station": "pusher", "component": "n", "starting_age": 0.5,
+                  "begins_hours": 2}])
+    # Legacy scenarios still load in their own format and play on the old simulator only.
+    legacy = load_scenario("full-story")
+    assert "format" not in legacy and legacy["faults"][0]["ramp_hours"] == 8
+    with pytest.raises(ValueError, match="legacy simulator"):
+        next(PHYSICS.play(legacy))
+    story = load_scenario("physics-story")
+    assert story["format"] == "physics" and {f["kind"] for f in story["faults"]} >= set(UNLISTED)
 
 
 def leak_tests(samples, station):

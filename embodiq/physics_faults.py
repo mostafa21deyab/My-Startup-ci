@@ -212,7 +212,7 @@ def _fault(fault, ids, hours):
         raise PhysicsScenarioError("Each injected fault must be an object")
     kind = FAULT_KINDS.get(fault.get("kind"))
     if kind is None:
-        raise PhysicsScenarioError(f"Unknown fault kind {fault.get('kind')!r}; playable: {', '.join(FAULT_KINDS)}")
+        raise PhysicsScenarioError(f"Not a fault kind: {fault.get('kind')!r}; playable: {', '.join(FAULT_KINDS)}")
     allowed = COMMON_FAULT_FIELDS | FAULT_FIELDS[fault["kind"]]
     if extra := set(fault) - allowed:
         raise PhysicsScenarioError(f"Unknown fields for fault kind {fault['kind']}: {', '.join(sorted(extra))}")
