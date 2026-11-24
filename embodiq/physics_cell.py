@@ -1204,21 +1204,23 @@ class _Run:
             capacity, leak = self.air(state)
             return {"compressor_capacity": capacity, "header_leak_dm3_s_bar": round(leak / DM3, 4)}
         physical = self.physical(f["station"], state)
-        out = {"damage": round(D, 4)} if not wear.is_event(f["spec"]) else {}
+        out = {"damage": round(float(D), 4)} if not wear.is_event(f["spec"]) else {}
         if f["kind"] == "C":
-            out["friction_factor"] = round(physical["friction"], 3)
+            out["friction_factor"] = round(float(physical["friction"]), 3)
         elif f["kind"] in ("A", "U5"):
             key = "bypass" if f["kind"] == "U5" else "leakA" if f["spec"]["line"] == "cap" else "leakB"
-            out["leak_dm3_h_anr"] = round(physical[key] / DM3 * 3600 * (wear.v("leak_test_pressure") + 1.01325), 2)
+            anr = 3600 * (wear.v("leak_test_pressure") + 1.01325)  # dm³/h ANR at the ISO test pressure
+            out["leak_dm3_h_anr"] = round(float(physical[key]) / DM3 * anr, 2)
         elif f["kind"] == "E":
-            out["off_time_after_24h_rest"] = wear.valve_delay_factor(D, 24 * 3600)
+            delay = wear.valve_delay_factor(D, 24 * 3600)
+            out["off_time_after_24h_rest"] = None if delay is None else round(delay, 3)  # × catalog; None: stuck
         elif f["kind"] == "U2":
             p1 = P_ATM + _v("header_set_point") * BAR
             q = wear.v("filter_reference_flow") / 60 * REFERENCE_LITRE
             out["filter_drop_mpa"] = round((p1 - _outlet_pressure(p1, min(q, physical["filter"] * RHO0 * p1 * 0.999),
                                                                   physical["filter"], LEAK_B, LEAK_M)) / 1e6, 4)
         elif f["kind"] == "B":
-            out.update(dead=physical["dead"]) if f["spec"]["mode"] == "dead" else out.update(
+            out.update(dead=bool(physical["dead"])) if f["spec"]["mode"] == "dead" else out.update(
                 shift_mm=f["spec"]["shift_mm"])
         elif f["kind"] == "U1":
             out["opening_factor"] = f["spec"]["opening"]
@@ -1237,6 +1239,121 @@ def play(scenario, seed=None, run_seconds=DEFAULT_RUN_SECONDS):
     `onsets` and `repairs` stay empty (they carry the legacy cell's injected faults). Starting ages, drawn lives and
     the physical quantities never appear in a sample; `recorded_faults` gives them, for the truth store only."""
     yield from _Run(scenario, seed, run_seconds).samples()
+
+
+# Published signals a fault's signature is judged on: every Double a real cell reports, except the line speed (a
+# setting), the position at a random moment of the cycle and the receiver (its pressure-switch sawtooth shifts with
+# any change in demand without saying anything on its own).
+SIGNATURE_SKIP = {"LineSpeed", "Position", "ReceiverPressure"}
+
+
+def _floors():
+    """The smallest scatter each signal can have, from its sensor and PLC noise (derived from PARAMETERS/WEAR)."""
+    pressure, hold = _v("pressure_noise"), wear.v("leak_test_hold") / 60
+    cell = (P_ATM + _v("unload_pressure") * BAR) / BAR * wear.v("receiver_temperature_drift") / T0 / wear.v(
+        "cell_test_hold")
+    return {"StrokeTime": _v("plc_scan") / math.sqrt(12), "RetractStrokeTime": _v("plc_scan") / math.sqrt(12),
+            "InletPressure": pressure, "HeaderPressure": pressure, "AirFlow": 0.05,
+            "LeakDownExtended": pressure * math.sqrt(2) / hold, "LeakDownRetracted": pressure * math.sqrt(2) / hold,
+            "LeakDownRate": cell}
+
+
+def _live(sample):
+    return sample["stations"]["infeed"]["PackMLState"] != PACKML["Aborted"]
+
+
+def _scatter(twin, station, signal, floor):
+    """Healthy scatter of one signal in the no-fault twin, per state (running at each line speed, or idle): the
+    median absolute deviation as a standard deviation, never below the signal's noise floor."""
+    groups = {}
+    for sample in twin:
+        if _live(sample):
+            report = sample["stations"][station]
+            key = (report.get("Running", True), sample["stations"]["infeed"]["LineSpeed"])
+            groups.setdefault(key, []).append(report[signal])
+    out = {}
+    for key, values in groups.items():
+        middle = float(np.median(values))
+        mad = float(np.median(np.abs(np.array(values) - middle))) * 1.4826
+        out[key] = max(mad, floor if signal != "AirFlow" else max(floor, 0.01 * abs(middle)))
+    return out
+
+
+def _shown_by(faulted, twin, start, end):
+    """Signals on which the faulted run moved from its no-fault twin by more than the detection scatter (WEAR
+    `detection_scatter`) between samples `start` and `end` (exclusive), while both ran or idled (not stopped)."""
+    floors, limit, shown = _floors(), wear.v("detection_scatter"), {}
+    for station, spec in STATIONS.items():
+        for signal, (kind, _) in spec["signals"].items():
+            if kind != D or signal in SIGNATURE_SKIP:
+                continue
+            scatter = _scatter(twin, station, signal, floors[signal])
+            for f, t in zip(faulted[start:end], twin[start:end]):
+                if not (_live(f) and _live(t)):
+                    continue
+                report = t["stations"][station]
+                key = (report.get("Running", True), t["stations"]["infeed"]["LineSpeed"])
+                change = f["stations"][station][signal] - report[signal]
+                times = abs(change) / scatter.get(key, floors[signal])
+                name = f"{spec['source']}/{signal}"
+                if times >= limit and times > shown.get(name, {}).get("times_scatter", 0):
+                    shown[name] = {"change": round(change, 4), "times_scatter": round(times, 1),
+                                   "machine_hours": f["machine_hours"]}
+    return shown
+
+
+def recorded_faults(scenario, seed=None, run_seconds=DEFAULT_RUN_SECONDS):
+    """The recorded faults of a physics run, for the truth store only (never a model input). One dict per injected
+    fault that began in the run, in the data contract's spirit (`embodiq.datasets`) with machine hours:
+    id, kind, listed (a known cause A-E) or not (an unlisted fault), where, began_hours, out_of_spec_hours (②, the
+    part's limit; 0 with `params.out_of_spec_before_run` when it was past it at the start), stop_hours (③, the PLC
+    stop it caused; sudden faults have ② = ③), repaired_hours, and params: the starting age and this unit's drawn
+    life, the conditions it wore under, the physical quantities at each mark.
+    `shown_by`: the published signals and tests on which the run moved beyond healthy scatter from its no-fault
+    twin (the same scenario and seed without this fault) from ② up to ③ or the run's end: the fault's physical
+    signature. Out of spec in the run, shown by nothing and no stop: `not_detectable`, with `would_show` (the sensor
+    or test that would)."""
+    run = _Run(scenario, seed, run_seconds)
+    samples = list(run.samples())
+    hours = run.hours
+    out = []
+    for fid, f in run.faults.items():
+        truth, spec = run.truth[fid], f["spec"]
+        marks = truth["marks"]
+        if "began" not in marks:
+            continue
+        at = {mark: (hours[index] if mark in marks else None) for mark, index in
+              ((m, marks.get(m)) for m in ("began", "out_of_spec", "stop", "repaired"))}
+        given = run.stations.get(f["station"], {})
+        params = {"name": wear.FAULT_KINDS[f["kind"]]["name"],
+                  "quantity": {mark: value for mark, value in truth["quantity"].items()}}
+        params.update({k: v for k, v in spec.items() if k not in ("id", "kind", "station", "component")})
+        if not wear.is_event(spec):
+            params.update(life_multiplier=round(f["life"], 4), weibull_shape=wear.v("weibull_shape"),
+                          out_of_spec_before_run=spec["starting_age"] >= 1.0)
+            if f["kind"] != "U2":
+                params["reference_life_cycles"] = round(wear.reference_life(f["kind"]))
+            else:
+                params["reference_life_nl"] = round(run.filter_life[f["station"]])
+        if f["station"] != "air-line":
+            params["conditions"] = {"lubrication": given.get("lubrication", "factory grease"),
+                                    "temperature_c": given.get("temperature_c", 20.0),
+                                    "load_kg": round(run.load[f["station"]], 3)}
+        shown, sudden = {}, at["out_of_spec"] is not None and at["out_of_spec"] == at["stop"]
+        if at["out_of_spec"] is not None and not sudden:
+            twin_scenario = dict(scenario, faults=[g for g in scenario["faults"] if g["id"] != fid])
+            twin = list(_Run(twin_scenario, seed, run_seconds).samples())
+            end = marks["stop"] if "stop" in marks else marks.get("repaired", len(samples))
+            shown = _shown_by(samples, twin, marks["out_of_spec"], end)
+        record = {"id": fid, "kind": f["kind"], "listed": f["kind"] in wear.KNOWN_CAUSES,
+                  "station": f["station"], "component": spec["component"],
+                  "where": f"{f['station']} · {spec['component']}", "began_hours": at["began"],
+                  "out_of_spec_hours": at["out_of_spec"], "stop_hours": at["stop"], "repaired_hours": at["repaired"],
+                  "sudden": sudden, "shown_by": shown,
+                  "not_detectable": at["out_of_spec"] is not None and at["stop"] is None and not shown,
+                  "would_show": wear.FAULT_KINDS[f["kind"]]["would_show"], "params": params}
+        out.append(record)
+    return out
 
 
 @asynccontextmanager

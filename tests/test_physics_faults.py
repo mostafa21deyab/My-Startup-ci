@@ -51,6 +51,39 @@ def test_the_same_wear_fault_under_heavier_use_wears_faster_no_typed_in_speed():
     assert max(s["stations"]["pusher"]["StrokeTime"] for s in heavy if s["machine_hours"] < stop_heavy) < 1000
 
 
+STORY = [{"id": "C1", "kind": "C", "station": "pusher", "component": "guide P1-G1", "starting_age": 2.1},
+         {"id": "E1", "kind": "E", "station": "sealer", "component": "valve S1-V1", "starting_age": 1.2},
+         {"id": "U5", "kind": "U5", "station": "sealer", "component": "piston seal S1-K1", "starting_age": 0.9},
+         {"id": "U1", "kind": "U1", "station": "sealer", "component": "flow control S1-F2", "begins_hours": 30,
+          "direction": "retract", "opening": 0.1}]
+
+
+def test_starting_ages_and_drawn_lives_live_only_in_the_recorded_faults_which_keep_out_of_spec_and_stop():
+    scenario = physics(STORY, pack_mass_kg=5.0, stations={"pusher": {"lubrication": "washed out"}})
+    samples = list(PHYSICS.play(scenario))
+    text = repr(samples)
+    for word in ("starting_age", "life", "damage", "friction_factor", "leak_dm3", "out_of_spec_before_run"):
+        assert word not in text  # never in a sample: not the stations' reports, not the marks
+    assert all(set(m) == {"id", "mark"} for s in samples for m in s["marks"])
+    recorded = {f["id"]: f for f in PHYSICS.recorded_faults(scenario)}
+    c1, e1, u5, u1 = recorded["C1"], recorded["E1"], recorded["U5"], recorded["U1"]
+    # The truth keeps each part's starting age and its own drawn life (Weibull, KANG β), and the use behind it.
+    assert c1["params"]["starting_age"] == 2.1 and c1["params"]["life_multiplier"] > 0
+    assert c1["params"]["conditions"] == {"lubrication": "washed out", "temperature_c": 20.0, "load_kg": 5.5}
+    assert c1["kind"] == "C" and c1["listed"] and not u1["listed"] and not u5["listed"]
+    # ② out of spec and ③ stop: C1 was past its limit before the run began and stopped the pusher in it.
+    stop_hour = first_stop(samples)
+    assert c1["out_of_spec_hours"] == 0 and c1["params"]["out_of_spec_before_run"] is True
+    assert c1["stop_hours"] == stop_hour
+    assert c1["shown_by"] and "pusher-sim/StrokeTime" in c1["shown_by"]  # the stroke slowed before the stop
+    # U1 is sudden: out of spec at its step, which came while the cell stood stopped (no reset): no stop of its own.
+    assert u1["began_hours"] == u1["out_of_spec_hours"] == 30.0 and u1["stop_hours"] is None
+    assert u5["out_of_spec_hours"] is None and u5["params"]["starting_age"] == 0.9  # not yet at its limit
+    # A failure none of the signals or tests shows is "not detectable", with the sensor or test that would.
+    assert e1["not_detectable"] is True and "off-time after a rest" in e1["would_show"]
+    assert c1["not_detectable"] is False
+
+
 def leak_tests(samples, station):
     """The leak-down readings a run published (one per test: at the start and at each break)."""
     seen = []
