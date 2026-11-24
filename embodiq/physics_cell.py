@@ -2,8 +2,8 @@
 
 It sits beside the first simulator (`embodiq.packaging`, now selectable as "legacy" through `embodiq.simulators`)
 and has the same `play(scenario, seed, run_seconds)` sample stream, the same stations, sources and OPC UA layout,
-so the demo, collector, evidence store, bands, TSPulse and early warning take it unchanged. It runs healthy only
-here; wear and injected faults are #70.
+so the demo, collector, evidence store, bands, TSPulse and early warning take it unchanged. Wear, injected faults,
+breaks and leak-down tests (#70): `embodiq.physics_faults` and docs/physics-cell.md §9-11.
 
 Equations, parameters and sources: `docs/physics-cell.md` (committed before any model ran on this simulator).
 Every parameter in `PARAMETERS` names its source or says "assumed". In short, per pneumatic station:
