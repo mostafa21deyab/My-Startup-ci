@@ -903,9 +903,9 @@ def _replay(where, part, channels, scales, numeric, scorer, forecasters, cost, c
             "series": series is not None, "evidence": paths["evidence"], "part": part}
 
 
-def _as_tuned(tracks, mask, theta, method):
+def counted_as_tuned(tracks, mask, theta, method):
     """False positives on a test run's healthy time, counted as the tuning counts them (renewals included)."""
-    return sum(_counted(t, theta, *_rules(method)) for t in healthy_only(tracks, mask))
+    return sum(_counted(t, theta, *open_close(method)) for t in healthy_only(tracks, mask))
 
 
 def _rate(count, hours):
@@ -920,14 +920,14 @@ def _healthy_hours(run):
     return next(m["value"] for m in section["measures"] if m["label"] == "Healthy hours")
 
 
-def _section(run, method, found, early_hours):
+def dataset_section(run, method, found, early_hours):
     from .scorecard import recorded_fault_section
     noun = "deviation" if family_of(method) == "detection" else "early warning"
     return recorded_fault_section(run["truth"], found, run["kind"], f"fair-{method}", f"{method} · {run['kind']}",
                                   noun=noun, covered=run["covered"], early_hours=early_hours)
 
 
-def _rules(method):
+def open_close(method):
     if method in RULES:  # one test is one reading: it opens at the reading above the level, closes at the next below
         return 1, 1
     spec =SETTINGS["detection"] if family_of(method) == "detection" else SETTINGS["forecast"]
@@ -946,7 +946,7 @@ def _tuned(method, validation, tracks_of):
         hours += run["healthy_hours"]
     lookup = {id(t): m for t, m in zip(tracks, masks)}
     try:
-        return matching(tune(tracks, lambda t: lookup[id(t)], hours, *_rules(method)))
+        return matching(tune(tracks, lambda t: lookup[id(t)], hours, *open_close(method)))
     except NotTuned as reason:
         return matching({"value": math.inf, "not_tuned": str(reason), "validation_healthy_hours": round(hours, 4),
                          "target_rate": SETTINGS["target_false_positives_per_healthy_hour"]})
@@ -982,8 +982,8 @@ def pooled_matching(per_run):
 def _validation_hits(method, validation, tracks_of, theta, early_hours):
     hits = 0
     for run in validation:
-        found = raised(tracks_of(run), theta, method, *_rules(method))
-        section = _section(run, method, found, early_hours)
+        found = raised(tracks_of(run), theta, method, *open_close(method))
+        section = dataset_section(run, method, found, early_hours)
         hits += next(m["value"] for m in section["measures"] if m["label"] == "Hits")
     return hits
 
@@ -1010,7 +1010,7 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
     the test runs ("tests", each with its evidence path and truth) and per method its test sections, thresholds and
     test tracks ("methods")."""
     from .datasets import load
-    from .multi_seed import _runs, _system, healthy_rows
+    from .multi_seed import healthy_rows
     say = log or (lambda message: None)
     notes = list(off or [])
     adapter = load(name, directory)
@@ -1018,7 +1018,7 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
     cost, calibration = Cost(), Calibration()
     contexts = SETTINGS["forecast"]["contexts"]
     covariates = SETTINGS["covariates"].get(name, ())
-    parts = _runs(adapter)
+    parts = adapter.runs()
     several = len(parts) > 1
     channels = adapter.scored["channels"]
     numeric = _numeric(adapter, channels)
@@ -1051,7 +1051,7 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
     val_of = (lambda i: [r for j, r in enumerate(tests) if j != i]) if several else (lambda i: validations)
     runs_label = f"{name} held-out {tests[0]['label']}" if not several else \
         f"{name} held-out rows of {len(tests)} experiments"
-    system = _system(adapter)
+    system = adapter.system
     label = f"real analogue · {system} · test runs only; threshold tuned on validation healthy time"
     method_names = list(DETECTION_BASELINES) + (["tspulse"] if use_tspulse else [])
     if any(r["series"] for r in tests):
@@ -1087,12 +1087,12 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
             if "not_tuned" in threshold and several:
                 skipped[method][i] = f"not tuned ({threshold['not_tuned']})"
                 continue
-            found = raised(test_tracks, threshold["value"], method, *_rules(method))
-            section = _section(run, method, found, early_hours)
+            found = raised(test_tracks, threshold["value"], method, *open_close(method))
+            section = dataset_section(run, method, found, early_hours)
             if keep is not None:
                 keep.setdefault("methods", {}).setdefault(method, []).append(
                     {"run": i, "threshold": threshold, "shown": found, "section": section})
-            counted = _as_tuned(test_tracks, healthy_mask(run["truth"], run["kind"], run["score_from"]),
+            counted = counted_as_tuned(test_tracks, healthy_mask(run["truth"], run["kind"], run["score_from"]),
                                 threshold["value"], method)
             scored[method][i] = (section, threshold, counted)
         for i, why in skipped[method].items():
@@ -1138,7 +1138,7 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
             rows.remove(row)  # the learned row stands only on runs its baselines scored too
     require_all_baselines(rows)
     if keep is not None:
-        keep.update(tests=tests, early_hours=early_hours, system=_system(adapter), adapter=adapter)
+        keep.update(tests=tests, early_hours=early_hours, system=adapter.system, adapter=adapter)
     val_hours = round(sum(r["healthy_hours"] for r in validations), 4) if validations else \
         round(sum(r["healthy_hours"] for r in tests), 4)
     return {"note": "Fair setup (#72): every method's threshold tuned to one rate of false positives on validation healthy "
@@ -1299,12 +1299,12 @@ def evaluate_physics_fair(forecasters=(), scorer=None, run_seconds=60, workdir=N
             keep.setdefault("thresholds", {})[method] = threshold
         kind = "deviation" if family_of(method) == "detection" else "early_warning"
         results = [physics_method(r["truth"], raised(r["tracks"][method], threshold["value"], method,
-                                                     *_rules(method)), kind) for r in runs["story"]]
-        false = [len(raised(r["tracks"][method], threshold["value"], method, *_rules(method)))
+                                                     *open_close(method)), kind) for r in runs["story"]]
+        false = [len(raised(r["tracks"][method], threshold["value"], method, *open_close(method)))
                  for r in runs["healthy"]]
         hours = sum(r["healthy_hours"] for r in runs["healthy"])
         rows.append(physics_row(method, results, false, hours, threshold, _cost_of(method, cost)))
-        counted = sum(_as_tuned(r["tracks"][method], healthy_mask(r["truth"], None), threshold["value"], method)
+        counted = sum(counted_as_tuned(r["tracks"][method], healthy_mask(r["truth"], None), threshold["value"], method)
                       for r in runs["healthy"])
         rows[-1]["false_positives_counted_as_tuned"] = _rate(counted, hours)
     require_all_baselines(rows)
@@ -1355,7 +1355,7 @@ def load_models(tspulse_on=True, chronos_on=True, say=print):
 def main(args, say=print):
     """`evaluate-seeds --fair`: the fair setup on every `--dataset` and, with `--simulator physics`, the physics
     cell. Writes {"fair": {...}} to `--out`."""
-    from .multi_seed import _seeds
+    from .multi_seed import seed_list
     scorer, forecasters, off = load_models(not args.no_tspulse, not args.no_chronos, say)
     report = {"fair": {"settings": SETTINGS, "machine": machine(), "datasets": {}}}
     for name in args.dataset or ():
@@ -1364,8 +1364,8 @@ def main(args, say=print):
                                                                  say, off)
     if not args.skip_simulator:
         if getattr(args, "simulator", "legacy") == "physics":
-            seeds = {"test_story_seeds": list(_seeds(args.story_seeds)) or SETTINGS["physics"]["test_story_seeds"],
-                     "test_healthy_seeds": list(_seeds(args.healthy_seeds)) or
+            seeds = {"test_story_seeds": list(seed_list(args.story_seeds)) or SETTINGS["physics"]["test_story_seeds"],
+                     "test_healthy_seeds": list(seed_list(args.healthy_seeds)) or
                      SETTINGS["physics"]["test_healthy_seeds"]}
             report["fair"]["simulator"] = evaluate_physics_fair(forecasters, None, log=say, off=off,
                                                                 story_scenario=args.story_scenario, seeds=seeds)
@@ -1373,7 +1373,7 @@ def main(args, say=print):
             say("Fair setup: the simulated sections run on the physics cell only (--simulator physics)")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=1, default=_plain))
+    out.write_text(json.dumps(report, indent=1, default=json_value))
     say(f"Report written to {out}")
     sections = list(report["fair"]["datasets"].items())
     if "simulator" in report["fair"]:
@@ -1393,7 +1393,7 @@ def main(args, say=print):
     return report
 
 
-def _plain(value):
+def json_value(value):
     if isinstance(value, (np.integer,)):
         return int(value)
     if isinstance(value, (np.floating,)):

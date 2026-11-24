@@ -48,7 +48,7 @@ CAUSE_INCIDENTS = 2000
 START = datetime(2026, 1, 1, 6, tzinfo=timezone.utc)  # the replay clock starts here, not at wall time
 
 
-def _drain(evaluator):
+def drain(evaluator):
     try:
         while evaluator.step(limit=5000):
             pass
@@ -130,11 +130,11 @@ def replay(directory, scenario, seed, health=None, forecaster=None, likely_cause
     from .truth import read_run
     from .workflow import Workflow
     paths = record(directory, scenario, seed, run_seconds, cell)
-    _drain(Evaluator(paths["evidence"], paths["inferences"], healthy_bands(cell)))
+    drain(Evaluator(paths["evidence"], paths["inferences"], healthy_bands(cell)))
     if health is not None:
         from .tspulse import HealthEvaluator
-        _drain(HealthEvaluator(paths["evidence"], paths["inferences"], health))
-    _drain(Watcher(paths["evidence"], paths["inferences"], forecaster, threshold, likely_causes))
+        drain(HealthEvaluator(paths["evidence"], paths["inferences"], health))
+    drain(Watcher(paths["evidence"], paths["inferences"], forecaster, threshold, likely_causes))
     workflow = Workflow(paths["evidence"], paths["workflow"], inference_path=paths["inferences"])
     while workflow.sync(2000)["sync"]["more"]:
         pass
@@ -625,11 +625,6 @@ def _bands_title(adapter):
     return adapter.bands_title
 
 
-def _system(adapter):
-    """What the source is, as the report's labels say it."""
-    return adapter.system
-
-
 def _noun(method, spec=None):
     return "early warning" if (spec or METHODS[method])["kind"] == "early_warning" else "deviation"
 
@@ -647,7 +642,7 @@ def _row(method, sections, runs, channels, kind, adapter, model_id=None, spec=No
     row = {"method": method, "title": _bands_title(adapter) if method == "healthy-bands" else spec["title"],
            "role": spec["role"], "baseline": spec["baseline"], "kind": spec["kind"], "model_id": model_id or method,
            "runs": runs, "recorded_fault": kind, "channels": list(channels),
-           "label": f"real analogue · measured on {episodes} held-out recorded faults of {_system(adapter)}",
+           "label": f"real analogue · measured on {episodes} held-out recorded faults of {adapter.system}",
            "episodes": episodes, "hits": total("Hits"), "misses": total("Misses"),
            "hit_share_ci_95": wilson(total("Hits"), episodes),
            "not_scored": total("Not scored (cut by the split)") + total("Not scored (no observations in it)"),
@@ -693,13 +688,6 @@ def _wins(base, row):
     return wins
 
 
-def _runs(adapter):
-    """The independent runs of a dataset: one for a continuous recording (UCI Hydraulic, MetroPT-3), one per
-    experiment when its files are separate sessions of the rig (SKAB: `runs()`), each with its own split, fit and
-    replay."""
-    return adapter.runs()
-
-
 def _fitted(result, methods, forecaster):
     bands, health = result["bands"], result["health"]
     fitted = {"bands": {"version": bands["model"]["version"], "fitted_on": bands["model"]["fitted_on"],
@@ -737,18 +725,18 @@ def _replay_run(part, name, methods, channels, where, scorer, forecaster, say, o
     try:
         say("Running the evaluators...")
         if bands is not None:
-            _drain(Evaluator(paths["evidence"], paths["inferences"], bands))
+            drain(Evaluator(paths["evidence"], paths["inferences"], bands))
         if health is not None:
             from .tspulse import HealthEvaluator
-            _drain(HealthEvaluator(paths["evidence"], paths["inferences"], health))
+            drain(HealthEvaluator(paths["evidence"], paths["inferences"], health))
         if rules:
             from . import rule_baselines
             for method in (m for m in methods if m in RULES):
                 evaluator = Evaluator if RULES[method] == "Evaluator" else getattr(rule_baselines, RULES[method])
-                _drain(evaluator(paths["evidence"], paths["inferences"], rules[method]))
+                drain(evaluator(paths["evidence"], paths["inferences"], rules[method]))
         if series is not None:
             from .early_warning import Watcher
-            _drain(Watcher(paths["evidence"], paths["inferences"], forecaster if "chronos" in methods else None,
+            drain(Watcher(paths["evidence"], paths["inferences"], forecaster if "chronos" in methods else None,
                            series=series))
         truth.end_run(run)  # only now can the recorded faults be read
     finally:
@@ -797,7 +785,7 @@ def evaluate_dataset(name, directory=None, scorer=None, methods=None, workdir=No
     if "chronos" in methods and forecaster is None:
         off.append(f"Chronos off (straight-line trend only): {forecaster_off or 'no Chronos forecaster given'}")
     workdir = Path(workdir or tempfile.mkdtemp(prefix=f"embodiq-{name}-"))
-    parts = _runs(adapter)
+    parts = adapter.runs()
     results = []
     for part in parts:
         where = workdir if len(parts) == 1 else workdir / part.slug
@@ -817,7 +805,7 @@ def evaluate_dataset(name, directory=None, scorer=None, methods=None, workdir=No
     if adapter.measured_rate() is not None:
         dataset["measured_rate"] = adapter.measured_rate()
     covered = [span for r in results if r["covered"] is not None for span in r["covered"]]
-    report = {"note": f"Real analogue: a public dataset ({_system(adapter)}) replayed from files through the data "
+    report = {"note": f"Real analogue: a public dataset ({adapter.system}) replayed from files through the data "
                       "contract; not evidence about a real factory. Median and range across the held-out recorded "
                       "faults; with few of them every share has a wide interval. Thresholds and persistence are "
                       "settings, not tuned here.",
@@ -854,7 +842,7 @@ async def _network_smoke(name, directory, seconds, workdir, say):
     from .datasets import load
     from .packaging import signal_server, write_sample
     from .store import Store, connect_readonly
-    adapter = _runs(load(name, directory))[0]  # a dataset of several runs: the slice comes from its first
+    adapter = load(name, directory).runs()[0]  # a dataset of several runs: the slice comes from its first
     channels = adapter.scored["channels"]
     stream = adapter.samples("held-out", channels)
     first = next(stream)
@@ -972,7 +960,7 @@ def evaluate(out, story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, case_see
     return report
 
 
-def _seeds(text):
+def seed_list(text):
     return tuple(int(part) for part in text.split(",") if part.strip()) if text else ()
 
 
@@ -990,7 +978,7 @@ def main(args, say=print):
     scorer_off = "--no-tspulse" if args.no_tspulse else None
     simulator, datasets = not args.skip_simulator, tuple(args.dataset or ())
     cell = getattr(args, "simulator", "legacy")
-    story_seeds, case_seeds, cause_seeds = _seeds(args.story_seeds), _seeds(args.case_seeds), _seeds(args.cause_seeds)
+    story_seeds, case_seeds, cause_seeds = seed_list(args.story_seeds), seed_list(args.case_seeds), seed_list(args.cause_seeds)
     if simulator and cell != "legacy":
         # Case memory and likely causes are trained on incidents the legacy cell generates (P26), so they are not
         # this simulator's results; its story seeds play the physics story against its recorded faults (#70).
@@ -1026,7 +1014,7 @@ def main(args, say=print):
             say(f"Early-warning likely-causes gate on: model {model.version}")
         except ModelMissing as error:
             say(f"Early-warning likely-causes gate off: {error}")
-    report = evaluate(args.out, story_seeds, _seeds(args.healthy_seeds), case_seeds, cause_seeds, health, forecaster,
+    report = evaluate(args.out, story_seeds, seed_list(args.healthy_seeds), case_seeds, cause_seeds, health, forecaster,
                       model, log=lambda m: say(m), datasets=datasets, dataset_dir=args.dataset_dir, scorer=scorer,
                       simulator=simulator, smoke_seconds=args.network_smoke_seconds, scorer_off=scorer_off,
                       forecaster_off=forecaster_off, cell=cell, story_scenario=getattr(args, "story_scenario", None))

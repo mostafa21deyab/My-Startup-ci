@@ -140,10 +140,10 @@ def today_gate(evidence, forecaster, likely_causes, series=None, tag="today"):
     store beside it: {"trend": warnings, "chronos": warnings}."""
     from .early_warning import DEFAULT_THRESHOLD, TREND_ID, Watcher
     from .inferences import read_inferences
-    from .multi_seed import _drain
+    from .multi_seed import drain
     path = Path(evidence).with_name(f"{tag}.sqlite")
     path.unlink(missing_ok=True)
-    _drain(Watcher(evidence, path, forecaster, DEFAULT_THRESHOLD, likely_causes, series=series))
+    drain(Watcher(evidence, path, forecaster, DEFAULT_THRESHOLD, likely_causes, series=series))
     shown = read_inferences(path, kind="early_warning", limit=10 ** 7)
     return {"trend": [w for w in shown if w["model"]["id"] == TREND_ID],
             "chronos": [w for w in shown if w["model"]["id"] != TREND_ID]}
@@ -169,11 +169,11 @@ def physics_track(forecasters=(), likely_causes=None, run_seconds=60, workdir=No
     rows = []
     for fair_row in fair["rows"]:
         method, theta = fair_row["method"], thresholds[fair_row["method"]]["value"]
-        rules = fair_setup._rules(method)
+        rules = fair_setup.open_close(method)
         story = [stop_episode_section(r["truth"], raised(r["tracks"][method], theta, method, *rules), _kind(method))
                  for r in runs["story"]]
         healthy = [(len(raised(r["tracks"][method], theta, method, *rules)),
-                    fair_setup._as_tuned(r["tracks"][method], healthy_mask(r["truth"], None), theta, method))
+                    fair_setup.counted_as_tuned(r["tracks"][method], healthy_mask(r["truth"], None), theta, method))
                    for r in runs["healthy"]]
         rows.append(pooled_row(method, fair_row["title"], fair_row["role"], label, story, healthy, hours,
                                fair_row["threshold"], {"cost": fair_row.get("cost"), "gate": "signal-only"
@@ -298,7 +298,7 @@ def dataset_track(name, directory=None, scorer=None, forecasters=(), workdir=Non
         for method in ("trend", "chronos"):
             if method == "chronos" and forecaster is None:
                 continue
-            sections = [fair_setup._section(run, TODAY[method], f[method], keep["early_hours"])
+            sections = [fair_setup.dataset_section(run, TODAY[method], f[method], keep["early_hours"])
                         for run, f in zip(tests, found)]
             row = fair_setup.dataset_row(TODAY[method], sections, {"setting": "hours ≤ 8" if method == "trend"
                                                                    else "chance ≥ 0.5 (setting)", "open_after": 1,
@@ -478,7 +478,7 @@ def evaluate(out, datasets=None, physics=True, scorer=None, forecasters=(), like
               "open_owner_decisions": OPEN_DECISIONS, "off": list(off)}
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=1, default=fair_setup._plain))
+    out.write_text(json.dumps(report, indent=1, default=fair_setup.json_value))
     from .scorecard import render
     out.with_suffix(".html").write_bytes(render(card(report)))
     return report
@@ -604,7 +604,7 @@ def _track_section(name, track):
 
 def main(args, say=print):
     """`evaluate-seeds --report`: every `--dataset` and, unless `--skip-simulator`, the physics cell."""
-    from .multi_seed import _seeds
+    from .multi_seed import seed_list
     scorer, forecasters, off = fair_setup.load_models(not args.no_tspulse, not args.no_chronos, say)
     likely = None
     if args.likely_causes_model:
@@ -618,8 +618,8 @@ def main(args, say=print):
     if physics and getattr(args, "simulator", "legacy") != "physics":
         say("Report: Track 1 runs on the physics cell (the legacy cell is not one of #62's tracks); the default "
             "simulator stays as it is")
-    seeds = {"test_story_seeds": list(_seeds(args.story_seeds)) or SETTINGS["physics"]["test_story_seeds"],
-             "test_healthy_seeds": list(_seeds(args.healthy_seeds)) or SETTINGS["physics"]["test_healthy_seeds"]}
+    seeds = {"test_story_seeds": list(seed_list(args.story_seeds)) or SETTINGS["physics"]["test_story_seeds"],
+             "test_healthy_seeds": list(seed_list(args.healthy_seeds)) or SETTINGS["physics"]["test_healthy_seeds"]}
     datasets = {name: args.dataset_dir for name in args.dataset or ()}
     report = evaluate(args.out, datasets, physics, scorer, forecasters, likely, log=say, off=off, seeds=seeds,
                       story_scenario=args.story_scenario)
