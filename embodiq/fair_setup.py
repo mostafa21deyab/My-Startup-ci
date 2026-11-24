@@ -127,7 +127,21 @@ def _iso(text):
 
 # ---- Splits: the fit and validation parts of a training split, and a test part that starts warm ----------------
 
-class Tail:
+class _View:
+    """A view of one adapter run (`datasets.Adapter`) that changes its split: every other member of the data contract
+    is the run's own. Only contract members are taken from the run (review T11), so a typo fails loudly."""
+
+    CONTRACT = frozenset(("name", "title", "licence", "citation", "channels", "assumed", "scored", "system",
+                          "condition", "gate", "methods", "bands_title", "gap_seconds", "period_seconds",
+                          "early_hours", "run_label", "slug", "method_channels", "series", "rules", "measured_rate"))
+
+    def __getattr__(self, name):
+        if name in _View.CONTRACT:
+            return getattr(self.base, name)
+        raise AttributeError(f"{type(self).__name__} has no {name!r} (not a data contract member)")
+
+
+class Tail(_View):
     """One adapter run's training split cut by time: "train" is its first (1 - share) (the fit), "held-out" its last
     `share` (the validation). With a cycle-second condition the cut moves to the next cycle start."""
 
@@ -139,9 +153,6 @@ class Tail:
             cut = next((s.time for s in base.samples("train", ["CycleCount"])
                         if s.time >= cut and "CycleCount" in s.values), end)
         self.first, self.cut, self.end = first, cut, end
-
-    def __getattr__(self, name):
-        return getattr(self.base, name)
 
     def split(self, train_share=None):
         label = self.base.split()["train_label"]
@@ -178,7 +189,7 @@ class Tail:
         return out
 
 
-class Warm:
+class Warm(_View):
     """An adapter run's held-out split with the last `rows` training samples replayed before it, so a model that needs
     history (TSPulse's 512 points) has it from the first held-out report. Past data only; scores and healthy time
     count from `score_from`, the held-out split's start."""
@@ -187,9 +198,6 @@ class Warm:
         self.base, self.rows = base, rows
         self.score_from = _iso(base.split()["held-out"][0])
         self.warm = list(deque(base.samples("train", channels), maxlen=rows)) if rows else []
-
-    def __getattr__(self, name):
-        return getattr(self.base, name)
 
     def split(self, train_share=None):
         split = dict(self.base.split())
