@@ -66,31 +66,95 @@ WEIGHTS = Weights("Chronos", REPO, REVISION, FILES, "EMBODIQ_CHRONOS_DIR", "data
                   "chronos", Unavailable)
 
 
-def model_dir(directory=None):
-    return WEIGHTS.directory(directory)
+# The larger Chronos-Bolt sizes and Chronos-2 (#72, the fair setup), pinned like tiny; none is downloaded unless the
+# owner asks (each over 100 MB): `setup-chronos --size small|base|2`.
+BOLT = {"tiny": WEIGHTS,
+        "small": Weights("Chronos-Bolt small", "amazon/chronos-bolt-small", "772f3d25d38aec6d914c8949dab4462e2d46f5d8",
+                         {"config.json": (1121, "9ca0ebbe049ccebacb0546361e8aa728f0cf104cd18d1838d78d296aa317bd21"),
+                          "model.safetensors": (190888824,
+                                                "06a6a19bbe74bc10a9cd193bd4bf2bf638ae07f7e0d51653ae7ab8ea968a21dd")},
+                         "EMBODIQ_CHRONOS_SMALL_DIR", "data/models/chronos-bolt-small", f"{SETUP} --size small",
+                         "chronos", Unavailable),
+        "base": Weights("Chronos-Bolt base", "amazon/chronos-bolt-base", "5d9f166d69f47aef3401367a7b842e78fe97b121",
+                        {"config.json": (1123, "46f7e7e695569f67b06178faa4f236c281392945aa2d1bdf844442e57155530b"),
+                         "model.safetensors": (821203576,
+                                               "31f875483a3215bc6880a0837ea608a13ce55f88ad90538c3cdd0b29aeb60b36")},
+                        "EMBODIQ_CHRONOS_BASE_DIR", "data/models/chronos-bolt-base", f"{SETUP} --size base",
+                        "chronos", Unavailable)}
+CHRONOS_2 = Weights("Chronos-2", "amazon/chronos-2", "29ec3766d36d6f73f0696f85560a422f50e8498c",
+                    {"config.json": (1067, "ef1143bfdc9c0376d9a056eefca46cb4b1ec3d0ffacd541ff56feb40fb708031"),
+                     "model.safetensors": (477930472,
+                                           "ddcda3c7508bf2528087723e98a20707cc04b7f370ae275a9fd88078ddba4f42")},
+                    "EMBODIQ_CHRONOS2_DIR", "data/models/chronos-2", f"{SETUP} --size 2", "chronos", Unavailable)
+SIZES = {**BOLT, "2": CHRONOS_2}
+
+
+def model_dir(directory=None, size="tiny"):
+    return SIZES[size].directory(directory)
 
 
 class ChronosForecaster:
-    """Chronos-Bolt tiny (Amazon, Apache-2.0, 9 M parameters) at the forecaster seam, on CPU from local files
-    only."""
+    """Chronos-Bolt (Amazon, Apache-2.0; tiny 9 M, small 48 M, base 205 M parameters) at the forecaster seam, on CPU
+    from local files only. `forecast_batch` forecasts many contexts in one call (the benchmark's sweeps)."""
 
-    def __init__(self, directory=None):
-        directory = WEIGHTS.check(directory)
+    def __init__(self, directory=None, size="tiny"):
+        weights = BOLT[size]
+        directory = weights.check(directory)
         try:
             import torch
             from chronos import BaseChronosPipeline
         except ImportError as error:
-            raise WEIGHTS.missing_runtime(error, "chronos-forecasting") from None
+            raise weights.missing_runtime(error, "chronos-forecasting") from None
         self.torch = torch
         self.pipeline = BaseChronosPipeline.from_pretrained(str(directory), device_map="cpu")
-        self.id, self.version = REPO, WEIGHTS.version
-        self.title = "Chronos-Bolt tiny"
+        self.id, self.version = weights.repo, weights.version
+        self.title, self.size = f"Chronos-Bolt {size}", size
 
     def forecast(self, context, steps):
+        return self.forecast_batch([context], steps)[0]
+
+    def forecast_batch(self, contexts, steps):
         with self.torch.no_grad():
-            quantiles, _ = self.pipeline.predict_quantiles([self.torch.tensor(context, dtype=self.torch.float32)],
-                                                           prediction_length=steps, quantile_levels=list(LEVELS))
-        return quantiles[0].tolist()
+            quantiles, _ = self.pipeline.predict_quantiles(
+                [self.torch.tensor(c, dtype=self.torch.float32) for c in contexts], prediction_length=steps,
+                quantile_levels=list(LEVELS))
+        return quantiles.tolist()
+
+
+class Chronos2Forecaster:
+    """Chronos-2 (Amazon, Apache-2.0, 120 M parameters) at the forecaster seam, with past covariates: `forecast(
+    context, steps, covariates)` takes {name: values} of the same length as the context (J7: the station pressure
+    beside the stroke times). CPU from local files only."""
+
+    covariates = True
+
+    def __init__(self, directory=None):
+        directory = CHRONOS_2.check(directory)
+        try:
+            import torch
+            from chronos import BaseChronosPipeline
+        except ImportError as error:
+            raise CHRONOS_2.missing_runtime(error, "chronos-forecasting") from None
+        self.torch = torch
+        self.pipeline = BaseChronosPipeline.from_pretrained(str(directory), device_map="cpu")
+        self.id, self.version, self.title, self.size = CHRONOS_2.repo, CHRONOS_2.version, "Chronos-2", "2"
+
+    def forecast(self, context, steps, covariates=None):
+        return self.forecast_batch([context], steps, [covariates])[0]
+
+    def forecast_batch(self, contexts, steps, covariates=None):
+        import numpy as np
+        inputs = []
+        for i, context in enumerate(contexts):
+            given = (covariates or [None] * len(contexts))[i]
+            task = {"target": np.asarray(context, dtype=np.float32)}
+            if given:
+                task["past_covariates"] = {name: np.asarray(v, dtype=np.float32) for name, v in given.items()}
+            inputs.append(task)
+        with self.torch.no_grad():
+            quantiles, _ = self.pipeline.predict_quantiles(inputs, prediction_length=steps,
+                                                           quantile_levels=list(LEVELS))
+        return [q[0].tolist() for q in quantiles]
 
 
 def check_threshold(value):
@@ -216,12 +280,16 @@ class Watcher:
     `sop(cause letter, station) -> {id, version, title} | None`, the approved SOP to plan for a likely cause."""
 
     def __init__(self, evidence_path, inference_path, forecaster=None, threshold=DEFAULT_THRESHOLD,
-                 likely_causes=None, sop=None, series=None):
+                 likely_causes=None, sop=None, series=None, trace=None):
         from .inferences import InferenceStore
         from .likely_causes import SOURCES
         self.evidence_path, self.forecaster, self.threshold = evidence_path, forecaster, check_threshold(threshold)
         self.series = series or Series()
         self.likely_causes, self.sop, self.db = likely_causes, sop, None
+        # `trace(source, points, pending)`: called with each source's grid points at every assessment moment, and
+        # with (source, None, None) when its series starts again; the benchmark's fair setup (#72) forecasts the
+        # same series with other methods. Called once per observation (the writing pass only).
+        self.trace = trace
         self.sources = self.series.sources or SOURCES
         params = {"signal": self.series.signal, "limit": self.series.limit, "step_hours": STEP_HOURS,
                   "horizon_hours": HORIZON_HOURS, "near_hours": NEAR_HOURS, "min_points": MIN_POINTS,
@@ -314,10 +382,12 @@ class Watcher:
         elif row["signal"] == "FaultCode":
             machine["fault"] = value
             if value not in (0, None):  # the fault the warnings were for: they end here
-                self._end(machine, "fault", row["id"], row["received_at"], key)
+                self._end(machine, "fault", row["id"], row["received_at"], key, row["source"])
 
-    def _end(self, machine, reason, observation_id, at, key):
+    def _end(self, machine, reason, observation_id, at, key, source=None):
         """End every open warning on this station and start the series again."""
+        if self.trace and self.sink is self.store and source is not None:
+            self.trace(source, None, None)
         for track in machine["tracks"].values():
             if track["open"] is not None:
                 payload = track["payload"] | {"closed_by": reason, "fault_machine_at": key,
@@ -331,7 +401,7 @@ class Watcher:
         pending, machine["pending"] = machine["pending"], None
         if spec.gate == "running" and (machine["running"] is not True or machine["fault"] not in (0, None)):
             if machine["points"] or machine["tracks"]:
-                self._end(machine, "stop", pending["last"][0], pending["first"][1], pending["key"])
+                self._end(machine, "stop", pending["last"][0], pending["first"][1], pending["key"], source)
             return
         moment = instant(pending["key"])
         if moment is None or machine["stroke"] is None:
@@ -339,7 +409,7 @@ class Watcher:
         t = moment.timestamp() / 3600
         if spec.gap_seconds and machine.get("seen") is not None and (t - machine["seen"]) * 3600 > spec.gap_seconds:
             if machine["points"] or machine["tracks"]:  # a silence on the source clock: start the series again
-                self._end(machine, "gap", pending["last"][0], pending["first"][1], pending["key"])
+                self._end(machine, "gap", pending["last"][0], pending["first"][1], pending["key"], source)
         if spec.gap_seconds:
             machine["seen"] = t
         points = machine["points"]
@@ -359,6 +429,8 @@ class Watcher:
                 points.append(point)
             complete = points
         del points[:-CONTEXT]
+        if self.trace and self.sink is self.store and complete:
+            self.trace(source, complete, pending)
         if len(complete) < MIN_POINTS:
             return
         sign = -1 if spec.below else 1  # falling to the limit: the negated series rising to it
