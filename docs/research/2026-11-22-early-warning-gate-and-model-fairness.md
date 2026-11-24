@@ -224,3 +224,32 @@ The Chronos authors point to conformal methods (Romano; Stankevičiūtė; Xu & X
   - a recommended *minimum* context for Chronos-Bolt;
   - whether TSPulse's default `mask_type` changes eval outputs;
   - Chronos-2 CPU latency on our hardware.
+
+## Addendum (#73, 2026-11-24): the gate measured both ways
+
+Command: `evaluate-seeds --report --dataset uci-hydraulic --dataset metropt-3 --dataset skab --simulator physics`
+(`embodiq/benchmark_report.py`; JSON plus the same report as a scorecard page). Chronos-Bolt tiny only; every
+threshold from #72's budget (1 false warning per 40 healthy h) on validation healthy time. Simulation and public
+analogues only; no number is evidence about a real factory.
+
+**Final scoring rules (owner Q14; implementer's choices marked).** Hit = a warning inside ② out of spec → ③ stop,
+lead to ③. Miss = a stop with none inside; a sudden fault (② = ③) is a miss with no lead possible. A warning in no
+stop window is false; one before a part's ② is also on its own line. Not scored: out of spec with no stop in the
+run (implementer: neither hit nor miss), not detectable, never out of spec. Shared credit (implementer): a hit whose
+warning also falls in another part's out-of-spec time is credited and flagged, not resolved.
+
+| track | gate | hits | false per healthy h | median lead |
+|---|---|---|---|---|
+| physics (simulated, 25 stops, 12 sudden) | signal-only: straight line, bootstrapped paths | 2 | 0 (240 h) | 14.2 h |
+| | cause-table (today: 8 h line, likely causes on) | 2 | 0 | 14.0 h |
+| | cause-table · Chronos ≥ 0.5 | 0 | 0 | – |
+| MetroPT-3 (real analogue, 4 stops) | signal-only: straight line, bootstrapped paths | 1 | 0.023 (2899 h) | 16.7 h |
+| | cause-table (today: 8 h line; no cause model) | 0 | 0.013 | – |
+| | cause-table · Chronos ≥ 0.5 | 1 | 0.013 | 16.9 h |
+
+- The table never acted: on the physics cell, with the legacy-trained likely-causes model, it hid no hit and
+  prevented no false warning (5 story + 5 healthy seeds). On MetroPT-3 no cause model exists; it passes everything.
+- Verdict: physics, signal-only "beats" on timing only (0.2 h); MetroPT-3, neither beats the other (thin evidence:
+  1 of 4, 95 % interval 5-70 %). The data cannot choose between the gates; removing the table loses nothing measured.
+- No method warned of any sudden stop (0 of 12). Chances stay "not calibrated" (25 and 4 independent stops vs about
+  80 per probability band, K5).
