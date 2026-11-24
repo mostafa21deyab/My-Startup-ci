@@ -56,12 +56,9 @@ TODAY = {"trend": "cause-table · straight-line trend", "chronos": "cause-table 
 TODAY_TITLES = {"trend": "Today's gate · straight line reaches the limit within 8 h (1 check), gradual/sudden table",
                 "chronos": "Today's gate · Chronos largest single-step chance ≥ 0.5 setting (1 check), gradual/sudden "
                            "table"}
+# Decided by the owner on 2026-11-24, so no longer open: every Chronos size is set up and run (a size not set up on a
+# machine is listed under "off"), and the demo's TSPulse is loaded with mask_type "user" like the fair setup (P56).
 OPEN_DECISIONS = [
-    "Chronos sizes: only Chronos-Bolt tiny is set up here; small (191 MB), base (821 MB) and Chronos-2 (478 MB) are "
-    "an owner decision to download (setup-chronos --size small|base|2). The report runs every size that is set up, "
-    "with no other change.",
-    "TSPulse in the demo (P56): the dashboard's health score still loads the checkpoint's random 70 % masking; the "
-    "fair setup and this report use mask_type 'user'.",
     "Default simulator: unchanged (legacy). This report's Track 1 is the physics cell; switching the demo's default is "
     "the owner's.",
     "The decision rule and the scoring rules for overlapping recorded faults are the implementer's (#73); the owner "

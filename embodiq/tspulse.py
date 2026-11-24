@@ -11,6 +11,8 @@ How a station is scored, once per sample (all reports of one source timestamp):
    reconstruction of the masked last patch, FFT reconstruction of it, and the one-step forecast.
 4. Each error is divided by the highest error that mode reached on any healthy run (calibration, seeds 1–12).
    The health score is the largest ratio, so 1 is the highest any healthy run reached.
+The demo's model is loaded the vendor's way (`MASK_TYPE` "user", as the fair setup, P56): nothing is hidden at
+random, so a window scores and fingerprints the same every call.
 A sample is scored only while the station reports Running with no fault code, after `WARMUP` scored samples.
 Every score is a "health_score" inference; `PERSIST` scores above 1 in a row open a "deviation" under model id
 "tspulse", which closes once `PERSIST` scores in a row are back at or below 1. Both are inferences (ADR 0001).
@@ -43,6 +45,7 @@ REVISION = "2e64fcdc2a06d3565dfadaf0065c0ab5055f80f2"
 FILES = {"config.json": (3521, "e33230f47c91dfe4e848ee743924a62a26f710fe7f194566d92835f27c1c6d8b"),
          "model.safetensors": (4374640, "57fa03b67d1473a7253ac37801b24c391d1fa931395db986743e2f59e556b9ac")}
 LIMITS_FILE = "embodiq-healthy-limits.json"
+MASK_TYPE = "user"  # the vendor notebooks' loading (P56); the checkpoint's own var_hybrid hides a random 70 % in eval
 SETUP = "uv run --group tspulse python -m embodiq setup-tspulse"
 
 
@@ -275,7 +278,7 @@ def load(directory=None, calibrate_if_missing=True, simulator=None):
     limits come from (default legacy; another simulator keeps its own limits file). Raises Unavailable."""
     directory = model_dir(directory)
     other = simulator not in (None, "legacy")
-    scorer, bands = TSPulseScorer(directory), healthy_bands(simulator)
+    scorer, bands = TSPulseScorer(directory, mask_type=MASK_TYPE), healthy_bands(simulator)
     key = calibration_key(scorer, bands)
     cache = directory / (LIMITS_FILE.replace(".json", f"-{simulator}.json") if other else LIMITS_FILE)
     try:
