@@ -153,7 +153,12 @@ def main():
     seeds.add_argument("--network-smoke-seconds", type=int, default=0,
                        help="With --dataset: also send this many seconds of the held-out split over the real OPC UA "
                             "path into the collector and compare with the replay from files (600 = 10 minutes)")
-    bridge = commands.add_parser("calibrate-air-supply", help="The bridge (#71): measure MetroPT-3's training split, "
+    seeds.add_argument("--fair", action="store_true",
+                       help="Only the fair setup (#72): each model as its docs say it works best (Chronos history "
+                            "sweep at every size set up, TSPulse with 512 points and the vendor AD pipeline) "
+                            "beside every simple baseline, every threshold tuned to one rate of false alarms on held-out "
+                            "healthy time; on the --dataset sections and, with --simulator physics, the physics cell")
+    bridge =commands.add_parser("calibrate-air-supply", help="The bridge (#71): measure MetroPT-3's training split, "
                                  "transfer what it can to the physics cell's air supply and check healthy simulated "
                                  "runs side by side; writes a JSON report. Needs setup-dataset metropt-3 once")
     from .air_bridge import add_arguments as bridge_arguments
@@ -172,10 +177,16 @@ def main():
                                         "(4 MB, pinned revision) and fit their healthy limits")
     tspulse_setup.add_argument("--models-dir", help="Where the TSPulse files are kept "
                                "(default: EMBODIQ_TSPULSE_DIR or data/models/tspulse-r1)")
+    tspulse_setup.add_argument("--revision", choices=("main", "dualhead"), default="main",
+                               help="main (the health score, default) or dualhead (the model card's similarity-search "
+                                    "revision, 4.3 MB; fair setup #72)")
     chronos_setup = commands.add_parser("setup-chronos", help="Download the Chronos-Bolt tiny forecast weights once "
                                         "(35 MB, pinned revision; needs the chronos dependency group)")
     chronos_setup.add_argument("--models-dir", help="Where the Chronos files are kept "
-                               "(default: EMBODIQ_CHRONOS_DIR or data/models/chronos-bolt-tiny)")
+                               "(default: EMBODIQ_CHRONOS_DIR or data/models/chronos-bolt-tiny; per size its own)")
+    chronos_setup.add_argument("--size", choices=("tiny", "small", "base", "2"), default="tiny",
+                               help="Chronos-Bolt size, or 2 for Chronos-2 (fair setup #72): tiny 35 MB, small 191 MB, "
+                                    "base 821 MB, Chronos-2 478 MB")
     rehearse = commands.add_parser("rehearse", help="Full-story offline rehearsal (#60): checks every one-time setup "
                                    "piece, blocks outbound network at OS level (macOS sandbox-exec), plays the full "
                                    "story with the real local models and writes a pass/fail checklist and a log")
@@ -254,10 +265,10 @@ def main():
             raise SystemExit(setup_dataset(args.name, args.dir))
         if args.command == "setup-tspulse":
             from .setup_model import setup_tspulse
-            raise SystemExit(setup_tspulse(args.models_dir))
+            raise SystemExit(setup_tspulse(args.models_dir, revision=args.revision))
         if args.command == "setup-chronos":
             from .setup_model import setup_chronos
-            raise SystemExit(setup_chronos(args.models_dir))
+            raise SystemExit(setup_chronos(args.models_dir, size=args.size))
         if args.command == "setup-model":
             config = settings()
             raise SystemExit(setup_model(profile(args.model or config["model"]), args.models_dir,

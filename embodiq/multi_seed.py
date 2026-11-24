@@ -285,7 +285,6 @@ def physics_story_result(run, seed, tspulse_on, forecaster):
     machine hours. An alarm before a part's ② on its sources is a false alarm, also counted on its own line (real
     wear may have been seen early); every alarm in no fault's window on its sources is a false alarm."""
     from .inferences import read_inferences
-    from .scorecard import affected_sources, at, deviation_sources, recorded_fault_section
     truth = run.truth
     faults = truth["recorded_faults"]
     recorded = [{"id": f["id"], "kind": f["kind"], "listed": f["params"]["listed"], "where": f["where"],
@@ -296,42 +295,49 @@ def physics_story_result(run, seed, tspulse_on, forecaster):
                  "not_detectable": f["params"]["not_detectable"], "would_show": f["params"]["would_show"],
                  "shown_by": sorted(f["params"]["shown_by"]),
                  "starting_age": f["params"].get("starting_age")} for f in faults]
-    scored = [f for f in faults if f["out_of_spec_at"] and not f["params"]["not_detectable"]]
     entry = {"seed": seed, "recorded_faults": recorded,
              "not_detectable": [f["id"] for f in faults if f["params"]["not_detectable"]],
              "not_out_of_spec": [f["id"] for f in faults if not f["out_of_spec_at"]], "methods": {}}
-    end = at(truth["machine_start"]) + timedelta(seconds=truth["run_seconds"])
-    hours = truth["compression"] / 3600
     for key, model_id, kind, baseline in PHYSICS_METHODS:
         if (key == "tspulse" and not tspulse_on) or (key == "chronos" and forecaster is None):
             continue
         wanted = model_id or forecaster.id
         alarms = [a for a in read_inferences(run.inference_path, kind=kind, limit=10 ** 7)
                   if a["model"]["id"] == wanted]
-        rows, inside, early = {}, set(), set()
-        for fault in scored:
-            station = fault["where"].split(" · ")[0]
-            sources = deviation_sources({"station": station}) if kind == "deviation" else affected_sources(station)
-            mine = [a for a in alarms if a["source"] in sources]
-            row = recorded_fault_section(dict(truth, recorded_faults=[fault]), mine, fault["kind"])["rows"][0]
-            began, spec = at(fault["began_at"]), at(fault["out_of_spec_at"])
-            stop = at(fault["stop_at"] or fault["repaired_at"]) if fault["stop_at"] or fault["repaired_at"] else end
-            for shown in mine:
-                when = at(shown["payload"].get("declared_at") or shown["started_at"])
-                if spec <= when < stop:
-                    inside.add(shown["id"])
-                elif began <= when < spec:
-                    early.add(shown["id"])
-            result = SUDDEN if fault["params"]["sudden"] else row["result"]
-            rows[fault["id"]] = {"result": result, "signal": row["deviation_signal"],
-                                 "delay_hours": None if row["delay_seconds"] is None else round(
-                                     row["delay_seconds"] * hours, 2),
-                                 "lead_hours": None if row.get("lead_seconds") is None else round(
-                                     row["lead_seconds"] * hours, 2)}
-        entry["methods"][key] = {"model_id": wanted, "baseline": baseline, "faults": rows, "alarms": len(alarms),
-                                 "false_alarms": sum(a["id"] not in inside for a in alarms),
-                                 "false_alarms_before_out_of_spec": len(early - inside)}
+        entry["methods"][key] = {"model_id": wanted, "baseline": baseline} | physics_method(truth, alarms, kind)
     return entry
+
+
+def physics_method(truth, alarms, kind):
+    """One alarm method's alarms (deviations, or early warnings with `kind` "early_warning") against a physics run's
+    scored recorded faults, on the sources each acts on: per fault its result, signal, delay from ② and lead to ③
+    in machine hours; the alarms, the false ones, and the false ones before a part's ② (real wear seen early)."""
+    from .scorecard import affected_sources, at, deviation_sources, recorded_fault_section
+    scored = [f for f in truth["recorded_faults"] if f["out_of_spec_at"] and not f["params"]["not_detectable"]]
+    end = at(truth["machine_start"]) + timedelta(seconds=truth["run_seconds"])
+    hours = truth["compression"] / 3600
+    rows, inside, early = {}, set(), set()
+    for fault in scored:
+        station = fault["where"].split(" · ")[0]
+        sources = deviation_sources({"station": station}) if kind == "deviation" else affected_sources(station)
+        mine = [a for a in alarms if a["source"] in sources]
+        row = recorded_fault_section(dict(truth, recorded_faults=[fault]), mine, fault["kind"])["rows"][0]
+        began, spec = at(fault["began_at"]), at(fault["out_of_spec_at"])
+        stop = at(fault["stop_at"] or fault["repaired_at"]) if fault["stop_at"] or fault["repaired_at"] else end
+        for shown in mine:
+            when = at(shown["payload"].get("declared_at") or shown["started_at"])
+            if spec <= when < stop:
+                inside.add(shown["id"])
+            elif began <= when < spec:
+                early.add(shown["id"])
+        result = SUDDEN if fault["params"]["sudden"] else row["result"]
+        rows[fault["id"]] = {"result": result, "signal": row["deviation_signal"],
+                             "delay_hours": None if row["delay_seconds"] is None else round(
+                                 row["delay_seconds"] * hours, 2),
+                             "lead_hours": None if row.get("lead_seconds") is None else round(
+                                 row["lead_seconds"] * hours, 2)}
+    return {"faults": rows, "alarms": len(alarms), "false_alarms": sum(a["id"] not in inside for a in alarms),
+            "false_alarms_before_out_of_spec": len(early - inside)}
 
 
 def physics_story_summary(story):
@@ -494,12 +500,14 @@ def _inside(when, windows):
     return any(began <= when and (ended is None or when < ended) for began, ended in windows)
 
 
-def fit_dataset(adapter, channels, kind, scorer=None):
-    """The bands and, with a TSPulse scorer, its health model, fitted on the training split only, on its samples
-    outside every recorded fault of `kind` (the training split's own truth says which were healthy)."""
-    from .baseline import Condition, fit
+def healthy_rows(adapter, channels, kind):
+    """The training split's healthy reports: (rows, stretches). Rows are (source, signal, condition value, value) of
+    every sample outside every recorded fault of `kind` (the training split's own truth says which were healthy);
+    stretches are (source, [(report, condition value), ...]) of each unbroken healthy run."""
+    from .baseline import Condition
     windows = _windows_of(adapter.recorded_faults("train"), kind)
-    condition = Condition({"condition": adapter.condition, "gate": adapter.gate})
+    # A source with no operating condition or running state (MetroPT-3): one group per signal, every report judged.
+    condition = Condition({"condition": getattr(adapter, "condition", "line_speed"), "gate": getattr(adapter, "gate", None)})
     machine, rows, stretches, stretch = {}, [], [], []
     for sample in adapter.samples("train", channels):
         for signal, value in sample.values.items():
@@ -515,6 +523,14 @@ def fit_dataset(adapter, channels, kind, scorer=None):
         stretch.append((report, key))
     if stretch:
         stretches.append((adapter.name, stretch))
+    return rows, stretches
+
+
+def fit_dataset(adapter, channels, kind, scorer=None):
+    """The bands and, with a TSPulse scorer, its health model, fitted on the training split only, on its samples
+    outside every recorded fault of `kind` (the training split's own truth says which were healthy)."""
+    from .baseline import fit
+    rows, stretches = healthy_rows(adapter, channels, kind)
     units = {(adapter.name, name): adapter.channels[name].unit for name in channels}
     fitted_on = f"training split, {adapter.split()['train_label']}, outside every recorded {kind}"
     bands = fit(rows, units, condition=adapter.condition, gate=adapter.gate,
@@ -595,14 +611,16 @@ def _system(adapter):
     return getattr(adapter, "system", None) or f"{_rig(adapter)} (not a pneumatic cell)"
 
 
-def _noun(method):
-    return "early warning" if METHODS[method]["kind"] == "early_warning" else "deviation"
+def _noun(method, spec=None):
+    return "early warning" if (spec or METHODS[method])["kind"] == "early_warning" else "deviation"
 
 
-def _row(method, sections, runs, channels, kind, adapter, model_id=None):
-    """One method's report row, pooled over the sections of every run of the dataset (one for most datasets)."""
+def _row(method, sections, runs, channels, kind, adapter, model_id=None, spec=None):
+    """One method's report row, pooled over the sections of every run of the dataset (one for most datasets).
+    `spec` (role, baseline, title, kind) defaults to the method's entry in METHODS."""
     from .unfamiliar import wilson
-    spec, noun = METHODS[method], _noun(method)
+    spec = spec or METHODS[method]
+    noun = _noun(method, spec)
     measures = [{m["label"]: m["value"] for m in section["measures"]} for section in sections]
     scored = [r for section in sections for r in section["rows"] if r["scored"]]
     total = (lambda label: sum(m.get(label, 0) for m in measures))
@@ -942,7 +960,11 @@ def _seeds(text):
 
 def main(args, say=print):
     """The `evaluate-seeds` command: real TSPulse and Chronos when set up (else says which runs without them).
-    With `--dataset`, one benchmark section per public dataset; `--skip-simulator` runs only those."""
+    With `--dataset`, one benchmark section per public dataset; `--skip-simulator` runs only those. With `--fair`,
+    only the fair setup (`embodiq.fair_setup`, #72)."""
+    if getattr(args, "fair", False):
+        from .fair_setup import main as fair
+        return fair(args, say)
     health = forecaster = model = scorer = None
     scorer_off = "--no-tspulse" if args.no_tspulse else None
     simulator, datasets = not args.skip_simulator, tuple(args.dataset or ())

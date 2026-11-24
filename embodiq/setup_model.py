@@ -69,16 +69,26 @@ def _weights(weights, directory, hub, out):
     return True
 
 
-def setup_tspulse(directory=None, hub=None, out=print):
+def setup_tspulse(directory=None, hub=None, out=print, revision='main'):
     """Download the TSPulse weights once at their pinned revision, check them, and fit the healthy limits beside
-    them. Returns 0 when TSPulse is ready to score on this machine, else 1. Every problem is reported."""
+    them. Returns 0 when TSPulse is ready to score on this machine, else 1. Every problem is reported. Revision
+    "dualhead" (the similarity-search revision, #72) is only downloaded and loaded: it has no health limits."""
     from . import tspulse
-    directory = tspulse.model_dir(directory)
+    weights = tspulse.REVISIONS[revision]
+    directory = tspulse.model_dir(directory, revision)
     hub = (hub or os.environ.get('EMBODIQ_MODEL_HUB') or HUB).rstrip('/')
-    out(f'TSPulse health score: {tspulse.REPO} at {tspulse.REVISION[:12]} (Apache-2.0)')
+    out(f'TSPulse {revision}: {weights.repo} at {weights.revision[:12]} (Apache-2.0)')
     directory.mkdir(parents=True, exist_ok=True)
-    if not _weights(tspulse.WEIGHTS, directory, hub, out):
+    if not _weights(weights, directory, hub, out):
         return 1
+    if revision != 'main':
+        try:
+            tspulse.TSPulseScorer(directory, revision)
+        except tspulse.Unavailable as reason:
+            out(f'❌ {reason}')
+            return 1
+        out(f'✅ TSPulse {revision} ready in {directory}, with no network.')
+        return 0
     try:
         out('Fitting healthy limits on the simulated healthy runs (seeds 1–12) ...')
         tspulse.load(directory)
@@ -89,18 +99,24 @@ def setup_tspulse(directory=None, hub=None, out=print):
     return 0
 
 
-def setup_chronos(directory=None, hub=None, out=print):
-    """Download the Chronos-Bolt tiny weights once at their pinned revision, check them and load them. Returns 0
-    when Chronos is ready to forecast on this machine, else 1. Every problem is reported."""
+def setup_chronos(directory=None, hub=None, out=print, size='tiny'):
+    """Download one Chronos model's weights once at their pinned revision (Chronos-Bolt `size` tiny, small or base,
+    or Chronos-2 for size "2"), check them and load them. Returns 0 when it is ready to forecast on this machine,
+    else 1. Every problem is reported."""
     from . import early_warning
-    directory = early_warning.model_dir(directory)
+    weights = early_warning.SIZES[size]
+    directory = early_warning.model_dir(directory, size)
     hub = (hub or os.environ.get('EMBODIQ_MODEL_HUB') or HUB).rstrip('/')
-    out(f'Chronos early warning: {early_warning.REPO} at {early_warning.REVISION[:12]} (Apache-2.0)')
+    megabytes = sum(s for s, _ in weights.files.values()) / 1e6
+    out(f'Chronos early warning: {weights.repo} at {weights.revision[:12]} (Apache-2.0, {megabytes:.0f} MB)')
     directory.mkdir(parents=True, exist_ok=True)
-    if not _weights(early_warning.WEIGHTS, directory, hub, out):
+    if not _weights(weights, directory, hub, out):
         return 1
     try:
-        early_warning.ChronosForecaster(directory)
+        if size == '2':
+            early_warning.Chronos2Forecaster(directory)
+        else:
+            early_warning.ChronosForecaster(directory, size)
     except early_warning.Unavailable as reason:
         out(f'❌ {reason}')
         return 1

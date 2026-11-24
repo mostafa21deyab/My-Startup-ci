@@ -54,8 +54,17 @@ WEIGHTS = Weights("TSPulse", REPO, REVISION, FILES, "EMBODIQ_TSPULSE_DIR", "data
                   Unavailable)
 
 
-def model_dir(directory=None):
-    return WEIGHTS.directory(directory)
+# The revision the model card recommends for similarity search (#72, K4): same repo, its own pinned files (4.3 MB).
+DUALHEAD = Weights("TSPulse dual-head", REPO, "b12164578f7b893ada0028c00d292ba10383d25a",
+                   {"config.json": (3522, "4a09cdf00f3146a932954cf5a47ff0e767224de1dce8ae456e73d56bbec81621"),
+                    "model.safetensors": (4305624, "b9332ae796ec7c313f991ed32dbec62c29a8e673281decb7308f955bdda7aae0")},
+                   "EMBODIQ_TSPULSE_DUALHEAD_DIR", "data/models/tspulse-r1-dualhead",
+                   "uv run --group tspulse python -m embodiq setup-tspulse --revision dualhead", "tspulse", Unavailable)
+REVISIONS = {"main": WEIGHTS, "dualhead": DUALHEAD}
+
+
+def model_dir(directory=None, revision="main"):
+    return REVISIONS[revision].directory(directory)
 
 
 def channels(simulator=None):
@@ -67,19 +76,29 @@ def channels(simulator=None):
 
 
 class TSPulseScorer:
-    """The real model at the seam, from local files only."""
+    """The real model at the seam, from local files only. `revision` "main" (hybrid all-head, the card's pick for
+    anomaly detection) or "dualhead" (the card's pick for similarity search, #72); `embedding` "backbone" (the
+    register tokens of the backbone, as #58 built case memory) or "decoder" (the vendor helper's default,
+    `get_embeddings(component="decoder", mode="register")`); `mask_type` None keeps the checkpoint's own ("var_hybrid":
+    in eval it still hides a random 70 % of every window and ignores the mask given, so scores vary call to call), or
+    "user", as the vendor's notebooks load it: only the points the caller marks unobserved are hidden (#72)."""
 
-    def __init__(self, directory=None):
-        directory = WEIGHTS.check(directory)
+    def __init__(self, directory=None, revision="main", embedding="backbone", mask_type=None):
+        weights = REVISIONS[revision]
+        directory = weights.check(directory)
         try:
             import torch
             from tsfm_public.models.tspulse import TSPulseForReconstruction
         except ImportError as error:
-            raise WEIGHTS.missing_runtime(error, "granite-tsfm") from None
+            raise weights.missing_runtime(error, "granite-tsfm") from None
         self.torch = torch
-        self.model = TSPulseForReconstruction.from_pretrained(str(directory), local_files_only=True).eval()
-        self.id, self.version = REPO, WEIGHTS.version
-        self.title = "IBM granite TSPulse r1"
+        extra = {"mask_type": mask_type} if mask_type else {}
+        self.model = TSPulseForReconstruction.from_pretrained(str(directory), local_files_only=True, **extra).eval()
+        self.id, self.version = REPO, weights.version + (f"-{mask_type}-mask" if mask_type else "")
+        self.revision, self.embedding, self.mask_type = revision, embedding, mask_type
+        self.title = "IBM granite TSPulse r1" + ("" if revision == "main" else f" ({revision})") + \
+            ("" if embedding == "backbone" else f", {embedding} embeddings") + \
+            (f", {mask_type} mask" if mask_type else "")
         self.registers = self.model.config.patch_register_tokens
         self.width = self.model.config.d_model
 
@@ -114,10 +133,37 @@ class TSPulseScorer:
         return [list(e) for e in out]
 
     def embed(self, windows):
-        """The register tokens of the backbone: `patch_register_tokens` × `d_model` values per window."""
+        """The register tokens of the backbone (`patch_register_tokens` × `d_model` values per window), or with
+        `embedding` "decoder" the vendor helper's register embedding of the decoder."""
         values, masks = self._tensors(windows, hide_last=False)
+        if self.embedding == "decoder":
+            from tsfm_public.models.tspulse.utils.helpers import get_embeddings
+            with self.torch.no_grad():
+                found = get_embeddings(self.model, values, masks, component="decoder", mode="register")
+            return found.reshape(len(windows), -1).tolist()
         hidden = self._forward(values, masks)["backbone_hidden_state"]
         return hidden.reshape(len(windows), -1, self.width)[:, -self.registers:, :].reshape(len(windows), -1).tolist()
+
+    def ad_scores(self, windows, aggregation_length=64, batch=64):
+        """The vendor anomaly pipeline's per-window scores (`TSPulseADUtility.compute_score`, granite-tsfm): each
+        window is CONTEXT + 1 rows of C channel values, oldest first. Heads: "time" and "fft", the squared error of
+        the patch-wise masked reconstruction over the context's last `aggregation_length` points; "forecast", the
+        squared error of the one-step forecast of the newest row from the CONTEXT before it. Means over the points
+        and channels, as the pipeline computes them; its stride-1 windows, smoothing and scaling are the caller's."""
+        from tsfm_public.models.tspulse.utils.ad_helpers import TSPulseADUtility
+        utility = TSPulseADUtility(self.model, mode=list(MODES), aggregation_length=aggregation_length)
+        torch, out = self.torch, []
+        for i in range(0, len(windows), batch):
+            x = torch.tensor(windows[i:i + batch], dtype=torch.float32)
+            b, length, channels = x.shape
+            # Channel-independent (the checkpoint's "common_channel" mode, one input channel): each channel is its own
+            # series; the mean over channels is the pipeline's mean over the channel axis.
+            x = x.permute(0, 2, 1).reshape(b * channels, length, 1)
+            with torch.no_grad():
+                scores = utility.compute_score({"past_values": x[:, :-1, :], "future_values": x[:, -1:, :]})
+            means = {mode: scores[mode].reshape(b, channels).mean(1) for mode in MODES}
+            out += [{mode: float(means[mode][k]) for mode in MODES} for k in range(b)]
+        return out
 
 
 def _z(source, report, speed, index, signals):
@@ -204,9 +250,18 @@ class Health:
 
     def score(self, source, windows):
         """(score, signal index, mode) of the newest sample: the largest error over its healthy limit."""
-        limits = self.limits[source]
-        return max((error / limits[mode], c, mode)  # every limit is above 0 (checked when built)
-                   for c, errors in enumerate(self.scorer.errors(windows)) for mode, error in zip(MODES, errors))
+        return self.scores([(source, windows)])[0]
+
+    def scores(self, items):
+        """`score` for many (source, windows) samples, asking the scorer once for all their windows (P5)."""
+        flat = [window for _, windows in items for window in windows]
+        errors, out, i = self.scorer.errors(flat) if flat else [], [], 0
+        for source, windows in items:
+            limits, mine = self.limits[source], errors[i:i + len(windows)]
+            i += len(windows)
+            out.append(max((error / limits[mode], c, mode)  # every limit is above 0 (checked when built)
+                           for c, errors_c in enumerate(mine) for mode, error in zip(MODES, errors_c)))
+        return out
 
 
 def calibration_key(scorer, bands):
@@ -311,13 +366,16 @@ class HealthEvaluator:
         if not rows:
             return 0
         # Score first, with no lock held: the model is slow, and other workers write to this store meanwhile.
-        scored = []
+        ready = []
         for row in rows:
             if row["source"] in self.health.channels:
                 sampler = Sampler(self.health, row["source"], state["machines"].setdefault(row["source"], {}))
                 sample = sampler.feed(row)
                 if sample:
-                    scored.append((row["source"], sample, self.health.score(row["source"], sample["windows"])))
+                    ready.append((row["source"], sample))
+        # One call to the model for the whole batch's windows (P5: one window set per sample was slow).
+        results = self.health.scores([(source, sample["windows"]) for source, sample in ready])
+        scored = [(source, sample, result) for (source, sample), result in zip(ready, results)]
         # Then write the batch in one short transaction.
         with self.store.transaction():
             for source, sample, result in scored:

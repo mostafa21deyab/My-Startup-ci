@@ -140,10 +140,11 @@ class TSPulseBackend:
     id = "tspulse-fingerprint"
     name = "TSPulse"
 
-    def __init__(self, health):
-        self.health = health
-        self.version = health.model["version"]
-        self.title = f"TSPulse fingerprint · register-token embedding, cosine distance · {health.scorer.title}"
+    def __init__(self, health, metric="cosine"):
+        """`metric` "cosine" (as #58 built it) or "l2" (the vendor's similarity-search notebook, #72)."""
+        self.health, self.metric = health, metric
+        self.version = health.model["version"] + ("" if metric == "cosine" else f"-{metric}")
+        self.title = f"TSPulse fingerprint · register-token embedding, {metric} distance · {health.scorer.title}"
 
     def fit(self, _raws):
         return self
@@ -162,6 +163,8 @@ class TSPulseBackend:
         return raw
 
     def distance(self, a, b):
+        if self.metric == "l2":
+            return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
         dot = sum(x * y for x, y in zip(a, b))
         size = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
         return 1 - dot / size if size else 1.0
