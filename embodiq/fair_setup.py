@@ -449,7 +449,7 @@ def tspulse_heads(source, rows, scales, signals, scorer, cost, score_from=None):
             rows_kept.append((first, shown))
     tracks = {head: _track(source) for head in spec["heads"]}
     if len(history) <= context:
-        return tracks
+        return {}  # no window of 512 points of history and the newest: TSPulse cannot score this source
     array = np.asarray(history, dtype=np.float32)
     raw = {head: [] for head in spec["heads"]}
     chunk, first = 2048, context
@@ -890,7 +890,7 @@ def _replay(where, part, channels, scales, numeric, scorer, forecasters, cost, c
         covered = _clip(covered, score_from, end)
     return {"label": part.split()["held_out_label"], "truth": recorded, "covered": covered, "kind": kind,
             "tracks": {m: list(t.values()) for m, t in {**detection, **forecast}.items()},
-            "heads": list(heads.values()), "score_from": score_from, "observations": observations,
+            "heads": [h for h in heads.values() if h], "score_from": score_from, "observations": observations,
             "series": series is not None, "evidence": paths["evidence"], "part": part}
 
 
@@ -976,6 +976,7 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
     from .datasets import load
     from .multi_seed import _runs, _system, healthy_rows
     say = log or (lambda message: None)
+    notes = list(off or [])
     adapter = load(name, directory)
     workdir = Path(workdir or tempfile.mkdtemp(prefix=f"embodiq-fair-{name}-"))
     cost, calibration = Cost(), Calibration()
@@ -1027,13 +1028,19 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
         for i, run in enumerate(tests):
             combined, val_combined, scales = _tspulse_variants([run], val_of(i))
             variants[i] = (combined, val_combined, scales)
+    # Per method, per test run it could be scored on: (section, threshold, false positives counted as tuned). A run
+    # a method cannot score (TSPulse without 512 points of history, a threshold not tuned) is said, never dropped
+    # silently, and every comparison uses only runs both sides scored (review T1).
+    scored, skipped = {}, {}
     for method in method_names:
-        sections, per_run, counted = [], {}, 0
+        scored[method], skipped[method] = {}, {}
         for i, run in enumerate(tests):
             validation = val_of(i)
             if method == "tspulse":
                 combined, val_combined, scales = variants[i]
                 if not combined or not val_combined:
+                    skipped[method][i] = (f"fewer than {SETTINGS['tspulse']['context'] + 1} points (512 of history and "
+                                          "the newest) in " + ("this run" if not combined else "its validation runs"))
                     continue
                 head, threshold = _pick_head(validation, val_combined, early_hours)
                 test_tracks = [c[head] for c in combined if head in c]
@@ -1041,25 +1048,57 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
             else:
                 threshold = _tuned(method, validation, lambda r: r["tracks"].get(method, []))
                 test_tracks = run["tracks"].get(method, [])
+            if "not_tuned" in threshold and several:
+                skipped[method][i] = f"not tuned ({threshold['not_tuned']})"
+                continue
             found = raised(test_tracks, threshold["value"], method, *_rules(method))
-            sections.append(_section(run, method, found, early_hours))
+            section = _section(run, method, found, early_hours)
             if keep is not None:
                 keep.setdefault("methods", {}).setdefault(method, []).append(
-                    {"run": i, "threshold": threshold, "shown": found, "section": sections[-1]})
-            per_run[run["label"]] = threshold
-            counted += _as_tuned(test_tracks, healthy_mask(run["truth"], run["kind"], run["score_from"]),
-                                 threshold["value"], method)
-        if not sections:
-            continue
+                    {"run": i, "threshold": threshold, "shown": found, "section": section})
+            counted = _as_tuned(test_tracks, healthy_mask(run["truth"], run["kind"], run["score_from"]),
+                                threshold["value"], method)
+            scored[method][i] = (section, threshold, counted)
+        for i, why in skipped[method].items():
+            notes.append(f"{method} not scored on {tests[i]['label']}: {why}")
+
+    def runs_of(indices):
+        if len(indices) == len(tests):
+            return runs_label
+        return f"{runs_label}, the {len(indices)} of {len(tests)} runs every method in the comparison scored"
+
+    def row_on(method, indices):
+        per_run = {tests[i]["label"]: scored[method][i][1] for i in indices}
         values = {label: t["value"] if math.isfinite(t["value"]) else None for label, t in per_run.items()}
         threshold = next(iter(per_run.values())) if not several else {
             "per_experiment": values, "values": _spread(list(values.values())),
             "target_rate": SETTINGS["target_false_positives_per_healthy_hour"],
             "validation": "held-out rows of the other experiments (leave one out)",
-            "not_tuned": sum("not_tuned" in t for t in per_run.values())}
+            "not_tuned": {tests[i]["label"]: why for i, why in skipped[method].items() if why.startswith("not tuned")}}
         used = numeric if family_of(method) == "detection" else [_series_signal(adapter)]
-        rows.append(dataset_row(method, sections, threshold, runs_label, label, used, _cost_of(method, cost)))
-        rows[-1]["false_positives_counted_as_tuned"] = _rate(counted, rows[-1]["healthy_hours"])
+        row = dataset_row(method, [scored[method][i][0] for i in indices], threshold, runs_of(indices), label, used,
+                          _cost_of(method, cost))
+        row["scored_runs"] = [tests[i]["label"] for i in indices]
+        row["false_positives_counted_as_tuned"] = _rate(sum(scored[method][i][2] for i in indices),
+                                                        row["healthy_hours"])
+        return row
+
+    rows, made = [], set()
+    for method in method_names:
+        if scored[method]:
+            rows.append(row_on(method, sorted(scored[method])))
+            made.add((method, tuple(sorted(scored[method]))))
+    for row in [r for r in rows if r["role"] == "learned"]:
+        bases = [m for m in method_names if role_of(m) == "baseline" and family_of(m) == row["family"]]
+        common = sorted(set(scored[row["method"]]).intersection(*(scored[m] for m in bases)))
+        if not common or len(common) == len(tests):
+            continue
+        for method in (row["method"], *bases):
+            if (method, tuple(common)) not in made:
+                made.add((method, tuple(common)))
+                rows.append(row_on(method, common))
+        if len(common) < len(scored[row["method"]]):
+            rows.remove(row)  # the learned row stands only on runs its baselines scored too
     require_all_baselines(rows)
     if keep is not None:
         keep.update(tests=tests, early_hours=early_hours, system=_system(adapter), adapter=adapter)
@@ -1074,7 +1113,7 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
                       "the other experiments' held-out rows (leave one out)",
                       "validation_healthy_hours": val_hours, "test": [r["label"] for r in tests]},
             "fitted": fitted, "rows": rows, "baseline_wins": fair_wins(rows), "calibration": calibration.report(),
-            "cost": {"machine": machine(), "methods": cost.report()}, "off": list(off or [])}
+            "cost": {"machine": machine(), "methods": cost.report()}, "off": notes}
 
 
 def _series_signal(adapter):

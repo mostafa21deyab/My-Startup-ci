@@ -279,7 +279,7 @@ def dataset_track(name, directory=None, scorer=None, forecasters=(), workdir=Non
     tests = keep["tests"]
     rows = []
     for fair_row in fair["rows"]:
-        kept = keep["methods"][fair_row["method"]]
+        kept = [k for k in keep["methods"][fair_row["method"]] if tests[k["run"]]["label"] in fair_row["scored_runs"]]
         sections = [k["section"] for k in kept]
         runs = [tests[k["run"]] for k in kept]
         rows.append(fair_row | {"groups": dataset_groups(sections, runs),
@@ -287,6 +287,7 @@ def dataset_track(name, directory=None, scorer=None, forecasters=(), workdir=Non
                                 "gate": "signal-only" if fair_row["family"] == "forecast" else None})
     gate = {}
     forecaster = _today_forecaster(forecasters)
+    every_run = next((r["runs"] for r in rows if len(r["scored_runs"]) == len(tests)), None)
     if any(r["series"] for r in tests):
         say(f"Report ({name}): today's gate on the test split...")
         found = []
@@ -303,8 +304,8 @@ def dataset_track(name, directory=None, scorer=None, forecasters=(), workdir=Non
             row = fair_setup.dataset_row(TODAY[method], sections, {"setting": "hours ≤ 8" if method == "trend"
                                                                    else "chance ≥ 0.5 (setting)", "open_after": 1,
                                                                    "close_after": 2},
-                                         rows[0]["runs"], rows[0]["label"], [tests[0]["part"].series().signal], None)
-            row.update(title=TODAY_TITLES[method], role="baseline" if method == "trend" else "learned",
+                                         every_run, rows[0]["label"], [tests[0]["part"].series().signal], None)
+            row.update(title=TODAY_TITLES[method], scored_runs=[run["label"] for run in tests], role="baseline" if method == "trend" else "learned",
                        family="forecast", gate="cause-table", cause_table=False,
                        groups=dataset_groups(sections, tests),
                        false_positives_counted_as_tuned={"count": sum(_renewed(f[method], r["truth"])

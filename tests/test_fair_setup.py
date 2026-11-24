@@ -334,3 +334,30 @@ def test_the_physics_cell_tunes_on_its_validation_healthy_seeds_and_scores_its_s
         assert row["healthy_hours"] == pytest.approx(48.0)  # the one healthy test seed
     assert any("TSPulse not run on the physics cell" in line and "512" in line for line in report["off"])
     assert "chronos-wide-ctx16" in by_method and by_method["chronos-wide-ctx16"]["role"] == "learned"
+
+
+def three_experiments(directory, short_rows=None):
+    """SKAB files of other/5, other/6 and other/7 (sharp, faulty rows 450-539); other/7 cut to `short_rows`."""
+    from datetime import datetime
+    experiments = dict(EXPERIMENTS, **{"other/7": {"start": datetime(2020, 2, 8, 18), "onset": "sharp",
+                                                   "changepoints": (450,)}})
+    data = skab_files(directory, experiments)
+    if short_rows:
+        path = data / "data" / "other" / "7.csv"
+        path.write_text("\n".join(path.read_text().splitlines()[:short_rows + 1]) + "\n")
+    return data
+
+
+def test_a_run_tspulse_cannot_score_is_said_and_its_baselines_are_compared_on_the_same_runs(tmp_path):
+    # Review T1: other/7 has 500 rows, fewer than TSPulse's 512-point history, so TSPulse cannot score it. The
+    # report says so, and TSPulse is set beside every baseline on the two experiments it did score, not all three.
+    report = evaluate_dataset_fair("skab", three_experiments(tmp_path / "data", 500), scorer=FakeAD(),
+                                   workdir=tmp_path / "run")
+    tspulse = next(r for r in report["rows"] if r["method"] == "tspulse")
+    assert tspulse["scored_runs"] == ["other/5 rows 401-600", "other/6 rows 401-600"]
+    assert any("tspulse" in line and "other/7" in line and "512" in line for line in report["off"])
+    same = [r for r in report["rows"] if r["runs"] == tspulse["runs"] and r["role"] == "baseline"]
+    assert {r["method"] for r in same} == set(DETECTION_BASELINES)
+    assert all(r["scored_runs"] == tspulse["scored_runs"] and r["episodes"] == 2 for r in same)
+    everything = next(r for r in report["rows"] if r["method"] == "bands" and r["runs"] != tspulse["runs"])
+    assert everything["episodes"] == 3 and len(everything["scored_runs"]) == 3
