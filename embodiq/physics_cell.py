@@ -39,7 +39,7 @@ __all__ = ["DEFAULT_RUN_SECONDS", "NAMESPACE", "PALLETIZER", "PERIOD", "PNEUMATI
 
 
 class HealthyOnly(ValueError):
-    """The physics cell plays healthy scenarios only until wear and injected faults exist (#70)."""
+    """A legacy fault scenario on the physics cell: its faults are ramps and severities, not physical states."""
 
 
 # --- Parameter table -------------------------------------------------------------------------------------------
@@ -714,7 +714,7 @@ class _Run:
             life = wear.draw_life(random.Random(f"physics-wear:{seed}:{spec['id']}"))
             self.faults[spec["id"]] = {"spec": spec, "kind": spec["kind"], "station": spec["station"], "life": life}
         self.truth = {fid: {"marks": {}, "quantity": {}} for fid in self.faults}
-        self._paths_cache, self._pending, self.stop_reports = {}, (), {}
+        self._paths_cache, self._pending, self.stop_reports, self.causes = {}, (), {}, []
 
     # Slow state ------------------------------------------------------------------------------------------------
     def initial(self):
@@ -1011,13 +1011,10 @@ class _Run:
             while i < self.n:
                 marks, h = [], self.hours[i]
                 repairs = reset is not None and h >= stopped_at + reset - 1e-9
-                if repairs:
-                    for fid, f in self.faults.items():
-                        part = state[fid]
-                        if part["begun"] and part["out"] and not part["repaired"] and f["station"] in (
-                                *stop, "air-line"):
-                            part["repaired"] = True
-                            marks.append({"id": fid, "mark": "repaired"})
+                if repairs:  # maintenance replaces the parts that stopped it; other worn parts stay as they are
+                    for fid in self.causes:
+                        state[fid]["repaired"] = True
+                        marks.append({"id": fid, "mark": "repaired"})
                     break
                 self._step(i, state, False, 0.0, air_nl, marks)
                 header = self._stopped_header(i, state, supply)
@@ -1142,10 +1139,8 @@ class _Run:
                                       RetractedSensor=extending and x <= unit["on_ret"])
                 self.stop_reports[name] = {k: stations[name][k] for k in ("ValveCommand", "ExtendedSensor",
                                                                           "RetractedSensor")}
-            for fid, f in self.faults.items():
-                part = state[fid]
-                if part["begun"] and part["out"] and not part["repaired"] and f["station"] in (*timed_out, "air-line"):
-                    marks.append({"id": fid, "mark": "stop"})
+            self.causes = self._causes(i, row, header, timed_out)
+            marks += [{"id": fid, "mark": "stop"} for fid in self.causes]
             running = False
         counts["infeed"] += self.speed[i] * seconds / 60
         idle = lanes is None
@@ -1160,6 +1155,33 @@ class _Run:
         if timed_out:
             self.stopped_by = tuple(timed_out)
         return sample, (tuple(timed_out) if timed_out else None), tests
+
+    def _times_out(self, i, row, header, stations):
+        """Whether any of these stations' strokes at sample i (with the first one after a rest) exceed the PLC
+        timeout in this row's state."""
+        lanes = self.integrate(i, [row], np.array([header]))["lanes"].get(i, {})
+        operate = _v("sensor_operate_time")
+        for name in stations:
+            for kind, out in lanes.get(name, {}).items():
+                for k in ("extend", "retract"):
+                    if math.isnan(out[k]) or out[k] * 1e3 + operate > TIMEOUT_MS:
+                        return True
+        return False
+
+    def _causes(self, i, row, header, timed_out):
+        """The faults that stopped the cell: each out-of-spec fault on a timed-out station or the air line whose
+        removal alone lets those strokes finish (the sample re-integrated without it). When none does alone, they
+        stopped it together and all count."""
+        candidates = [fid for fid, f in self.faults.items() if row["state"][fid]["begun"] and row["state"][fid][
+            "out"] and not row["state"][fid]["repaired"] and f["station"] in (*timed_out, "air-line")]
+        causes = []
+        for fid in candidates:
+            trial = {key: dict(part) for key, part in row["state"].items()}
+            trial[fid]["repaired"] = True
+            regulated = self.regulated[i] if self.faults[fid]["kind"] == "D" else header
+            if not self._times_out(i, dict(row, state=trial), regulated, timed_out):
+                causes.append(fid)
+        return causes or candidates
 
     def _stopped(self, i, stop, header, supply, counts, used, last, tests, marks, state, air_nl):
         stations = {}
@@ -1192,7 +1214,8 @@ class _Run:
         for mark in marks:
             entry = self.truth[mark["id"]]
             entry["marks"].setdefault(mark["mark"], i)
-            entry["quantity"][mark["mark"]] = self.quantities(mark["id"], state)
+            if mark["mark"] != "repaired":
+                entry["quantity"][mark["mark"]] = self.quantities(mark["id"], state)
         for fid in self.faults:
             if state[fid]["begun"] and not state[fid]["repaired"]:
                 self.truth[fid]["quantity"]["end"] = self.quantities(fid, state)
@@ -1281,8 +1304,11 @@ def _scatter(twin, station, signal, floor):
 
 def _shown_by(faulted, twin, start, end):
     """Signals on which the faulted run moved from its no-fault twin by more than the detection scatter (WEAR
-    `detection_scatter`) between samples `start` and `end` (exclusive), while both ran or idled (not stopped)."""
+    `detection_scatter`) between samples `start` and `end` (exclusive), while both runs stand stopped or run at
+    the same samples: once one stops and the other does not, their stops and repairs no longer line up, so a later
+    difference says nothing about this fault."""
     floors, limit, shown = _floors(), wear.v("detection_scatter"), {}
+    end = next((k for k in range(start, end) if _live(faulted[k]) != _live(twin[k])), end)
     for station, spec in STATIONS.items():
         for signal, (kind, _) in spec["signals"].items():
             if kind != D or signal in SIGNATURE_SKIP:

@@ -91,7 +91,8 @@ def main():
     from .simulators import DEFAULT as DEFAULT_SIMULATOR, SIMULATORS
     simulator_help = (f"Which simulated packaging cell plays (default {DEFAULT_SIMULATOR}): legacy = the first, "
                       "fictional physics, every fault scenario; physics = ISO 6358 flow, chamber ODE and a real part "
-                      "set (docs/physics-cell.md), healthy scenarios only until #70")
+                      "set (docs/physics-cell.md), healthy scenarios and physics fault scenarios (format physics: "
+                      "starting part ages, events, conditions; in evaluate-seeds)")
     walkthrough.add_argument("--simulator", choices=sorted(SIMULATORS), default=DEFAULT_SIMULATOR,
                              help=f"With --packaging: {simulator_help}")
     walkthrough.add_argument("--run-seconds", type=positive, default=60.0,
@@ -147,6 +148,8 @@ def main():
                        "main checkout, or EMBODIQ_DATASETS_DIR/NAME/raw)")
     seeds.add_argument("--skip-simulator", action="store_true", help="Only the dataset sections; no simulated runs")
     seeds.add_argument("--simulator", choices=sorted(SIMULATORS), default=DEFAULT_SIMULATOR, help=simulator_help)
+    seeds.add_argument("--story-scenario", help="The fault scenario the story seeds play (default: full-story on "
+                       "the legacy cell, physics-story on the physics cell); a built-in name or a scenario file")
     seeds.add_argument("--network-smoke-seconds", type=int, default=0,
                        help="With --dataset: also send this many seconds of the held-out split over the real OPC UA "
                             "path into the collector and compare with the replay from files (600 = 10 minutes)")
@@ -262,9 +265,16 @@ def main():
                     chosen = load_scenario(args.fault_scenario)
                 except ScenarioError as error:
                     parser.error(str(error))
+                physics_format = chosen.get("format") == "physics"
+                if args.simulator == "legacy" and physics_format:
+                    parser.error(f"Fault scenario {chosen['name']} is a physics scenario (starting part ages); "
+                                 "play it with --simulator physics in evaluate-seeds")
                 if args.simulator != "legacy" and chosen["faults"]:
-                    parser.error(f"Simulator {args.simulator} plays healthy scenarios only until wear and injected "
-                                 f"faults exist (#70); pick --fault-scenario healthy or --simulator legacy")
+                    # The demo's scorecard scores injected faults; a physics run records its faults with out of
+                    # spec and stop instead, which only evaluate-seeds scores so far (#70; scorecard: #72/#73).
+                    parser.error(f"The demo plays simulator {args.simulator} healthy only: its scorecard does not "
+                                 "score recorded faults yet. Score physics fault scenarios with evaluate-seeds "
+                                 f"--simulator {args.simulator}; pick --fault-scenario healthy or --simulator legacy")
                 from .likely_causes import check_confidence_level
                 try:
                     check_confidence_level(args.confidence_level)

@@ -13,6 +13,7 @@ from the code's own output:
 """
 
 from embodiq.fault_scenarios import parse_scenario
+from embodiq.leak_check import truth_shown
 from embodiq.simulators import simulator
 
 PHYSICS = simulator("physics")
@@ -82,6 +83,9 @@ def test_starting_ages_and_drawn_lives_live_only_in_the_recorded_faults_which_ke
     # A failure none of the signals or tests shows is "not detectable", with the sensor or test that would.
     assert e1["not_detectable"] is True and "off-time after a rest" in e1["would_show"]
     assert c1["not_detectable"] is False
+    # The leak check that guards every live page and API knows these fields and the unlisted faults' ids.
+    for shown in (repr({"starting_age": 2.1}), repr({"life_multiplier": 1.1}), "out_of_spec_at", "U5 began"):
+        assert truth_shown(shown, scenario)
 
 
 def leak_tests(samples, station):

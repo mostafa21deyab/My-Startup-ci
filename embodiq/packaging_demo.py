@@ -476,10 +476,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                     delay = began + sample["index"] * PERIOD - asyncio.get_running_loop().time()
                     if delay > 0:
                         await asyncio.sleep(delay)
-                    for fault in sample["onsets"]:
-                        truth.fault_began(run, fault, sample["machine_hours"])
-                    for fault_id in sample["repairs"]:
-                        truth.fault_repaired(run, fault_id, sample["machine_hours"])
+                    truth.write_sample(run, sample)
                     source_time = start + timedelta(hours=sample["machine_hours"])
                     now = datetime.now(timezone.utc)
                     for station in sorted(STATIONS, key=lambda name: not sample["stations"][name]["FaultCode"]):
