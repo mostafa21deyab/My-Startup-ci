@@ -71,6 +71,8 @@ def test_unlisted_faults_never_enter_a_training_set_and_recorded_faults_keep_out
     assert "E1" not in run["methods"]["bands"]["faults"]
     assert set(run["methods"]["bands"]["faults"]) == {"U1", "U5", "U2"}
     assert {"result", "delay_hours", "lead_hours", "signal"} <= set(run["methods"]["bands"]["faults"]["U1"])
+    # A sudden fault (② = ③) leaves no window a warning could fall in: counted apart, not as a miss.
+    assert run["methods"]["bands"]["faults"]["U1"]["result"].startswith("Not scored (sudden")
     summary = streams["recorded_faults"]
     assert summary["label"] == "simulated (physics cell)"
     assert summary["out_of_spec_and_stop"]["101"]["U1"] == [3.0, 3.0]

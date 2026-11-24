@@ -261,6 +261,7 @@ def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, healt
 
 # Each method on a physics story run: (report key, model id or None for the Chronos forecaster, alarm kind, its
 # baseline's key). Bands and the straight-line trend are the simple baselines.
+SUDDEN = "Not scored (sudden: out of spec at the stop, ② = ③)"  # no window a warning could fall in
 PHYSICS_METHODS = (("bands", "healthy-bands", "deviation", None), ("tspulse", "tspulse", "deviation", "bands"),
                    ("trend", "straight-line-trend", "early_warning", None),
                    ("chronos", None, "early_warning", "trend"))
@@ -318,7 +319,8 @@ def physics_story_result(run, seed, tspulse_on, forecaster):
                     inside.add(shown["id"])
                 elif began <= when < spec:
                     early.add(shown["id"])
-            rows[fault["id"]] = {"result": row["result"], "signal": row["deviation_signal"],
+            result = SUDDEN if fault["params"]["sudden"] else row["result"]
+            rows[fault["id"]] = {"result": result, "signal": row["deviation_signal"],
                                  "delay_hours": None if row["delay_seconds"] is None else round(
                                      row["delay_seconds"] * hours, 2),
                                  "lead_hours": None if row.get("lead_seconds") is None else round(
@@ -341,6 +343,7 @@ def physics_story_summary(story):
         ids = sorted({fid for run in runs for fid in run["faults"]})
         methods[key] = {"baseline": baseline, "hits": sum(r["result"] == "Hit" for r in results),
                         "misses": sum(r["result"] == "Miss" for r in results),
+                        "sudden": sum(r["result"] == SUDDEN for r in results),
                         "lead_hours": {fid: spread([run["faults"].get(fid, {}).get("lead_hours") for run in runs])
                                        for fid in ids},
                         "false_alarms": spread([run["false_alarms"] for run in runs]),
