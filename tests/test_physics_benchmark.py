@@ -58,6 +58,12 @@ def test_unlisted_faults_never_enter_a_training_set_and_recorded_faults_keep_out
 
     streams = report["streams"]
     assert streams["simulator"] == "physics" and streams["story_scenario"] == str(story)
+    # The air supply the runs used: what the MetroPT-3 bridge (#71) calibrated, and what stays assumed or a claim.
+    air = streams["air_supply"]
+    assert {name for name, p in air.items() if p["status"] == "calibrated"} == {
+        "load_pressure", "network_leak", "air_line_pressure_noise"}
+    assert air["unload_pressure"]["status"] == "assumed" and air["compressor_delivery"]["status"] == "claim"
+    assert all(p["source"] for p in air.values())
     [run] = streams["per_seed"]["story"]
     recorded = {f["id"]: f for f in run["recorded_faults"]}
     assert set(recorded) == {"U1", "U5", "U2", "E1"}

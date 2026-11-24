@@ -253,6 +253,9 @@ def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, healt
               "chronos": getattr(forecaster, "title", None), "likely_causes_gate": likely_causes is not None,
               "per_seed": {"story": story, "healthy": healthy}, "summary": summary,
               "baseline_wins": streams_baseline_wins(summary)}
+    if cell == "physics":
+        from .air_bridge import air_supply
+        report["air_supply"] = air_supply()  # calibrated from MetroPT-3's training split (#71), claims, assumed
     if story and not legacy_story:
         report["recorded_faults"] = physics_story_summary(story)
         report["baseline_wins"] += physics_baseline_wins(report["recorded_faults"])

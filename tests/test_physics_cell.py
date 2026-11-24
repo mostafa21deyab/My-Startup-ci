@@ -179,5 +179,5 @@ def test_the_equations_and_every_parameter_with_its_source_are_documented():
         shown = " / ".join(f"{v:g}" if isinstance(v, float) else str(v) for v in value) if isinstance(
             value, tuple) else (f"{value:g}" if isinstance(value, float) else str(value))
         assert rows[name][0].strip() == shown and rows[name][2] == parameter["status"]
-        assert parameter["status"] in {"claim", "paper", "derived", "given", "assumed", "unverified"}
+        assert parameter["status"] in {"claim", "paper", "derived", "given", "calibrated", "assumed", "unverified"}
         assert parameter["source"].strip()

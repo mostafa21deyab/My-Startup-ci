@@ -153,6 +153,11 @@ def main():
     seeds.add_argument("--network-smoke-seconds", type=int, default=0,
                        help="With --dataset: also send this many seconds of the held-out split over the real OPC UA "
                             "path into the collector and compare with the replay from files (600 = 10 minutes)")
+    bridge = commands.add_parser("calibrate-air-supply", help="The bridge (#71): measure MetroPT-3's training split, "
+                                 "transfer what it can to the physics cell's air supply and check healthy simulated "
+                                 "runs side by side; writes a JSON report. Needs setup-dataset metropt-3 once")
+    from .air_bridge import add_arguments as bridge_arguments
+    bridge_arguments(bridge)
     dataset_setup = commands.add_parser("setup-dataset", help="Download a public dataset once (checksum and licence "
                                         "recorded) into data/datasets/NAME of the main checkout")
     dataset_setup.add_argument("name", choices=sorted(known_datasets()))
@@ -237,6 +242,13 @@ def main():
             except DatasetMissing as error:
                 parser.exit(1, f"{error}\n")
             return
+        if args.command == "calibrate-air-supply":
+            from .air_bridge import run as calibrate_air_supply
+            from .datasets import DatasetMissing
+            try:
+                raise SystemExit(calibrate_air_supply(args, lambda message: print(message, flush=True)))
+            except DatasetMissing as error:
+                parser.exit(1, f"{error}\n")
         if args.command == "setup-dataset":
             from .datasets import setup_dataset
             raise SystemExit(setup_dataset(args.name, args.dir))

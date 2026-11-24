@@ -12,7 +12,8 @@ Sources and keys (F1, S2, I3, CA06, AN05, TR19, K1, AC …) are those of
 source: **SC1** = SMC AS in-line speed controllers catalog, "Flow Rate and Sonic Conductance", p.3
 (<https://static.smc.eu/pdf/AS-B_in-line_EU.pdf>), model AS3002F, the current successor of the AS3001F named in
 the speed chart. Labels: **claim** (vendor document), **paper** (paper or standard), **derived** (our arithmetic
-from cited numbers), **given** (task spec), **assumed** (no source), **unverified**.
+from cited numbers), **given** (task spec), **calibrated** (MetroPT-3 training split, bridge #71), **assumed** (no
+source), **unverified**.
 
 Everything this simulator outputs is **simulated**. #69 built the healthy cell; #70 added wear, injected faults, idle times and leak-down tests (§9-11).
 
@@ -77,10 +78,13 @@ x piston position (0 retracted, L extended), v velocity, A_A cap-side area, A_B 
 - **Receiver** (CA06 Eq. 10 with n = 1, fixed volume): dp/dt = (R·T/V)·(ṁ_compressor − ṁ_cell − ṁ_leak), V =
   270 L receiver + 10 L pipe (assumed). Constant demand between samples, so p is piecewise linear and is advanced
   exactly from one pressure-switch event to the next.
-- **Compressor**: Kaeser SX 3, 5.7 l/s free air (K1) when loaded; loads at 7.0 bar(g), unloads at 7.5 bar(g)
-  (assumed band, AC example width). The motor runs all the time (assumed: no stop after idle).
-- **Network leak**: 5 % of the compressor's delivery all the time (DOE good practice < 5-10 %; the value is
-  assumed).
+- **Compressor**: Kaeser SX 3, 5.7 l/s free air (K1) when loaded; loads at 6.72 bar(g) (calibrated, #71: the
+  MetroPT-3 train's load point scaled onto the cell), unloads at 7.5 bar(g) (assumed, the SX 3 rating). The motor
+  runs all the time (assumed: no stop after idle).
+- **Network leak**: 4.7 % of the compressor's delivery all the time (calibrated, #71: DOE load/unload test on the
+  train's lowest-demand cycles, kept as a share; DOE good practice < 5-10 %).
+- **Air-line pressure sensors** (HeaderPressure, ReceiverPressure, the whole-cell decay): 0.0012 bar sd
+  (calibrated, #71: MetroPT-3 TP3 noise, kept). Station sensors keep the assumed 0.002 bar.
 - **Cell header**: a regulator holds 6.0 bar(g) (assumed, task spec), less a droop of 0.02 bar per Nl/s of mean cell
   flow (assumed), plus 0.003 bar ripple per stroke (assumed). The regulator needs 0.3 bar headroom above the set
   point (assumed); healthy, the receiver never falls that low.
@@ -232,11 +236,11 @@ extend / retract.
 | `receiver_volume` | 270 | L | claim | K1 |
 | `pipe_volume` | 10 | L | assumed | header pipe to the cell |
 | `unload_pressure` | 7.5 | bar(g) | assumed | band top at the SX 3 rating pressure |
-| `load_pressure` | 7 | bar(g) | assumed | 0.5 bar band, AC p.118 worked example |
+| `load_pressure` | 6.72 | bar(g) | calibrated | MetroPT-3 training split (bridge #71; research note Q7 addendum): scaled, the train's load point share between its limit and unload point |
 | `header_set_point` | 6 | bar(g) | assumed | cell regulator (task spec) |
 | `regulator_droop` | 0.02 | bar per Nl/s | assumed | header falls with mean cell flow |
 | `regulator_headroom` | 0.3 | bar | assumed | receiver must exceed the set point by this to hold it |
-| `network_leak` | 5 | % of delivery | assumed | DOE good practice < 5-10 % (Q4) |
+| `network_leak` | 4.7 | % of delivery | calibrated | MetroPT-3 training split (bridge #71; research note Q7 addendum): kept as a share, DOE load/unload test on its lowest-demand cycles |
 | `line_speeds` | 20 / 25 / 30 | packs/min | given | task spec 20-30; one per shift, drawn per run |
 | `shift_length` | 8 | h | given | task spec |
 | `plc_timeout` | 1000 | ms | given | task spec, fault 104 |
@@ -244,7 +248,8 @@ extend / retract.
 | `ambient_temperature` | 20 | °C | assumed | constant; air at T0 |
 | `flow_filter` | 3 | s | assumed | within the 0.05-5 s filters of real flow sensors (Q8) |
 | `flow_noise` | 1 | % of reading | assumed | one standard deviation |
-| `pressure_noise` | 0.002 | bar | assumed | station and header sensors, one standard deviation |
+| `pressure_noise` | 0.002 | bar | assumed | station sensors, one standard deviation |
+| `air_line_pressure_noise` | 0.0012 | bar | calibrated | MetroPT-3 training split (bridge #71; research note Q7 addendum): kept, TP3 noise; header and receiver sensors, one sd |
 | `regulator_ripple` | 0.003 | bar | assumed | per stroke, one standard deviation |
 | `unit_friction_spread` | 0.1 | log sd | assumed | per unit (K7: no source) |
 | `unit_valve_spread` | 0.03 | sd | assumed | per unit, relative C |
@@ -410,7 +415,9 @@ its sources). Mismatches are open problems in the register (P31-P34).
 ## 12. Not modelled (yet) and limits
 
 - Gas temperature constant 20 °C; a station's temperature only scales wear (no heat transfer, CA07's k0 unused).
-- MetroPT-3 bridge for the air supply: #71. Leak-down readings are not banded or judged by any detector yet (#72).
+- MetroPT-3 bridge (#71) sets only the air supply's load point, network leak share and air-line sensor noise
+  (research note Q7 addendum); everything else stays as the table says. Leak-down readings are not banded or judged
+  by any detector yet (#72).
 - Every wear life and curve shape is a single-paper or vendor figure, or assumed (table above; K7). The Kang law
   is from one conference paper (stage 1); Miner's rule is not validated for seals; the D 2 points are assumed.
 - No stick-slip (P32), no cushion mis-set (U3), no clogged silencer (U4), no coil faults (`CoilFault` stays false).
@@ -435,3 +442,8 @@ its sources). Mismatches are open problems in the register (P31-P34).
   - the valve spool is a first-order state (identical speed check: 935 / 593 mm/s), with separate on/off delays;
   - wear, injected faults, the air balance and recorded faults as in §9-10. No model ran on the physics fault
     scenarios before this commit.
+- #71 (2026-11-24), bridge: **the air supply changed**, so every physics result before it must be rerun (#72 reruns
+  them anyway, P30). From MetroPT-3's training split (method and values in the research note's Q7 addendum, written
+  before any model ran on the calibrated cell): load point 7.0 → 6.72 bar(g), network leak 5 → 4.7 % of delivery,
+  air-line pressure sensor noise 0.002 → 0.0012 bar (station sensors unchanged). Same random draws, so runs differ
+  only through these values. Status "calibrated" added to the parameter table.
