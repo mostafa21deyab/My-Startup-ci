@@ -353,8 +353,9 @@ def physics_method(truth, raised, kind):
                 inside.add(shown["id"])
             elif began <= when < spec:
                 early.add(shown["id"])
-        result = SUDDEN if fault["params"]["sudden"] else row["result"]
-        rows[fault["id"]] = {"result": result, "signal": row["deviation_signal"],
+        outcome = "sudden" if fault["params"]["sudden"] else row["outcome"]
+        result = SUDDEN if outcome == "sudden" else row["result"]
+        rows[fault["id"]] = {"result": result, "outcome": outcome, "signal": row["deviation_signal"],
                              "delay_hours": None if row["delay_seconds"] is None else round(
                                  row["delay_seconds"] * hours, 2),
                              "lead_hours": None if row.get("lead_seconds") is None else round(
@@ -373,9 +374,9 @@ def physics_story_summary(story):
             continue
         results = [r for run in runs for r in run["faults"].values()]
         ids = sorted({fid for run in runs for fid in run["faults"]})
-        methods[key] = {"baseline": baseline, "hits": sum(r["result"] == "Hit" for r in results),
-                        "misses": sum(r["result"] == "Miss" for r in results),
-                        "sudden": sum(r["result"] == SUDDEN for r in results),
+        methods[key] = {"baseline": baseline, "hits": sum(r["outcome"] == "hit" for r in results),
+                        "misses": sum(r["outcome"] == "miss" for r in results),
+                        "sudden": sum(r["outcome"] == "sudden" for r in results),
                         "lead_hours": {fid: spread([run["faults"].get(fid, {}).get("lead_hours") for run in runs])
                                        for fid in ids},
                         "false_positives": spread([run["false_positives"] for run in runs]),
@@ -632,30 +633,25 @@ def _noun(method, spec=None):
 def _row(method, sections, runs, channels, kind, adapter, model_id=None, spec=None):
     """One method's report row, pooled over the sections of every run of the dataset (one for most datasets).
     `spec` (role, baseline, title, kind) defaults to the method's entry in METHODS."""
-    from .unfamiliar import wilson
+    from .scorecard import pool_recorded
     spec = spec or METHODS[method]
     noun = _noun(method, spec)
-    measures = [{m["label"]: m["value"] for m in section["measures"]} for section in sections]
-    scored = [r for section in sections for r in section["rows"] if r["scored"]]
-    total = (lambda label: sum(m.get(label, 0) for m in measures))
-    healthy, false, episodes = round(total("Healthy hours"), 4), total(f"False {noun}s"), len(scored)
+    pooled = pool_recorded(sections)
     row = {"method": method, "title": _bands_title(adapter) if method == "healthy-bands" else spec["title"],
            "role": spec["role"], "baseline": spec["baseline"], "kind": spec["kind"], "model_id": model_id or method,
            "runs": runs, "recorded_fault": kind, "channels": list(channels),
-           "label": f"real analogue · measured on {episodes} held-out recorded faults of {adapter.system}",
-           "episodes": episodes, "hits": total("Hits"), "misses": total("Misses"),
-           "hit_share_ci_95": wilson(total("Hits"), episodes),
-           "not_scored": total("Not scored (cut by the split)") + total("Not scored (no observations in it)"),
-           "detection_delay_s": spread([r["delay_seconds"] for r in scored]),
-           "false_positives": false, "healthy_hours": healthy,
-           "false_positives_per_healthy_hour": round(false / healthy, 3) if healthy else None,
-           f"{noun.replace(' ', '_')}_channels": sorted({c for m in measures for c in m[f"{noun.capitalize()} channels"]})}
-    if any("lead_seconds" in r for r in scored):
-        row["lead_to_stop_s"] = spread([r.get("lead_seconds") for r in scored])
-    early = [value for m in measures for label, value in m.items() if label.startswith(f"False {noun}s in the ")]
-    if early:
-        row["false_positives_before_out_of_spec"] = sum(early)
+           "label": f"real analogue · measured on {pooled['episodes']} held-out recorded faults of {adapter.system}",
+           **pooled, f"{noun.replace(' ', '_')}_channels": pooled["channels_shown"],
+           # The thresholds here are settings (not tuned), so every opening counts once.
+           "false_positives_counted_as_tuned": {"count": pooled["false_positives"],
+                                                "per_healthy_hour": pooled["false_positives_per_healthy_hour"],
+                                                "rule": "openings only: thresholds are settings, not tuned here"}}
     return row
+
+
+def baseline_wins_over(base, row):
+    from .fair_setup import baseline_wins_over as one_rule
+    return one_rule(base, row)
 
 
 def dataset_baseline_wins(rows):
@@ -666,25 +662,7 @@ def dataset_baseline_wins(rows):
         bases = sorted((r for r in rows if r["role"] == "baseline" and r["runs"] == row["runs"]),
                        key=lambda r: r["method"] != row["baseline"])
         for base in bases:
-            wins += _wins(base, row)
-    return wins
-
-
-def _wins(base, row):
-    """Where one baseline row beats one learned row."""
-    wins = []
-    if base["hits"] > row["hits"]:
-        wins.append(f"hits: {base['method']} {base['hits']} vs {row['method']} {row['hits']} of {row['episodes']}")
-    if _better(base["detection_delay_s"]["median"], row["detection_delay_s"]["median"], False):
-        wins.append(f"median detection delay: {base['method']} {base['detection_delay_s']['median']} s vs "
-                    f"{row['method']} {row['detection_delay_s']['median']} s")
-    if "lead_to_stop_s" in base and _better(base["lead_to_stop_s"]["median"],
-                                            row.get("lead_to_stop_s", {}).get("median"), True):
-        wins.append(f"median lead to the stop: {base['method']} {base['lead_to_stop_s']['median']} s vs "
-                    f"{row['method']} {row['lead_to_stop_s']['median']} s")
-    if base["false_positives"] < row["false_positives"]:
-        wins.append(f"false positives: {base['method']} {base['false_positives']} vs {row['method']} "
-                    f"{row['false_positives']} in {row['healthy_hours']} healthy h")
+            wins += baseline_wins_over(base, row)
     return wins
 
 
@@ -1030,7 +1008,7 @@ def main(args, say=print):
             say(f"{name}: measured sample spacing median {rate['median_seconds']} s (p1-p99 {rate['p1_seconds']}-"
                 f"{rate['p99_seconds']} s); stated {rate['stated']}")
         for row in section["rows"]:
-            delay, lead = row["detection_delay_s"], row.get("lead_to_stop_s")
+            delay, lead = row["detection_delay"], row.get("lead_to_stop")
             lead_text = f", median lead to the stop {lead['median']} s" if lead else ""
             say(f"{name} · {row['method']} on {', '.join(row['channels'])}: {row['hits']} of {row['episodes']} "
                 f"recorded faults hit (95% interval {row['hit_share_ci_95']} %), median delay {delay['median']} s "

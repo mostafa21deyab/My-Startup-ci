@@ -42,6 +42,7 @@ import tempfile
 from . import fair_setup
 from .fair_setup import SETTINGS, raised, family_of, healthy_mask
 from .multi_seed import spread
+from .scorecard import SCORED_STOPS
 
 NOTE = ("Simulation and public analogues only: the simulated physics cell and public datasets replayed from files. "
         "No number here is evidence about a real machine or a real factory.")
@@ -80,27 +81,22 @@ def _kind(method):
 
 
 def _renewed(shown, truth):
-    """False warnings on a healthy run counted as the threshold tuning counts them: one per opening and one more for
-    every 8 h (machine) it stays open."""
+    """False positives on a healthy run counted as the threshold tuning counts them (`fair_setup.renewed`): one per
+    opening and one more for every 8 h (machine) it stays open."""
     from .scorecard import at
     end = at(truth["machine_start"]).timestamp() + truth["run_seconds"]
-    renew = SETTINGS["renew_hours"] * 3600 / truth["compression"]
-    total = 0
-    for w in shown:
-        began = at(w["payload"].get("declared_at") or w["started_at"]).timestamp()
-        ended = at(w["ended_at"]).timestamp() if w.get("ended_at") else end
-        total += 1 + int(max(0.0, ended - began) // renew)
-    return total
+    spans = [((at(w["payload"].get("declared_at") or w["started_at"]).timestamp()),
+              at(w["ended_at"]).timestamp() if w.get("ended_at") else end) for w in shown]
+    return fair_setup.renewed([(b - a) * truth["compression"] for a, b in spans])
 
 
 def pooled_row(method, title, role, label, sections, healthy, healthy_hours, threshold=None, extra=None):
     """One method over the physics test seeds by the final scoring rules: `sections` its `stop_episode_section` per
-    story seed, `healthy` (openings, as tuned) per healthy test seed (every warning there is false)."""
+    story seed, `healthy` (openings, as tuned) per healthy test seed (every one there is false). The row has the
+    dataset rows' shape (`fair_setup.measured` reads both; review T6/T9), times in machine hours."""
     rows = [r for s in sections for r in s["rows"]]
-    scored = [r for r in rows if r["result"] == "Hit" or r["result"].startswith("Miss")]
-    total = lambda label: sum(next(m["value"] for m in s["measures"] if m["label"] == label)  # noqa: E731
-                              for s in sections)
-    noun = "deviations" if _kind(method) == "deviation" else "early warnings"
+    scored = [r for r in rows if r["outcome"] in SCORED_STOPS]
+    total = lambda key: sum(s["counts"][key] for s in sections)  # noqa: E731
     groups = {}
     for key in ("speed_band", "onset"):
         groups[key] = {}
@@ -112,23 +108,22 @@ def pooled_row(method, title, role, label, sections, healthy, healthy_hours, thr
     openings, counted = sum(h[0] for h in healthy), sum(h[1] for h in healthy)
     row = {"method": method, "title": title, "role": role, "family": family_of(method), "label": label,
            "runs": "physics test seeds", "time_unit": "h", "threshold": threshold,
-           "stops": len(scored), "hits": sum(r["result"] == "Hit" for r in scored),
-           "misses": sum(r["result"] != "Hit" for r in scored),
-           "misses_sudden": sum(r["result"].startswith("Miss (sudden") for r in scored),
-           "hits_shared": sum(bool(r["shared"]) for r in scored),
-           "lead_to_stop": spread([r["lead_hours"] for r in scored if r["result"] == "Hit"]),
-           "delay": spread([r["delay_hours"] for r in scored if r["result"] == "Hit"]),
-           "false_story": total(f"False {noun}"),
-           "false_before_out_of_spec": total(f"False {noun} before ② out of spec (real wear seen early)"),
-           "false_while_out_of_spec_no_stop": total(f"False {noun} while a part was out of spec, no stop following"),
-           "out_of_spec_no_stop": total("Out of spec, no stop in the run"),
-           "not_detectable": total("Not detectable with these sensors"),
-           "false_healthy": openings, "healthy_hours": round(healthy_hours, 2),
-           "false_per_healthy_hour": round(counted / healthy_hours, 4) if healthy_hours else None,
-           "false_per_healthy_hour_rule": "on the healthy test seeds, as the tuning counts them: one per opening "
-                                          f"and one more per {SETTINGS['renew_hours']:g} h it stays open",
+           "episodes": total("scored"), "hits": total("hits"), "misses": total("misses"),
+           "misses_sudden": total("misses_sudden"), "hits_shared": total("hits_shared"),
+           "lead_to_stop": spread([r["lead_hours"] for r in scored if r["outcome"] == "hit"]),
+           "detection_delay": spread([r["delay_hours"] for r in scored if r["outcome"] == "hit"]),
+           "false_positives_story": total("false"),
+           "false_positives_before_out_of_spec": total("false_before_out_of_spec"),
+           "false_positives_while_out_of_spec_no_stop": total("false_while_out_of_spec_no_stop"),
+           "out_of_spec_no_stop": total("out_of_spec_no_stop"), "not_detectable": total("not_detectable"),
+           "false_positives": openings, "healthy_hours": round(healthy_hours, 2),
+           "false_positives_per_healthy_hour": round(openings / healthy_hours, 4) if healthy_hours else None,
+           "false_positives_counted_as_tuned": {
+               "count": counted, "per_healthy_hour": round(counted / healthy_hours, 4) if healthy_hours else None,
+               "rule": "on the healthy test seeds, as the tuning counts them: one per opening and one more per "
+                       f"{SETTINGS['renew_hours']:g} h it stays open"},
            "groups": groups,
-           "faults": {fid: {"hits": sum(r["fault"] == fid and r["result"] == "Hit" for r in rows),
+           "faults": {fid: {"hits": sum(r["fault"] == fid and r["outcome"] == "hit" for r in rows),
                             "of": sum(r["fault"] == fid for r in rows),
                             "results": sorted({r["result"] for r in rows if r["fault"] == fid})}
                       for fid in sorted({r["fault"] for r in rows})}}
@@ -230,7 +225,7 @@ def dataset_groups(sections, tests):
             for key, name in (("speed_band", _band_of(fault)), ("onset", _onset_of(fault))):
                 into = groups[key].setdefault(name, {"stops": 0, "hits": 0, "misses": 0})
                 into["stops"] += 1
-                into["hits" if row["result"] == "Hit" else "misses"] += 1
+                into["hits" if row["outcome"] == "hit" else "misses"] += 1
     return groups
 
 
@@ -320,16 +315,8 @@ def dataset_track(name, directory=None, scorer=None, forecasters=(), workdir=Non
 # ---- Both tracks: the gate, the decision ----------------------------------------------------------------------
 
 def compare(row):
-    """The numbers the decision and the gate compare, from a physics row or a dataset row."""
-    if "stops" in row:
-        return {"hits": row["hits"], "of": row["stops"], "false_rate": row["false_per_healthy_hour"],
-                "lead": row["lead_to_stop"]["median"], "delay": row["delay"]["median"],
-                "early": row["false_before_out_of_spec"]}
-    # Every dataset row counts false positives as the tuning does (renewals included); no fallback (review T4).
-    return {"hits": row["hits"], "of": row["episodes"],
-            "false_rate": row["false_positives_counted_as_tuned"]["per_healthy_hour"],
-            "lead": (row.get("lead_to_stop") or {}).get("median"), "delay": row["detection_delay"]["median"],
-            "early": row.get("false_positives_before_out_of_spec")}
+    """The numbers the decision and the gate compare: one row shape on every track (`fair_setup.measured`)."""
+    return fair_setup.measured(row)
 
 
 def decided_by(mine, other):
@@ -394,8 +381,8 @@ def gate_section(track, rows, today, table_active, forecaster):
     if plain and trend:
         a, b = compare(trend), compare(plain)
         out["table_effect"] = {"hits_lost": b["hits"] - a["hits"], "false_prevented_healthy":
-                               plain["false_healthy"] - trend["false_healthy"],
-                               "false_prevented_story": plain["false_story"] - trend["false_story"],
+                               plain["false_positives"] - trend["false_positives"],
+                               "false_prevented_story": plain["false_positives_story"] - trend["false_positives_story"],
                                "table_off": plain}
     return out
 
@@ -567,8 +554,7 @@ def _track_section(name, track):
     rows = []
     for r in track["rows"]:
         c = compare(r)
-        lead = r["lead_to_stop"] if physics else r.get("lead_to_stop") or {}
-        delay = r["delay"] if physics else r["detection_delay"]
+        lead, delay = r.get("lead_to_stop") or {}, r["detection_delay"]
         rows.append({"method": r["method"], "role": r["role"], "label": r["label"].split(" · ")[0],
                      "hits": c["hits"], "of": c["of"], "misses": r["misses"],
                      "sudden": r.get("misses_sudden"), "shared": r.get("hits_shared"), "n": delay["n"], "median": delay["median"],

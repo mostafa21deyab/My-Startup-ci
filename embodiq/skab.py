@@ -369,14 +369,14 @@ def leaderboard(results, methods):
 def _result(result, method):
     from .multi_seed import METHODS
     section = result["sections"][method]
-    measures = {m["label"]: m["value"] for m in section["measures"]}
+    counts = section["counts"]
     fault = _point_fault(result)
     row = next((r for r in section["rows"] if fault and r["fault"] == fault["id"]), None)
     return {"role": METHODS[method]["role"], "baseline": METHODS[method]["baseline"],
-            "result": row["result"] if row else None, "delay_seconds": row["delay_seconds"] if row else None,
-            "channel": row["deviation_signal"] if row else None, "false_positives": measures["False deviations"],
-            "healthy_seconds": round(measures["Healthy hours"] * 3600),
-            "deviation_channels": measures["Deviation channels"],
+            "result": row["result"] if row else None, "outcome": row["outcome"] if row else None,
+            "delay_seconds": row["delay_seconds"] if row else None,
+            "channel": row["deviation_signal"] if row else None, "false_positives": counts["false"],
+            "healthy_seconds": round(counts["healthy_hours"] * 3600), "deviation_channels": counts["channels"],
             **{k: v for k, v in _binary(list(_marks(result, result["deviations"][method]))).items()
                if k in ("f1", "far_percent", "mar_percent")}}
 
@@ -413,7 +413,7 @@ def by_onset_class(results, methods):
             mine = [_result(r, method) for r in members if method in r["sections"]]
             if mine:
                 out[group]["methods"][method] = {
-                    "hits": sum(r["result"] == "Hit" for r in mine), "of": len(mine),
-                    "delay_seconds": spread([r["delay_seconds"] for r in mine if r["result"] == "Hit"]),
+                    "hits": sum(r["outcome"] == "hit" for r in mine), "of": len(mine),
+                    "delay_seconds": spread([r["delay_seconds"] for r in mine if r["outcome"] == "hit"]),
                     "false_positives": sum(r["false_positives"] for r in mine)}
     return out

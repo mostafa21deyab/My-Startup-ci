@@ -89,6 +89,12 @@ def test_hits_misses_false_warnings_the_early_line_and_not_detectable_follow_the
                                                "8 to 24 h": {"stops": 1, "hits": 1, "misses": 0}}
     assert section["groups"]["onset"] == {"wear from a starting age": {"stops": 2, "hits": 1, "misses": 1},
                                           "event at a set hour": {"stops": 1, "hits": 0, "misses": 1}}
+    # Review T7: the same answers as structured fields, so the report never parses display text.
+    assert {f: r["outcome"] for f, r in rows.items()} == {"C1": "hit", "B1": "miss_sudden", "U1": "miss",
+                                                          "A1": "out_of_spec_no_stop", "E1": "not_detectable"}
+    assert section["counts"] == {"recorded": 5, "scored": 3, "hits": 1, "misses": 2, "misses_sudden": 1,
+                                 "hits_shared": 1, "shown": 5, "false": 3, "false_before_out_of_spec": 1,
+                                 "false_while_out_of_spec_no_stop": 2, "out_of_spec_no_stop": 1, "not_detectable": 1}
 
 
 def test_a_deviation_on_the_shared_air_line_counts_for_a_pneumatic_station_fault(tmp_path):

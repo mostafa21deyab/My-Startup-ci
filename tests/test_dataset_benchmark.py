@@ -90,10 +90,17 @@ def test_each_method_is_scored_beside_its_baseline_on_the_held_out_split_with_kn
         assert row["episodes"] == 1 and row["healthy_hours"] == 0.05
         # Out of band from second 9 of cycle 12; declared at the 3rd report in a row, second 11.
         assert (row["hits"], row["misses"]) == (1, 0)
-        assert row["detection_delay_s"] | {"values": None} == {"median": 11.0, "low": 11.0, "high": 11.0, "n": 1,
-                                                                "missing": 0, "values": None}
+        assert row["time_unit"] == "s"
+        assert row["detection_delay"] | {"values": None} == {"median": 11.0, "low": 11.0, "high": 11.0, "n": 1,
+                                                              "missing": 0, "values": None}
         assert row["false_positives"] == 0 and row["false_positives_per_healthy_hour"] == 0.0
         assert row["deviation_channels"] == ["PS2"]
+    # Review T7: each section's counts as structured fields (the rows are pooled from these, not from labels).
+    counts = report["sections"]["healthy-bands"]["counts"]
+    assert counts | {"healthy_hours": None} == {"recorded": 1, "hits": 1, "misses": 0, "not_scored_cut": 0,
+                                                 "not_scored_unseen": 0, "false": 0, "healthy_hours": None,
+                                                 "false_before_out_of_spec": None, "channels": ["PS2"]}
+    assert counts["healthy_hours"] == 0.05
 
 
 def test_a_learned_model_without_its_baseline_on_the_same_runs_fails_the_benchmark(tmp_path):

@@ -689,11 +689,15 @@ def _counted(track, theta, open_after, close_after):
     """False positives on a healthy-only track: one per opening, and one more for every `renew_hours` it stays open (a
     warning held for 24 h has told the team three times; a threshold that keeps one warning open all day is not one
     false positive)."""
+    return renewed([track["seconds"][last] - track["seconds"][first]
+                    for first, last in episodes(track, theta, open_after, close_after)])
+
+
+def renewed(open_seconds):
+    """False positives of openings held open for `open_seconds` (machine seconds) each: one per opening and one more
+    for every `renew_hours` it stays open. The one count the tuning and the report's gate rows both use (T6)."""
     renew = SETTINGS["renew_hours"] * 3600
-    total = 0
-    for first, last in episodes(track, theta, open_after, close_after):
-        total += 1 + int((track["seconds"][last] - track["seconds"][first]) // renew)
-    return total
+    return sum(1 + int(max(0.0, seconds) // renew) for seconds in open_seconds)
 
 
 def healthy_only(tracks, healthy):
@@ -808,26 +812,38 @@ def require_all_baselines(rows):
                                   "every learned model is reported beside every simple baseline of its family")
 
 
+def measured(row):
+    """The numbers every comparison reads from a report row (review T6: one shape, one source for the wins lines, the
+    decision and the gate): hits of `of` stops, false positives per healthy hour as the tuning counts them, median
+    lead to the stop and median delay (in the row's `time_unit`), and false positives before out of spec."""
+    return {"hits": row["hits"], "of": row["episodes"],
+            "false_rate": row["false_positives_counted_as_tuned"]["per_healthy_hour"],
+            "lead": (row.get("lead_to_stop") or {}).get("median"), "delay": row["detection_delay"]["median"],
+            "early": row.get("false_positives_before_out_of_spec")}
+
+
+def baseline_wins_over(base, row):
+    """Plain statements of every dimension where one baseline row beats one learned row on the same runs."""
+    a, b, unit = measured(base), measured(row), row["time_unit"]
+    wins = []
+    if a["hits"] > b["hits"]:
+        wins.append(f"hits: {base['method']} {a['hits']} vs {row['method']} {b['hits']} of {b['of']}")
+    if a["delay"] is not None and (b["delay"] is None or a["delay"] < b["delay"]):
+        wins.append(f"median delay: {base['method']} {a['delay']} {unit} vs {row['method']} {b['delay']} {unit}")
+    if a["lead"] is not None and (b["lead"] is None or a["lead"] > b["lead"]):
+        wins.append(f"median lead to the stop: {base['method']} {a['lead']} {unit} vs {row['method']} {b['lead']} "
+                    f"{unit}")
+    if a["false_rate"] is not None and b["false_rate"] is not None and a["false_rate"] < b["false_rate"]:
+        wins.append(f"false positives per healthy h on the test runs: {base['method']} {a['false_rate']} vs "
+                    f"{row['method']} {b['false_rate']}")
+    return wins
+
+
 def fair_wins(rows):
     """Plain statements of where a simple baseline beats a learned model on the same runs, at the matched rate."""
-    wins = []
-    for row in (r for r in rows if r["role"] == "learned" and r["threshold"]["tuned"]):
-        for base in (r for r in rows if r["role"] == "baseline" and r["runs"] == row["runs"]
-                     and r["threshold"]["tuned"]):
-            unit = row["time_unit"]
-            if base["hits"] > row["hits"]:
-                wins.append(f"hits: {base['method']} {base['hits']} vs {row['method']} {row['hits']} of "
-                            f"{row['episodes']}")
-            a, b = base["detection_delay"]["median"], row["detection_delay"]["median"]
-            if a is not None and (b is None or a < b):
-                wins.append(f"median delay: {base['method']} {a} {unit} vs {row['method']} {b} {unit}")
-            a, b = (base.get("lead_to_stop") or {}).get("median"), (row.get("lead_to_stop") or {}).get("median")
-            if a is not None and (b is None or a > b):
-                wins.append(f"median lead to the stop: {base['method']} {a} {unit} vs {row['method']} {b} {unit}")
-            a, b = base["false_positives_per_healthy_hour"], row["false_positives_per_healthy_hour"]
-            if a is not None and b is not None and a < b:
-                wins.append(f"false positives per healthy h on the test runs: {base['method']} {a} vs {row['method']} {b}")
-    return wins
+    return [line for row in rows if row["role"] == "learned" and row["threshold"]["tuned"]
+            for base in rows if base["role"] == "baseline" and base["runs"] == row["runs"]
+            and base["threshold"]["tuned"] for line in baseline_wins_over(base, row)]
 
 
 def _row_common(method, threshold, runs, label, channels, cost):
@@ -840,25 +856,8 @@ def _row_common(method, threshold, runs, label, channels, cost):
 
 
 def dataset_row(method, sections, threshold, runs, label, channels, cost):
-    from .unfamiliar import wilson
-    noun = "deviation" if family_of(method) == "detection" else "early warning"
-    measures = [{m["label"]: m["value"] for m in s["measures"]} for s in sections]
-    scored = [r for s in sections for r in s["rows"] if r["scored"]]
-    total = (lambda label: sum(m.get(label, 0) for m in measures))
-    healthy, false = round(total("Healthy hours"), 4), total(f"False {noun}s")
-    row = _row_common(method, threshold, runs, label, channels, cost) | {
-        "time_unit": "s", "episodes": len(scored), "hits": total("Hits"), "misses": total("Misses"),
-        "hit_share_ci_95": wilson(total("Hits"), len(scored)),
-        "not_scored": total("Not scored (cut by the split)") + total("Not scored (no observations in it)"),
-        "detection_delay": _spread([r["delay_seconds"] for r in scored]),
-        "false_positives": false, "healthy_hours": healthy,
-        "false_positives_per_healthy_hour": round(false / healthy, 4) if healthy else None}
-    if any("lead_seconds" in r for r in scored):
-        row["lead_to_stop"] = _spread([r.get("lead_seconds") for r in scored])
-    early = [v for m in measures for k, v in m.items() if k.startswith(f"False {noun}s in the ")]
-    if early:
-        row["false_positives_before_out_of_spec"] = sum(early)
-    return row
+    from .scorecard import pool_recorded
+    return _row_common(method, threshold, runs, label, channels, cost) | pool_recorded(sections)
 
 
 # ---- One dataset ---------------------------------------------------------------------------------------------
@@ -916,8 +915,7 @@ def _rate(count, hours):
 
 def _healthy_hours(run):
     from .scorecard import recorded_fault_section
-    section = recorded_fault_section(run["truth"], [], run["kind"], covered=run["covered"])
-    return next(m["value"] for m in section["measures"] if m["label"] == "Healthy hours")
+    return recorded_fault_section(run["truth"], [], run["kind"], covered=run["covered"])["counts"]["healthy_hours"]
 
 
 def dataset_section(run, method, found, early_hours):
@@ -984,7 +982,7 @@ def _validation_hits(method, validation, tracks_of, theta, early_hours):
     for run in validation:
         found = raised(tracks_of(run), theta, method, *open_close(method))
         section = dataset_section(run, method, found, early_hours)
-        hits += next(m["value"] for m in section["measures"] if m["label"] == "Hits")
+        hits += section["counts"]["hits"]
     return hits
 
 
@@ -1194,12 +1192,11 @@ def _pick_head(validation, val_combined, early_hours):
 def physics_row(method, story, healthy, healthy_hours, threshold, cost):
     """One method pooled over the physics test seeds: `story` its `multi_seed.physics_method` result per story
     seed, `healthy` its count per healthy test seed (each one there is false)."""
-    from .multi_seed import SUDDEN
     from .unfamiliar import wilson
     results = [r for run in story for r in run["faults"].values()]
-    hits = sum(r["result"] == "Hit" for r in results)
-    misses = sum(r["result"] == "Miss" for r in results)
-    scored = [r for r in results if r["result"] in ("Hit", "Miss")]
+    hits = sum(r["outcome"] == "hit" for r in results)
+    misses = sum(r["outcome"] == "miss" for r in results)
+    scored = [r for r in results if r["outcome"] in ("hit", "miss")]
     ids = sorted({fid for run in story for fid in run["faults"]})
     false = sum(healthy)
     label = "simulated (physics cell) · test seeds only; threshold tuned on the validation healthy seeds"
@@ -1208,10 +1205,10 @@ def physics_row(method, story, healthy, healthy_hours, threshold, cost):
                        ["LeakDownExtended", "LeakDownRetracted", "LeakDownRate"] if method in RULES else
                        "banded signals", cost) | {
         "time_unit": "h", "episodes": len(scored), "hits": hits, "misses": misses,
-        "sudden": sum(r["result"] == SUDDEN for r in results), "hit_share_ci_95": wilson(hits, len(scored)),
-        "detection_delay": _spread([r["delay_hours"] for r in scored if r["result"] == "Hit"]),
-        "lead_to_stop": _spread([r["lead_hours"] for r in scored if r["result"] == "Hit"]),
-        "faults": {fid: {"hits": sum(run["faults"].get(fid, {}).get("result") == "Hit" for run in story),
+        "sudden": sum(r["outcome"] == "sudden" for r in results), "hit_share_ci_95": wilson(hits, len(scored)),
+        "detection_delay": _spread([r["delay_hours"] for r in scored if r["outcome"] == "hit"]),
+        "lead_to_stop": _spread([r["lead_hours"] for r in scored if r["outcome"] == "hit"]),
+        "faults": {fid: {"hits": sum(run["faults"].get(fid, {}).get("outcome") == "hit" for run in story),
                          "of": sum(fid in run["faults"] for run in story),
                          "lead_hours": _spread([run["faults"][fid]["lead_hours"] for run in story
                                                 if fid in run["faults"]])} for fid in ids},

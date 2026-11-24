@@ -100,7 +100,7 @@ def test_each_onset_profile_is_reported_per_method_with_its_delay_false_positive
     # Pooled rows: N = 2 recorded faults, median delay 4 s (2 and 6), each number labelled, channels named.
     bands = rows(report)["healthy-bands"]
     assert bands["episodes"] == 2 and (bands["hits"], bands["misses"]) == (2, 0)
-    assert bands["detection_delay_s"] | {"values": None} == {"median": 4.0, "low": 2.0, "high": 6.0, "n": 2,
+    assert bands["detection_delay"] | {"values": None} == {"median": 4.0, "low": 2.0, "high": 6.0, "n": 2,
                                                               "missing": 0, "values": None}
     assert bands["label"].startswith("real analogue") and "water" in bands["label"]
     assert bands["channels"] == list(COLUMNS)
@@ -170,7 +170,7 @@ def test_no_model_input_changes_when_only_the_label_columns_change(tmp_path):
                 evidence.append(db.execute("SELECT signal, source_timestamp, value_json FROM observations "
                                            "ORDER BY id").fetchall())
         assert [tuple(r) for r in evidence[0]] == [tuple(r) for r in evidence[1]]
-    assert rows(first)["healthy-bands"]["detection_delay_s"] != rows(second)["healthy-bands"]["detection_delay_s"]
+    assert rows(first)["healthy-bands"]["detection_delay"] != rows(second)["healthy-bands"]["detection_delay"]
 
 
 def test_the_split_keeps_held_out_rows_out_of_fitting_and_calibration(tmp_path):
