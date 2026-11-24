@@ -33,6 +33,8 @@ def spy_plays(monkeypatch, in_process=True):
     monkeypatch.setattr(physics_incidents, "scenario", drawn_spy)
     if in_process:
         monkeypatch.setenv("EMBODIQ_INCIDENT_WORKERS", "1")  # so the play spy sees every generated run too
+    else:  # worker processes even on a 2-CPU runner, where the default (CPU count less one) is 1 (P81)
+        monkeypatch.setenv("EMBODIQ_INCIDENT_WORKERS", "2")
     return plays, drawn
 
 
