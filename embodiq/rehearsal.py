@@ -37,18 +37,56 @@ from urllib.request import Request, urlopen
 from . import offline
 from .language import LANGUAGES, NAMES
 
-STORY = "full-story"
-EXPECTED_EPISODES = 6
+from .simulators import DEFAULT as DEFAULT_SIMULATOR
+
 LAYERS = ("deviations", "likely_causes", "unfamiliar_pattern", "explanation_site", "explanation_on_request",
           "follow_ups", "early_warning", "case_match", "scorecard")
 LAYER_TITLES = {"deviations": "Deviations", "likely_causes": "Likely causes", "unfamiliar_pattern": "Unfamiliar pattern",
                 "explanation_site": "Explanation, site language", "explanation_on_request": "Explanation, on request",
                 "follow_ups": "Follow-up answer", "early_warning": "Early warning", "case_match": "Case match",
                 "scorecard": "Scorecard"}
-# The presenter's script: the third stop's cause is confirmed by maintenance before that station stops again, so case
-# memory has a confirmed case to match (a human record, as in the story; not read from the truth).
-CONFIRMED = {"episode": 3, "known_cause": "sealer:E", "fix": "Cleaned and lubricated the valve", "minutes": 25,
-             "actor": "Demo maintenance"}
+# The story each simulated cell's demo plays, as the presenter runs it (docs/REHEARSAL.md):
+# - physics (the default, review S3): physics-demo at its seed 47 stops 4 times (sealer E1 valve sticking at 4.6 h,
+#   pusher C1 guide friction at 26.2 h, sealer U1 flow control at 30.0 h, pusher B1 end sensor at 39.6 h).
+# - legacy: the full story (#60), 6 stops.
+# `confirmed`: the presenter's script. Maintenance records a stop's confirmed cause before that station stops again,
+# so case memory has a confirmed case to compare with (a human record of the real repair, as in the story; never
+# read from the truth). Whether a later episode then matches it is the model's answer, not the script's.
+# `unfamiliar`: "flagged" when the story expects the unfamiliar check to flag an episode (the legacy cell); "ran"
+# when it only has to run on every episode (the physics cell: it is known weak there, P77).
+# `case_match`: "matched" when the story expects a case match; "compared" when case memory only has to compare.
+_VALVE = {"known_cause": "sealer:E", "fix": "Cleaned and lubricated the valve", "minutes": 25,
+          "actor": "Demo maintenance"}
+STORIES = {
+    "physics": {"simulator": "physics", "scenario": "physics-demo", "episodes": 4,
+                "confirmed": {"episode": 1, **_VALVE}, "unfamiliar": "ran", "case_match": "compared"},
+    "legacy": {"simulator": "legacy", "scenario": "full-story", "episodes": 6,
+               "confirmed": {"episode": 3, **_VALVE}, "unfamiliar": "flagged", "case_match": "matched"},
+}
+
+
+def story(simulator=DEFAULT_SIMULATOR):
+    """The story the rehearsal plays on `simulator`'s cell."""
+    return STORIES[simulator]
+
+
+def demo_command(chosen, run_seconds, language, likely_causes_dir, seed=None):
+    """The demo the rehearsal runs, as the presenter would: the story's cell and scenario, the local models on."""
+    command = [sys.executable, "-m", "embodiq", "demo", "--packaging", "--simulator", chosen["simulator"],
+               "--fault-scenario", chosen["scenario"], "--live-investigation", "--language", language,
+               "--run-seconds", f"{run_seconds:g}", "--duration", "3600", "--likely-causes-model",
+               str(likely_causes_dir)]
+    return command + (["--seed", str(seed)] if seed is not None else [])
+
+
+def episode_opened(line):
+    """{"number", "of"} when a narrated line says an incident episode opened (`packaging_demo.narrate`'s wording;
+    the first line names no total), else None."""
+    if re.match(r"Step \d+: fault 104 opened an incident episode in the workspace", line):
+        return {"number": 1, "of": None}
+    if m := re.search(r"Its own incident episode opened \((\d+) of (\d+)\)", line):
+        return {"number": int(m[1]), "of": int(m[2])}
+    return None
 
 
 # ---- 1. Readiness -------------------------------------------------------------------------------------------------
@@ -57,9 +95,9 @@ def _size(size):
     return f"{size / 1e9:.1f} GB" if size >= 1e8 else f"{size / 1e6:.0f} MB"
 
 
-def readiness(likely_causes_dir, tspulse_dir=None, chronos_dir=None, environ=os.environ):
-    """Every one-time setup piece the rehearsal needs: [{name, ok, detail, fix}]. `fix` is the command (with the
-    download size) that sets a missing piece up."""
+def readiness(likely_causes_dir, tspulse_dir=None, chronos_dir=None, environ=os.environ, simulator=DEFAULT_SIMULATOR):
+    """Every one-time setup piece the rehearsal needs on `simulator`'s cell: [{name, ok, detail, fix}]. `fix` is the
+    command (with the download size) that sets a missing piece up."""
     import importlib.util
     from . import early_warning, tspulse
     from .local_model import LocalModel, profile, settings
@@ -110,13 +148,26 @@ def readiness(likely_causes_dir, tspulse_dir=None, chronos_dir=None, environ=os.
         else:
             check(name, True, f"{directory} ({size})")
     from .likely_causes import LikelyCauses, ModelMissing
+    cost = "about a minute of CPU, 2 MB" if simulator == "legacy" else "about 35 min of CPU (measured 32.6 min)"
     try:
-        LikelyCauses(likely_causes_dir)
-        check("Likely-causes model", True, str(likely_causes_dir))
+        LikelyCauses(likely_causes_dir, simulator=simulator)
+        check(f"Likely-causes model ({simulator} cell)", True, str(likely_causes_dir))
     except (ModelMissing, OSError, ValueError) as error:
-        check("Likely-causes model", False, str(error).split(";")[0],
-              f"uv run python -m embodiq train-likely-causes --simulator legacy --out {likely_causes_dir} (no download; about a minute "
-              "of CPU, 2 MB)")
+        check(f"Likely-causes model ({simulator} cell)", False, str(error).split(";")[0],
+              f"uv run python -m embodiq train-likely-causes --simulator {simulator} --out {likely_causes_dir} "
+              f"(no download; {cost})")
+    if simulator != "legacy":
+        # The physics demo's case memory reads the incidents `calibrate-case-memory` played once. A cache made for
+        # other code or bands is ignored at start ("Case memory off" in the demo log), so this checks it is there;
+        # the rehearsal's "Real local models ran" line checks it loaded.
+        # Its private path helper, not a new public one: case_memory.py is part of the cache key (CACHED_CODE).
+        from .case_memory import _cache_path
+        from .model_files import case_memory_dir
+        path = _cache_path(case_memory_dir(), simulator)
+        check(f"Case memory ({simulator} cell, calibrated)", path.is_file(),
+              f"{path} ({_size(path.stat().st_size)})" if path.is_file() else f"no calibration in {path}",
+              "uv run --group tspulse python -m embodiq calibrate-case-memory (no download; about 13 min of CPU, "
+              "measured 12.6 min)")
     return checks
 
 
@@ -267,7 +318,8 @@ class Tracker:
         for number, incident in enumerate(_faults(get), 1):
             episode = self.episodes.setdefault(incident["id"], {
                 "number": number, "id": incident["id"], "asset": incident["asset_name"], "opened_t": now,
-                "likely_causes": None, "unfamiliar": False, "case_match": False, "early_warning": None,
+                "likely_causes": None, "unfamiliar": False, "unfamiliar_checked": False, "case_match": False,
+                "case_compared": False, "early_warning": None,
                 "explanation": {}, "t": {}})
             if all(key in episode["t"] for key in ("likely_causes", "case_memory", "explanation")) \
                     and episode["early_warning"] is not None:
@@ -279,6 +331,7 @@ class Tracker:
                 episode["t"]["likely_causes"] = now
                 episode["likely_causes"] = [c["name"] for c in named["causes"]]
                 episode["unfamiliar"] = bool((named.get("unfamiliar") or {}).get("flag"))
+                episode["unfamiliar_checked"] = "flag" in (named.get("unfamiliar") or {})
                 if episode["unfamiliar"]:
                     self.first("unfamiliar_pattern", now, where, named["unfamiliar"]["label"])
                 else:
@@ -286,6 +339,7 @@ class Tracker:
             cases = detail.get("case_memory")
             if cases and "case_memory" not in episode["t"]:
                 episode["t"]["case_memory"] = now
+                episode["case_compared"] = True
             if cases and cases.get("cases") and not episode["case_match"]:
                 episode["case_match"] = True
                 case = cases["cases"][0]
@@ -346,7 +400,7 @@ def checklist(record):
         detail += f". Fallback only, {offline.WEAKER}"
     line("Outbound network blocked at OS level", os_level and blocked and loop["reached"], detail)
     story, process = record["story"], record["process"]
-    line("Full-story scenario completed", story["completed"] and story["episodes"] == story["expected"]
+    line(f"Story completed ({record.get('scenario', 'full-story')})", story["completed"] and story["episodes"] == story["expected"]
          and process["returncode"] == 0 and not process["traceback"],
          f"{story['episodes']} of {story['expected']} incident episodes; exit code {process['returncode']}; "
          f"{'Traceback in stderr' if process['traceback'] else 'no Traceback'}")
@@ -354,8 +408,9 @@ def checklist(record):
     real = (paths.get("tspulse", "").startswith("TSPulse health score on")
             and paths.get("chronos", "").startswith("Chronos early warning on")
             and paths.get("likely_causes", "").startswith("Likely causes on")
-            and paths.get("model", "").startswith("Local model loaded"))
-    line("Real local models ran (Gemma, TSPulse, Chronos, likely causes)", real,
+            and paths.get("model", "").startswith("Local model loaded")
+            and paths.get("case_memory", "").startswith("Case memory on"))
+    line("Real local models ran (Gemma, TSPulse, Chronos, likely causes, case memory)", real,
          " · ".join(f"{key}: {value.split('. ')[0]}" for key, value in paths.items()))
     layers, episodes = record["layers"], record["episodes"]
 
@@ -367,8 +422,15 @@ def checklist(record):
     named = sum(bool(e["likely_causes"] is not None and e["likely_causes"] is not False) for e in episodes)
     line("Likely causes", episodes and named == len(episodes),
          f"named on {named} of {len(episodes)} episodes; {where('likely_causes')}")
+    expect = record.get("expectations") or {"unfamiliar": "flagged", "case_match": "matched"}
     unfamiliar = sum(e["unfamiliar"] for e in episodes)
-    line("Unfamiliar pattern", unfamiliar, f"{unfamiliar} episode(s) flagged; {where('unfamiliar_pattern')}")
+    if expect["unfamiliar"] == "flagged":
+        line("Unfamiliar pattern", unfamiliar, f"{unfamiliar} episode(s) flagged; {where('unfamiliar_pattern')}")
+    else:
+        checked = sum(bool(e.get("unfamiliar_checked")) for e in episodes)
+        line("Unfamiliar check ran on every episode", episodes and checked == len(episodes),
+             f"ran on {checked} of {len(episodes)}; {unfamiliar} of {len(episodes)} flagged (a flag is not expected "
+             "on this cell: the check is known weak here, P77)")
     site = record["language"]
     other = next(code for code in LANGUAGES if code != site)
     ok, detail = _writers(episodes, site)
@@ -380,7 +442,13 @@ def checklist(record):
          "; ".join(f"{a['phase']}: {a['answerer']} ({a['status']})" for a in asked) or "none asked")
     line("Early warning", layers.get("early_warning"), where("early_warning"))
     matched = sum(e["case_match"] for e in episodes)
-    line("Case match", matched, f"{matched} episode(s) matched a confirmed case; {where('case_match')}")
+    if expect["case_match"] == "matched":
+        line("Case match", matched, f"{matched} episode(s) matched a confirmed case; {where('case_match')}")
+    else:
+        compared = sum(bool(e.get("case_compared")) for e in episodes)
+        line("Case memory compared every episode", episodes and compared == len(episodes),
+             f"compared {compared} of {len(episodes)}; {matched} of {len(episodes)} matched a confirmed case "
+             f"(a match is not expected; {where('case_match')})")
     card = record["scorecard"]
     line("Scorecard", card["live"] and all(s == 404 for s in card["live"]) and card["after"] == 200
          and card["sections"], f"while live {sorted(set(card['live']))} (hidden), after the run {card['after']}; "
@@ -427,7 +495,7 @@ def gaps(record):
 def render(record, lines):
     passed = sum(line["ok"] for line in lines)
     out = [f"# Offline rehearsal checklist ({record.get('started', '')})", "",
-           f"Fault scenario {STORY}, playback {record.get('run_seconds', '?')} s, site language "
+           f"Simulator {record.get('simulator', '?')}, fault scenario {record.get('scenario', '?')}, playback {record.get('run_seconds', '?')} s, site language "
            f"{NAMES[record['language']]}, model {record.get('model', '?')}. Simulation only: no real-factory claim.",
            "", f"## Result: {passed} of {len(lines)} lines pass", ""]
     out += [f"- {'✅ PASS' if line['ok'] else '❌ FAIL'} · **{line['item']}**: {line['detail']}" for line in lines]
@@ -480,10 +548,12 @@ def render(record, lines):
 # ---- The driver ---------------------------------------------------------------------------------------------------
 
 class Driver:
-    def __init__(self, directory, run_seconds, language, likely_causes_dir, seed=None, environ=os.environ):
+    def __init__(self, directory, run_seconds, language, likely_causes_dir, seed=None, environ=os.environ,
+                 chosen=None):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.run_seconds, self.language, self.seed = run_seconds, language, seed
+        self.story = chosen or story()
         self.likely_causes_dir, self.environ = likely_causes_dir, dict(environ)
         self.log = (self.directory / "rehearsal.log").open("w")
         self.began = time.monotonic()
@@ -492,7 +562,10 @@ class Driver:
         self.lines = queue.Queue()
         self.text = []
         self.narration, self.tracker = Narration(), Tracker(language)
-        self.record = {"language": language, "run_seconds": run_seconds, "started": datetime.now().isoformat(
+        self.record = {"simulator": self.story["simulator"], "scenario": self.story["scenario"],
+                       "expectations": {k: self.story[k] for k in ("unfamiliar", "case_match")},
+                       "confirmed": self.story["confirmed"],
+                       "language": language, "run_seconds": run_seconds, "started": datetime.now().isoformat(
             timespec="seconds"), "paths": {}, "follow_ups": [], "narration": [],
             "leaks": {"snapshots": [], "live_log": [], "stored": {}},
             "scorecard": {"live": [], "after": None, "sections": []}}
@@ -540,7 +613,8 @@ class Driver:
         if m := re.search(r"([\d.]+) h of machine time in about ([\d.]+) s", line):
             self.record["machine_hours_per_second"] = float(m[1]) / float(m[2])
         for key, prefix in (("tspulse", "TSPulse health score"), ("chronos", "Chronos early warning"),
-                            ("case_memory", "Case memory on:"), ("case_memory_fallback", "Case memory: TSPulse"),
+                            ("case_memory", "Case memory on:"), ("case_memory", "Case memory off"),
+                            ("case_memory_fallback", "Case memory: TSPulse"),
                             ("likely_causes", "Likely causes off"), ("model", "Local model loaded"),
                             ("model", "Loading local model")):
             if line.startswith(prefix):
@@ -562,7 +636,7 @@ class Driver:
         live (the scorecard still hidden before and after the reads)."""
         from .fault_scenarios import load_scenario
         from .leak_check import everything_shown, truth_shown
-        played = load_scenario(STORY)
+        played = load_scenario(self.story["scenario"])
         before = _status(self.get, "/api/scorecard")
         started = self.now()
         try:
@@ -579,16 +653,19 @@ class Driver:
         self.say(f"leak snapshot ({why}): {len(shown)} routes, {'live' if live else 'NOT live'}, "
                  f"{'truth shown: ' + str(found) if found else 'no injected-fault truth shown'}")
 
-    def confirm_third_stop(self):
+    def confirm_cause(self):
+        """The presenter's script: maintenance records the story's confirmed cause on its episode."""
+        confirmed = self.story["confirmed"]
         faults = _faults(self.get)
-        incident = faults[CONFIRMED["episode"] - 1]
+        incident = faults[confirmed["episode"] - 1]
         version = self.get(f"/api/incidents/{incident['id']}")["version"]
         result = self.post(f"/api/incidents/{incident['id']}/transition", {
-            "version": version, "actor": CONFIRMED["actor"], "status": "resolved", "note": "Cell restarted",
-            "confirmed_cause": {"causes": [{"known_cause": CONFIRMED["known_cause"]}], "fix": CONFIRMED["fix"],
-                                "time_taken_minutes": CONFIRMED["minutes"]}})
-        self.say(f"presenter: maintenance records the confirmed cause of episode {CONFIRMED['episode']} "
-                 f"({incident['asset_name']}): {CONFIRMED['known_cause']}, fix '{CONFIRMED['fix']}' "
+            "version": version, "actor": confirmed["actor"], "status": "resolved", "note": "Cell restarted",
+            "confirmed_cause": {"causes": [{"known_cause": confirmed["known_cause"]}], "fix": confirmed["fix"],
+                                "time_taken_minutes": confirmed["minutes"]}})
+        self.record["confirmed_saved"] = "refused" not in result
+        self.say(f"presenter: maintenance records the confirmed cause of episode {confirmed['episode']} "
+                 f"({incident['asset_name']}): {confirmed['known_cause']}, fix '{confirmed['fix']}' "
                  f"→ {'saved' if 'refused' not in result else result}")
 
     def ask(self, episode_number, phase, pick=0):
@@ -643,15 +720,9 @@ class Driver:
     # -- the run --
 
     def run(self):
-        # The rehearsal is the legacy cell's full story (#60: its 6 stops and checks), named explicitly now that
-        # the demo's default simulator is the physics cell.
-        command = [sys.executable, "-m", "embodiq", "demo", "--packaging", "--simulator", "legacy", "--fault-scenario",
-                   STORY, "--live-investigation",
-                   "--language", self.language, "--run-seconds", f"{self.run_seconds:g}", "--duration", "3600",
-                   "--likely-causes-model", str(self.likely_causes_dir)]
-        if self.seed is not None:
-            command += ["--seed", str(self.seed)]
+        command = demo_command(self.story, self.run_seconds, self.language, self.likely_causes_dir, self.seed)
         self.say("starting: " + " ".join(command[1:]))
+        confirm_on = self.story["confirmed"]["episode"] if self.story["confirmed"] else None
         errors = (self.directory / "demo-stderr.log").open("w")
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True, bufsize=1,
                                    env=self.environ)
@@ -668,14 +739,14 @@ class Driver:
                     break  # the demo exited
                 if line is not None:
                     self.handle(at, line)
-                    if self.url and line.startswith("Step") and "opened an incident episode in the workspace" in line:
-                        snapshots.append(self.background(self.snapshot, "first incident episode"))
-                    if "(3 of 6)" in line and not confirmed:
+                    opened = episode_opened(line) if self.url else None
+                    if opened and opened["number"] == confirm_on and not confirmed:
                         confirmed = True
-                        self.confirm_third_stop()
-                        snapshots.append(self.background(self.snapshot, "third incident episode"))
-                    if "(6 of 6)" in line:
-                        snapshots.append(self.background(self.snapshot, "sixth incident episode"))
+                        self.confirm_cause()
+                    if opened and (opened["number"] in (1, confirm_on) or opened["number"] == opened["of"]):
+                        snapshots.append(self.background(self.snapshot, f"incident episode {opened['number']}"))
+                    if opened and opened["of"]:
+                        self.record["announced_stops"] = opened["of"]
                     if line.startswith("  Incident explanation (template)") and not asked_live:
                         asked_live = True
                         self.background(self.ask, 1, "while the run is live")
@@ -736,7 +807,7 @@ class Driver:
     def finish(self):
         from .fault_scenarios import load_scenario
         from .leak_check import ai_made_tables, stored_text, truth_shown
-        played = load_scenario(STORY)
+        played = load_scenario(self.story["scenario"])
         text = "\n".join(self.text)
         live_log = text[:text.index("Run ended")] if "Run ended" in text else text
         self.record["leaks"]["live_log"] = truth_shown(live_log, played)
@@ -755,8 +826,12 @@ class Driver:
         self.record["layers"] = self.tracker.layers
         self.record["deviation_models"] = self.tracker.deviation_models
         self.record["warnings"] = self.tracker.warnings
-        self.record["story"] = {"completed": "Run ended" in text and f"Fault scenario: {STORY}" in text,
-                                "episodes": len(episodes), "expected": EXPECTED_EPISODES}
+        # The expected count: the story's own at its scenario seed; with another seed, the stops the demo itself
+        # counted from its playback (it says "(k of N)"), never the dashboard's own count.
+        expected = self.story["episodes"] if self.seed is None else self.record.get("announced_stops", 1)
+        self.record["story"] = {"completed": "Run ended" in text and
+                                f"Fault scenario: {self.story['scenario']}" in text,
+                                "episodes": len(episodes), "expected": expected}
         self.record["model"] = self.environ.get("EMBODIQ_MODEL") or "default (gemma-4-e4b)"
         lines = checklist(self.record)
         self.record["checklist"] = lines
@@ -778,7 +853,8 @@ def _inner(args, method):
     base = settings()["base_url"]
     host_port = re.match(r"https?://([^/]+)", base)[1]
     found = offline.probe(host_port)
-    driver = Driver(args.out, args.run_seconds, args.language, args.likely_causes_model, args.seed)
+    driver = Driver(args.out, args.run_seconds, args.language, args.likely_causes_model, args.seed,
+                    chosen=story(args.simulator))
     driver.record["network"] = {"method": method, **found}
     for entry in found["external"]:
         driver.say(f"network check: external {entry['target']} → "
@@ -798,8 +874,12 @@ def main(args):
     for name, value in (("EMBODIQ_TSPULSE_DIR", args.tspulse_dir), ("EMBODIQ_CHRONOS_DIR", args.chronos_dir)):
         if value:
             os.environ[name] = str(value)
-    print("Rehearsal readiness (one-time setup pieces):", flush=True)
-    checks = readiness(args.likely_causes_model, args.tspulse_dir, args.chronos_dir)
+    from .model_files import likely_causes_dir
+    args.likely_causes_model = args.likely_causes_model or str(likely_causes_dir(args.simulator))
+    chosen = story(args.simulator)
+    print(f"Rehearsal of the {chosen['scenario']} story on the {args.simulator} cell. Readiness (one-time setup "
+          "pieces):", flush=True)
+    checks = readiness(args.likely_causes_model, args.tspulse_dir, args.chronos_dir, simulator=args.simulator)
     for check in checks:
         print(f"  {'✅' if check['ok'] else '❌'} {check['name']}: {check['detail']}", flush=True)
         if check["fix"]:
@@ -820,7 +900,7 @@ def main(args):
         return 0
     out = Path(args.out or Path("data") / "rehearsals" / datetime.now().strftime("%Y%m%d-%H%M%S")).resolve()
     command = [sys.executable, "-m", "embodiq", "rehearse", "--inside", method, "--out", str(out),
-               "--run-seconds", f"{args.run_seconds:g}", "--language", args.language,
+               "--simulator", args.simulator, "--run-seconds", f"{args.run_seconds:g}", "--language", args.language,
                "--likely-causes-model", str(Path(args.likely_causes_model).resolve())]
     if args.seed is not None:
         command += ["--seed", str(args.seed)]

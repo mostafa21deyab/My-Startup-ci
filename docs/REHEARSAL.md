@@ -1,6 +1,6 @@
-# Full-story offline rehearsal (#60)
+# Offline demo rehearsal (#60, #62)
 
-The full-story demo runs on this Mac with no internet. Every model runs locally (ADR 0005). This page has two parts:
+The demo runs on this Mac with no internet. Every model runs locally (ADR 0005). The default is the physics cell's `physics-demo` story (seed 47, 4 stops). `--simulator legacy` rehearses the legacy cell's `full-story` (6 stops), the fallback. This page has two parts:
 
 1. One-time setup on a fresh machine (needs the network once).
 2. The presenter checklist for the final run with Wi-Fi off.
@@ -20,8 +20,12 @@ Run these once, with the network on, from the repository folder. Sizes are measu
 | 5 | Serve it from Ollama | see below | ~5.2 GB more: Ollama keeps its own copy |
 | 6 | TSPulse health-score weights | `uv run --group tspulse python -m embodiq setup-tspulse` | 4 MB, then ~20 s CPU to fit healthy limits |
 | 7 | Chronos early-warning weights | `uv run --group chronos python -m embodiq setup-chronos` | 35 MB |
-| 8 | Train the likely-causes model | `uv run python -m embodiq train-likely-causes --simulator legacy` | no download; ~1 min CPU; 2 MB |
-| 9 | Check everything | `uv run python -m embodiq rehearse --check-only` | — |
+| 8 | Train the physics likely-causes model | `uv run python -m embodiq train-likely-causes --simulator physics` | no download; ~33 min |
+| 9 | Calibrate the physics case memory | `uv run --group tspulse python -m embodiq calibrate-case-memory` | no download; ~13 min; 7 MB |
+| 10 | Train the legacy likely-causes model (fallback) | `uv run python -m embodiq train-likely-causes --simulator legacy` | no download; ~1 min CPU; 2 MB |
+| 11 | Check everything | `uv run python -m embodiq rehearse --check-only` (and `--simulator legacy`) | — |
+
+⚠️ The case-memory calibration is keyed to the code that made it (case_memory, likely_causes, tspulse, physics and baseline modules). After a code change there the demo prints "Case memory off" and the rehearsal's "Real local models ran" line fails: run step 9 again.
 
 Total: about 12 GB of disk, about 5.3 GB of download.
 
@@ -40,11 +44,12 @@ Model files may live in another checkout. Point at them with `--tspulse-dir`, `-
 1. Checks the setup pieces above.
 2. Re-runs itself under macOS `sandbox-exec`: the OS refuses every outbound connection except to localhost. Wi-Fi can stay on. Without `sandbox-exec` it falls back to a weaker in-process guard, and the checklist says so.
 3. Proves the block from inside: `1.1.1.1:443` and `huggingface.co:443` must be refused by policy ("Operation not permitted"); the Ollama port on 127.0.0.1 must answer.
-4. Plays the full story (60 s playback, German site language) with Gemma, TSPulse, Chronos and the likely-causes model.
+4. Plays the story (60 s playback, German site language) with Gemma, TSPulse, Chronos, the likely-causes model and case memory: `physics-demo` on the physics cell (default), `full-story` with `--simulator legacy`.
 5. Checks each narrated step against the dashboard API at the moment it is printed.
-6. Acts as presenter and viewer: confirms the third stop's cause (sealer valve sticking, as in the story script), asks follow-up questions, asks for English on every episode after the German runs.
-7. Snapshots every page and API route while the run is live and checks none shows the injected faults.
-8. Writes `checklist.md`, `checklist.json` and `rehearsal.log` to `data/rehearsals/<time>/` (or `--out`).
+6. Acts as presenter and viewer: records a confirmed cause (sealer valve sticking: the first stop on the physics cell, the third on the legacy cell), asks follow-up questions, asks for English on every episode after the German runs.
+7. Checks what each story really does. Legacy: an episode is flagged unfamiliar and one matches a confirmed case. Physics: the unfamiliar check and case memory ran on every episode; a flag or a match is reported, not required (the check is known weak there, issue register P77).
+8. Snapshots every page and API route while the run is live and checks none shows the injected faults.
+9. Writes `checklist.md`, `checklist.json` and `rehearsal.log` to `data/rehearsals/<time>/` (or `--out`).
 
 It takes about 10 to 15 minutes. Exit code 0 means every checklist line passed.
 
@@ -60,10 +65,10 @@ It takes about 10 to 15 minutes. Exit code 0 means every checklist line passed.
 8. Wait for the last line, "checklist: N of N lines pass".
 9. Open the printed `checklist.md`. Read every ❌ and ⚠️ line.
 10. Check "Gaps seen": expect 1–2 episodes with a labelled "not asked: queue is full" fallback at 60 s playback (known, issue register G7).
-11. For the live demo, run `uv run python -m embodiq demo --packaging --live-investigation --language de --likely-causes-model data/models/likely-causes`.
+11. For the live demo, run `uv run python -m embodiq demo --packaging --live-investigation --language de` (physics cell; it picks `data/models/likely-causes-physics`). Do not pass the legacy model to the physics cell. Fallback: add `--simulator legacy` (it picks `data/models/likely-causes`).
 12. Open the printed live board URL in the browser.
-13. Narrate each step only after the terminal prints it: the terminal waits for the dashboard to show its evidence. Before the first stop it prints the deviation, then the early warning, when the board shows them.
-14. After "(3 of 6)", record the sealer's confirmed cause in the workspace: valve sticking, fix "Cleaned and lubricated the valve", 25 min. Case memory needs this case for the last stop.
+13. Narrate each step only after the terminal prints it: the terminal waits for the dashboard to show its evidence. Before the first stop it prints the deviation; it prints the early warning when the board shows one (physics: before the pusher stop; legacy: before the first stop).
+14. Record the sealer's confirmed cause in the workspace: valve sticking, fix "Cleaned and lubricated the valve", 25 min. Physics: on the first episode (sealer), soon after it opens. Legacy: after "(3 of 6)"; case memory needs this case for the last stop.
 15. After "Run ended", open the printed Scorecard URL.
 16. Press Ctrl-C to stop the demo.
 17. Turn Wi-Fi back on.

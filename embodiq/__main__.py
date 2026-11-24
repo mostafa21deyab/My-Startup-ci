@@ -210,17 +210,19 @@ def main():
     chronos_setup.add_argument("--size", choices=("tiny", "small", "base", "2"), default="tiny",
                                help="Chronos-Bolt size, or 2 for Chronos-2 (fair setup #72): tiny 35 MB, small 191 MB, "
                                     "base 821 MB, Chronos-2 478 MB")
-    rehearse = commands.add_parser("rehearse", help="Full-story offline rehearsal (#60): checks every one-time setup "
-                                   "piece, blocks outbound network at OS level (macOS sandbox-exec), plays the full "
-                                   "story with the real local models and writes a pass/fail checklist and a log")
+    rehearse = commands.add_parser("rehearse", help="Demo rehearsal, network off (#60): checks every one-time setup "
+                                   "piece, blocks outbound network at OS level (macOS sandbox-exec), plays the demo "
+                                   "story (physics-demo on the physics cell, full-story on the legacy cell) with the "
+                                   "real local models and writes a pass/fail checklist and a log")
+    rehearse.add_argument("--simulator", choices=sorted(SIMULATORS), default=DEFAULT_SIMULATOR,
+                          help=f"Which cell's demo story to rehearse (default {DEFAULT_SIMULATOR})")
     rehearse.add_argument("--out", help="Rehearsal directory (default data/rehearsals/<time>)")
     rehearse.add_argument("--run-seconds", type=positive, default=60.0, help="Playback seconds (default 60)")
     rehearse.add_argument("--language", choices=LANGUAGES, default="de",
                           help="Site language (default de); the other language is worded on request")
     rehearse.add_argument("--seed", type=int, help="Seed for the run (default: the scenario's)")
-    rehearse.add_argument("--likely-causes-model", default=str(likely_causes_dir()),
-                          help="Trained likely-causes model directory (default EMBODIQ_LIKELY_CAUSES_DIR or "
-                               "data/models/likely-causes)")
+    rehearse.add_argument("--likely-causes-model",
+                          help="Trained likely-causes model directory (default the selected cell's, as for demo)")
     rehearse.add_argument("--tspulse-dir", help="TSPulse files (default: EMBODIQ_TSPULSE_DIR or data/models/tspulse-r1)")
     rehearse.add_argument("--chronos-dir", help="Chronos files (default: EMBODIQ_CHRONOS_DIR or "
                           "data/models/chronos-bolt-tiny)")
