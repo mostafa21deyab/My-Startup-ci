@@ -44,7 +44,7 @@ REPO = "ibm-granite/granite-timeseries-tspulse-r1"
 REVISION = "2e64fcdc2a06d3565dfadaf0065c0ab5055f80f2"
 FILES = {"config.json": (3521, "e33230f47c91dfe4e848ee743924a62a26f710fe7f194566d92835f27c1c6d8b"),
          "model.safetensors": (4374640, "57fa03b67d1473a7253ac37801b24c391d1fa931395db986743e2f59e556b9ac")}
-LIMITS_FILE = "embodiq-healthy-limits.json"
+LIMITS_FILE = "embodiq-healthy-limits-user-mask.json"  # own name: older code (random mask) keeps its own cache
 MASK_TYPE = "user"  # the vendor notebooks' loading (P56); the checkpoint's own var_hybrid hides a random 70 % in eval
 SETUP = "uv run --group tspulse python -m embodiq setup-tspulse"
 
