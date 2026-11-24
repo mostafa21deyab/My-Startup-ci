@@ -192,9 +192,27 @@ async def narrate(url, events, until, wait, likely_causes=False, case_memory=Fal
     """Announce each stop and fault reset only after the dashboard shows it. `wait(index)` is how long until
     playback reaches a sample. Before the first stop, the first deviation from the healthy baseline the live board
     shows on any Running station is announced (`deviation_ahead`), then its first early warning (`warning_ahead`),
-    each only if the board shows it before the stop."""
+    each only if the board shows it before the stop; with no warning before the first stop, the first one the board
+    shows before a later stop is announced."""
     total = sum(len(stations) for kind, _, stations in events if kind == "stop")
-    expected, opened, step, first_episode = {}, 0, 1, True
+    expected, opened, step, first_episode, announced = {}, 0, 1, True, False
+
+    async def warning_before(label, sources, seconds):
+        """Announce the first early warning the board shows on a Running station before this stop, if any."""
+        nonlocal step
+        warned = {}
+
+        def warning_or_stopped():
+            warned.update(warning_ahead(machines(url)) or {})
+            return warned or all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources)
+        await until(warning_or_stopped, f"{label} Faulted with fault 104", seconds)
+        if warned:
+            step += 1
+            # The straight-line headline, then Chronos beside it as a comparison (owner decision Q3).
+            print(f"Step {step}: {warned['machine']['name']} is still Running, and the early warning forecasts "
+                  f"timeouts: {warned['warning']['label']}. {warned['warning']['detail']}. A forecast of its "
+                  "stroke times, not a reported state.", flush=True)
+        return bool(warned)
     for kind, index, stations in events:
         sources = [STATIONS[station]["source"] for station in stations]
         label = " and ".join(STATIONS[station]["name"] for station in stations)
@@ -225,18 +243,7 @@ async def narrate(url, events, until, wait, likely_causes=False, case_memory=Fal
                 print(f"Step {step}: {name} is still Running, but its {deviation['signal']} left its healthy "
                       f"baseline for this line speed. {deviation['label']}. A deviation is an inference from the "
                       "healthy bands, not a reported state.", flush=True)
-            warned = {}
-
-            def warning_or_stopped():
-                warned.update(warning_ahead(machines(url)) or {})
-                return warned or all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources)
-            await until(warning_or_stopped, f"{label} Faulted with fault 104", seconds)
-            if warned:
-                step += 1
-                # The straight-line headline, then Chronos beside it as a comparison (owner decision Q3).
-                print(f"Step {step}: {warned['machine']['name']} is still Running, and the early warning forecasts "
-                      f"timeouts: {warned['warning']['label']}. {warned['warning']['detail']}. A forecast of its "
-                      "stroke times, not a reported state.", flush=True)
+            announced = await warning_before(label, sources, seconds)
             await until(lambda: all(shown(url, s, "Faulted", TRANSFER_TIMEOUT) for s in sources),
                         f"{label} Faulted with fault 104", seconds)
             around = [spec["source"] for other, spec in STATIONS.items() if other not in (*stations, "air-line")]
@@ -245,6 +252,9 @@ async def narrate(url, events, until, wait, likely_causes=False, case_memory=Fal
             step += 1
             print(f"Step {step}: {label} reported fault 104 (transfer timeout, stroke over 1000 ms). It is Faulted; "
                   "the stations around it report Stopped.", flush=True)
+            seconds = 20
+        elif not announced:  # a later stop: its early warning, when the board shows one before it (physics-demo)
+            announced = await warning_before(label, sources, seconds)
             seconds = 20
         await until(lambda: all(len(fault_episodes(url).get(s, [])) >= expected[s] for s in sources),
                     f"the fault 104 incident episode for {label}", seconds)
