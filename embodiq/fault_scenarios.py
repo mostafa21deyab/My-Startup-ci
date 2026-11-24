@@ -18,6 +18,11 @@ stays latched to the end of the run.
 
 An injected fault is the experiment's ground truth. The scenario and the faults are never written to evidence or
 to the workflow store; the demo records them in the separate truth store (`embodiq.truth`) for the scorecard.
+
+Everything above is the first simulator's format (`embodiq.packaging`), unchanged. The physics cell (#70) reads a
+scenario with `"format": "physics"` instead: each wearing part's starting age, events that begin at an hour, and
+operating conditions; no ramp and no severity (`embodiq.physics_faults`, docs/physics-cell.md §10). Built in:
+`physics-story`.
 """
 
 import json
@@ -83,9 +88,19 @@ def _number(value, what, low=None, high=None):
 
 
 def parse_scenario(data):
-    """Validate a scenario; unknown fields are refused so a typo never silently drops a fault."""
+    """Validate a scenario; unknown fields are refused so a typo never silently drops a fault. A scenario with
+    `"format": "physics"` is the physics cell's (starting part ages, events and conditions; `embodiq.physics_faults`);
+    every other scenario is the first simulator's, read exactly as before."""
     if not isinstance(data, dict):
         raise ScenarioError("A fault scenario must be a JSON object")
+    if "format" in data:
+        from .physics_faults import PhysicsScenarioError, parse
+        if data["format"] != "physics":
+            raise ScenarioError(f"Unknown fault scenario format {data['format']!r}; known: physics")
+        try:
+            return parse(data)
+        except PhysicsScenarioError as error:
+            raise ScenarioError(str(error)) from error
     if extra := set(data) - SCENARIO_FIELDS - OPTIONAL_SCENARIO_FIELDS:
         raise ScenarioError(f"Unknown fault scenario fields: {', '.join(sorted(extra))}")
     if missing := SCENARIO_FIELDS - set(data):

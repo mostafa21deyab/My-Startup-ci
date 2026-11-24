@@ -63,7 +63,7 @@ def test_the_physics_demo_refuses_a_fault_scenario_before_starting_anything():
     result = subprocess.run([sys.executable, "-m", "embodiq", "demo", "--packaging", "--simulator", "physics"],
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 2
-    assert "healthy scenarios only" in result.stderr and "Live board" not in result.stdout
+    assert "healthy only" in result.stderr and "evaluate-seeds" in result.stderr and "Live board" not in result.stdout
 
 
 @pytest.mark.slow

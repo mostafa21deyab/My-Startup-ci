@@ -465,3 +465,55 @@ The cylinder shortens t by about 6 s (1.2 %). Normal drift in ambient temperatur
 - ⚠️ SMC SY B10 47 M has one source only. The SMP0007/SMP0008 sheets were not found.
 - ⚠️ Festo valve and Emerson 503 values were seen only in snippets. They need a browser read.
 - ⚠️ Run-to-run spread of the load/unload test is unknown, so the "not reliably visible" verdict for the 5 % background case is a judgement.
+
+## Addendum 2026-11-24: wear parameters used by the simulator (#70)
+
+Committed with the code (`embodiq/physics_faults.py`, `WEAR`) before any model ran on the physics cell's fault scenarios (#62 rule 1). How they are used: [docs/physics-cell.md](../physics-cell.md) §9-11. A test keeps this table, the one in docs/physics-cell.md §10 and the code equal. Labels as in `physics_cell.PARAMETERS`: claim, paper (paper or standard), derived, assumed, unverified. Source keys are this note's (KANG, I1, I2A, I10099, FR, SAF, CZ, A4-A6) and the parameters note's (ISC review, TIP3).
+
+| Name | Value | Unit | Status | Source |
+|---|---|---|---|---|
+| `kang_intercept` | 20.433 | ln cycles | paper | KANG: η = e^20.433 · W^-1.6986 · P^-1.0559 |
+| `kang_load_exponent` | 1.6986 | - | paper | KANG Table 7 |
+| `kang_pressure_exponent` | 1.0559 | - | paper | KANG Table 7 |
+| `weibull_shape` | 3.3654 | - | paper | KANG: one β for all 5 test cells (p = 0.58) |
+| `kang_reference_load` | 1.9 | kg | paper | KANG use level |
+| `kang_reference_pressure` | 6.3 | bar(g) | paper | ISO 19973-1 test pressure (I1), KANG use level |
+| `miner_sum` | linear | - | assumed | Palmgren–Miner damage sum; not validated for seals (research Q3 rec 2) |
+| `wear_reference_temperature` | 23 | °C | paper | ISO 19973-1 test temperature 23 ± 10 °C (I1) |
+| `temperature_doubling` | 10 | K | claim | FR: +10 °C doubles the elastomer ageing rate |
+| `lubrication_factory_grease` | 1 | × | paper | ISO 19973-1 runs with no added lubrication (I1) |
+| `lubrication_oiled` | 1 | × | assumed | no source gives a life gain for oiled air |
+| `lubrication_washed_out` | 10 | × | assumed | oiled, then the oiler stopped (FT, SSY): runs dry; wear ∝ friction (Archard), dry 5-20× lubricated (ISC 2024 review) |
+| `valve_b10` | 4.7e+07 | cycles | unverified | SMC SY B10 47 M (manual copy, one source; A4) |
+| `reed_b10` | 2e+06 | operations | assumed | GR100 minimum life at 24 V/10 mA (claim) taken as B10; not D-A93 |
+| `fitting_life` | Kang η | cycles | assumed | no fitting life found; the cylinder-seal law is used |
+| `filter_life` | 2 | years | assumed | SAF: replace before 2 years; taken as the life at nominal flow |
+| `filter_duty` | 16 / 250 | h/day, days/year | assumed | research Q5 calendar arithmetic |
+| `leak_new` | 1.2 / 0.8 | dm³/h ANR | paper | ISO 10099 Table 1 acceptance, ø32 / ø25, per chamber; each new unit draws 0 to this (assumed) |
+| `leak_limit` | 12 | dm³/h ANR | unverified | ISO 19973-3 §8.3 via Chang 2017 and the ISO 19973-1 Annex B snippet (corroborated number; bore row unverified) |
+| `leak_test_pressure` | 6.3 | bar(g) | paper | ISO 19973-1 test pressure, for the ANR to C conversion |
+| `fitting_leak_large` | 0.0625 | inch hole | derived | TIP3 1/16″ orifice ≈ 2.7 Nl/s at 6 bar; at D = 2 (assumed position) |
+| `bypass_large` | 0.03125 | inch hole | derived | TIP3 1/32″ orifice ≈ 0.69 Nl/s at 6 bar; at D = 2 (assumed position) |
+| `leak_hole_b` | 0.5 | - | assumed | critical pressure ratio of a leak orifice |
+| `friction_limit` | 5 | × healthy | derived | CZ failure at 0.12 MPa minimum actuating pressure ≈ 97 N on ø32 vs 10-18 N healthy: 5-10× (Q4), lower end |
+| `friction_large` | 20 | × healthy | assumed | upper end of dry vs lubricated friction 5-20× (ISC review); at D = 2 |
+| `valve_off_time_limit` | 2.5 | × catalog | paper | ISO 19973-2 Amd 1 Annex B: off-time > 2.5 × catalog |
+| `valve_limit_rest` | 24 | h | paper | ISO 19973-2 Amd 1 B.3.4: off-time after a 24 h rest |
+| `valve_healthy_stiction` | 0.3 | of the return force | assumed | spool seal stiction of a new valve |
+| `stiction_rest_law` | ln(1 + t / 1 s) | - | assumed | static friction grows with the log of rest time (Dieterich 1972, rocks); scaled to 1 at 24 h |
+| `valve_delay_law` | √((1 − x0)/(1 − x)) | - | assumed | spool travel time under the net return force; x = stiction / return force, stuck at x ≥ 1 |
+| `valve_stuck_delay` | 10 | s | assumed | a stuck spool waits longer than any PLC timeout |
+| `filter_new_drop` | 0.01 | MPa | assumed | new element at the reference flow |
+| `filter_limit` | 0.1 | MPa | claim | SAF p.7: replace when the pressure drop reaches 0.1 MPa |
+| `filter_large` | 0.3 | MPa | assumed | at D = 2 |
+| `filter_reference_flow` | 100 | Nl/min | assumed | a station's flow while a cylinder fills |
+| `break_start` | 4 | h into each shift | assumed | one break per 8 h shift |
+| `break_length` | 0.5 | h | assumed | one 30 min break per shift |
+| `leak_test_settle` | 10 | s | derived | A6: gas temperature settles in ≈ 1.6 s; hold after a settle |
+| `leak_test_hold` | 30 | s | derived | A6: a 30-60 s hold after a 10 s settle |
+| `leak_test_supply_volume` | 0.013 | L | assumed | 0.5 m of the 5.7 mm tube between shut-off and valve |
+| `cell_test_hold` | 10 | min | assumed | receiver decay with the compressor stopped (DOE method 2) |
+| `receiver_temperature_drift` | 0.5 | K | assumed | one sd over a hold; A6: 1 K ≈ 0.03 bar |
+| `detection_scatter` | 3 | × healthy scatter | assumed | a signal shows a fault when it moves this far from its no-fault twin |
+
+**Choices that are not in a source (assumed), listed so they can be challenged:** the position of the D = 2 points and the log-linear curve between the end points; Miner's linear sum for seals; the reed's minimum life used as B10; the filter's 2-year replacement used as its life at nominal flow; the lubrication factor 10 for washed-out seals (from the 5-20× dry/lubricated friction ratio through Archard's law); the Dieterich log law for spool stiction after rest; the 3× healthy-scatter detection rule; one 30 min break per shift.

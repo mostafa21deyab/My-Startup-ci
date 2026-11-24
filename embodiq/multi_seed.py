@@ -98,6 +98,9 @@ def record(directory, scenario, seed, run_seconds=60, cell="legacy"):
     clock = {"now": START}
     store = Store(paths["evidence"])
     collected = Collected(store)
+    # A physics run's recorded faults (starting ages, drawn lives, signatures) go only to the truth store.
+    recorded = ({f["id"]: f for f in played.recorded_faults(scenario, seed, run_seconds)}
+                if scenario["faults"] and hasattr(played, "recorded_faults") else None)
     with TruthStore(paths["truth"], clock=lambda: clock["now"].isoformat()) as truth:
         run = truth.start_run(scenario if cell == "legacy" else dict(scenario, simulator=cell), seed, run_seconds,
                               machine_start=START)
@@ -105,10 +108,7 @@ def record(directory, scenario, seed, run_seconds=60, cell="legacy"):
         for sample in play(scenario, seed, run_seconds):
             received = START + timedelta(seconds=sample["index"] * PERIOD)
             clock["now"] = received
-            for fault in sample["onsets"]:
-                truth.fault_began(run, fault, sample["machine_hours"])
-            for fault_id in sample["repairs"]:
-                truth.fault_repaired(run, fault_id, sample["machine_hours"])
+            truth.write_sample(run, sample, recorded)
             machine, offset = START + timedelta(hours=sample["machine_hours"]), 0
             # The faulted station reports first, as in the demo's playback.
             for station in sorted(STATIONS, key=lambda name: not sample["stations"][name]["FaultCode"]):
@@ -200,20 +200,30 @@ def _faults(per_seed, method, key="lead_hours"):
     return {fault: spread([seed[method]["faults"].get(fault, {}).get(key) for seed in per_seed]) for fault in ids}
 
 
+PHYSICS_STORY = "physics-story"  # the physics cell's story: worn parts at starting ages, events, conditions (#70)
+
+
 def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, health=None, forecaster=None,
-                     likely_causes=None, threshold=0.5, run_seconds=60, workdir=None, log=None, cell="legacy"):
-    """Bands vs TSPulse and trend vs Chronos over the story and healthy seeds, on the named simulated cell."""
+                     likely_causes=None, threshold=0.5, run_seconds=60, workdir=None, log=None, cell="legacy",
+                     story_scenario=None):
+    """Bands vs TSPulse and trend vs Chronos over the story and healthy seeds, on the named simulated cell. On the
+    legacy cell the story is `full-story`, scored against its injected faults; on the physics cell (#70) it is
+    `physics-story` (or `story_scenario`), scored against its recorded faults (`physics_story_result`)."""
     from .fault_scenarios import load_scenario
     say = log or (lambda message: None)
     workdir = Path(workdir or tempfile.mkdtemp(prefix="embodiq-seeds-"))
     story, healthy = [], []
-    for kind, name, seeds, into in (("story", "full-story", story_seeds, story),
+    story_name = story_scenario or ("full-story" if cell == "legacy" else PHYSICS_STORY)
+    for kind, name, seeds, into in (("story", story_name, story_seeds, story),
                                     ("healthy", "healthy", healthy_seeds, healthy)):
         scenario = load_scenario(name)
         for seed in seeds:
             say(f"Replaying {name} seed {seed}...")
             run, sections = replay(workdir / f"{kind}-{seed}", scenario, seed, health, forecaster, likely_causes,
                                    threshold, run_seconds, cell)
+            if scenario.get("format") == "physics" and scenario["faults"]:
+                into.append(physics_story_result(run, seed, health is not None, forecaster))
+                continue
             entry = {"seed": seed, "bands": deviation_result(run, sections["bands"], "healthy-bands"),
                      "warnings": warning_result(sections["warnings"])}
             if "tspulse" in sections:
@@ -221,26 +231,145 @@ def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, healt
             into.append(entry)
     methods = ["bands"] + (["tspulse"] if health is not None else [])
     summary = {"deviations": {}, "early_warning": {}}
+    legacy_story = [s for s in story if "bands" in s]
     for method in methods:
         summary["deviations"][method] = {
-            "lead_hours": _faults(story, method), "first_report_lead_hours": _faults(story, method,
-                                                                                     "first_report_lead_hours"),
-            "false_deviations_story": spread([s[method]["false_deviations"] for s in story]),
+            "lead_hours": _faults(legacy_story, method), "first_report_lead_hours": _faults(
+                legacy_story, method, "first_report_lead_hours"),
+            "false_deviations_story": spread([s[method]["false_deviations"] for s in legacy_story]),
             "false_alarms_healthy": spread([s[method]["deviations"] for s in healthy])}
-    chronos_ran = any((s["warnings"] or {}).get("chronos_ran") for s in story + healthy)
+    chronos_ran = any((s.get("warnings") or {}).get("chronos_ran") for s in legacy_story + healthy)
     for method in ("trend", "chronos") if chronos_ran else ("trend",):
-        runs = [s for s in story if s["warnings"]]
+        runs = [s for s in legacy_story if s["warnings"]]
         summary["early_warning"][method] = {
             "lead_hours": {fault: spread([s["warnings"][method]["faults"].get(fault) for s in runs])
                            for fault in sorted({f for s in runs for f in s["warnings"][method]["faults"]})},
             "false_warnings_story": spread([s["warnings"][method]["false_warnings"] for s in runs]),
             "false_warnings_healthy": spread([s["warnings"][method]["false_warnings"] for s in healthy
                                               if s["warnings"]])}
-    return {"simulator": cell, "story_seeds": list(story_seeds), "healthy_seeds": list(healthy_seeds),
-            "tspulse": health.model["title"] if health is not None else None,
-            "chronos": getattr(forecaster, "title", None), "likely_causes_gate": likely_causes is not None,
-            "per_seed": {"story": story, "healthy": healthy}, "summary": summary,
-            "baseline_wins": streams_baseline_wins(summary)}
+    report = {"simulator": cell, "story_scenario": story_name, "story_seeds": list(story_seeds),
+              "healthy_seeds": list(healthy_seeds),
+              "tspulse": health.model["title"] if health is not None else None,
+              "chronos": getattr(forecaster, "title", None), "likely_causes_gate": likely_causes is not None,
+              "per_seed": {"story": story, "healthy": healthy}, "summary": summary,
+              "baseline_wins": streams_baseline_wins(summary)}
+    if story and not legacy_story:
+        report["recorded_faults"] = physics_story_summary(story)
+        report["baseline_wins"] += physics_baseline_wins(report["recorded_faults"])
+    return report
+
+
+# Each method on a physics story run: (report key, model id or None for the Chronos forecaster, alarm kind, its
+# baseline's key). Bands and the straight-line trend are the simple baselines.
+SUDDEN = "Not scored (sudden: out of spec at the stop, ② = ③)"  # no window a warning could fall in
+PHYSICS_METHODS = (("bands", "healthy-bands", "deviation", None), ("tspulse", "tspulse", "deviation", "bands"),
+                   ("trend", "straight-line-trend", "early_warning", None),
+                   ("chronos", None, "early_warning", "trend"))
+
+
+def _machine_hours(truth, iso):
+    """Machine hours since the run began at a replay-clock time."""
+    from .scorecard import at
+    return None if iso is None else round((at(iso) - at(truth["machine_start"])).total_seconds()
+                                          * truth["compression"] / 3600, 2)
+
+
+def physics_story_result(run, seed, tspulse_on, forecaster):
+    """One physics story run against its recorded faults (#70), read after the run ended: when each went out of
+    spec (②) and stopped the cell (③), the ones no signal or test could show (not detectable, listed apart, not
+    scored), and per method the scorecard's `recorded_fault_section` for each scored fault on the sources it acts
+    on: hit (an alarm inside ②→③, or ② to its repair or the run's end), its delay from ② and lead to ③ in
+    machine hours. An alarm before a part's ② on its sources is a false alarm, also counted on its own line (real
+    wear may have been seen early); every alarm in no fault's window on its sources is a false alarm."""
+    from .inferences import read_inferences
+    from .scorecard import affected_sources, at, deviation_sources, recorded_fault_section
+    truth = run.truth
+    faults = truth["recorded_faults"]
+    recorded = [{"id": f["id"], "kind": f["kind"], "listed": f["params"]["listed"], "where": f["where"],
+                 "began_hours": _machine_hours(truth, f["began_at"]),
+                 "out_of_spec_hours": _machine_hours(truth, f["out_of_spec_at"]),
+                 "stop_hours": _machine_hours(truth, f["stop_at"]),
+                 "repaired_hours": _machine_hours(truth, f["repaired_at"]), "sudden": f["params"]["sudden"],
+                 "not_detectable": f["params"]["not_detectable"], "would_show": f["params"]["would_show"],
+                 "shown_by": sorted(f["params"]["shown_by"]),
+                 "starting_age": f["params"].get("starting_age")} for f in faults]
+    scored = [f for f in faults if f["out_of_spec_at"] and not f["params"]["not_detectable"]]
+    entry = {"seed": seed, "recorded_faults": recorded,
+             "not_detectable": [f["id"] for f in faults if f["params"]["not_detectable"]],
+             "not_out_of_spec": [f["id"] for f in faults if not f["out_of_spec_at"]], "methods": {}}
+    end = at(truth["machine_start"]) + timedelta(seconds=truth["run_seconds"])
+    hours = truth["compression"] / 3600
+    for key, model_id, kind, baseline in PHYSICS_METHODS:
+        if (key == "tspulse" and not tspulse_on) or (key == "chronos" and forecaster is None):
+            continue
+        wanted = model_id or forecaster.id
+        alarms = [a for a in read_inferences(run.inference_path, kind=kind, limit=10 ** 7)
+                  if a["model"]["id"] == wanted]
+        rows, inside, early = {}, set(), set()
+        for fault in scored:
+            station = fault["where"].split(" · ")[0]
+            sources = deviation_sources({"station": station}) if kind == "deviation" else affected_sources(station)
+            mine = [a for a in alarms if a["source"] in sources]
+            row = recorded_fault_section(dict(truth, recorded_faults=[fault]), mine, fault["kind"])["rows"][0]
+            began, spec = at(fault["began_at"]), at(fault["out_of_spec_at"])
+            stop = at(fault["stop_at"] or fault["repaired_at"]) if fault["stop_at"] or fault["repaired_at"] else end
+            for shown in mine:
+                when = at(shown["payload"].get("declared_at") or shown["started_at"])
+                if spec <= when < stop:
+                    inside.add(shown["id"])
+                elif began <= when < spec:
+                    early.add(shown["id"])
+            result = SUDDEN if fault["params"]["sudden"] else row["result"]
+            rows[fault["id"]] = {"result": result, "signal": row["deviation_signal"],
+                                 "delay_hours": None if row["delay_seconds"] is None else round(
+                                     row["delay_seconds"] * hours, 2),
+                                 "lead_hours": None if row.get("lead_seconds") is None else round(
+                                     row["lead_seconds"] * hours, 2)}
+        entry["methods"][key] = {"model_id": wanted, "baseline": baseline, "faults": rows, "alarms": len(alarms),
+                                 "false_alarms": sum(a["id"] not in inside for a in alarms),
+                                 "false_alarms_before_out_of_spec": len(early - inside)}
+    return entry
+
+
+def physics_story_summary(story):
+    """Per method across the physics story seeds: hits and misses of the scored recorded faults, the spread of
+    lead to the stop per fault, false alarms; and the not-detectable recorded faults, counted apart."""
+    methods = {}
+    for key, _, _, baseline in PHYSICS_METHODS:
+        runs = [s["methods"][key] for s in story if key in s["methods"]]
+        if not runs:
+            continue
+        results = [r for run in runs for r in run["faults"].values()]
+        ids = sorted({fid for run in runs for fid in run["faults"]})
+        methods[key] = {"baseline": baseline, "hits": sum(r["result"] == "Hit" for r in results),
+                        "misses": sum(r["result"] == "Miss" for r in results),
+                        "sudden": sum(r["result"] == SUDDEN for r in results),
+                        "lead_hours": {fid: spread([run["faults"].get(fid, {}).get("lead_hours") for run in runs])
+                                       for fid in ids},
+                        "false_alarms": spread([run["false_alarms"] for run in runs]),
+                        "false_alarms_before_out_of_spec": spread([run["false_alarms_before_out_of_spec"]
+                                                                   for run in runs])}
+    return {"label": "simulated (physics cell)", "methods": methods,
+            "out_of_spec_and_stop": {str(s["seed"]): {f["id"]: [f["out_of_spec_hours"], f["stop_hours"]]
+                                                      for f in s["recorded_faults"]} for s in story},
+            "not_detectable": {str(s["seed"]): [{"id": f["id"], "would_show": f["would_show"]}
+                                                for f in s["recorded_faults"] if f["not_detectable"]]
+                               for s in story}}
+
+
+def physics_baseline_wins(summary):
+    """Where the simple baseline beats the learned model on the physics story runs (hits, false alarms)."""
+    wins = []
+    for key, row in summary["methods"].items():
+        base = summary["methods"].get(row["baseline"]) if row["baseline"] else None
+        if base is None:
+            continue
+        if base["hits"] > row["hits"]:
+            wins.append(f"physics story hits: {row['baseline']} {base['hits']} vs {key} {row['hits']}")
+        if _better(base["false_alarms"]["median"], row["false_alarms"]["median"], False):
+            wins.append(f"physics story false alarms (median): {row['baseline']} {base['false_alarms']['median']} "
+                        f"vs {key} {row['false_alarms']['median']}")
+    return wins
 
 
 def _better(a, b, higher):
@@ -770,7 +899,7 @@ def _utc(moment):
 def evaluate(out, story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, case_seeds=CASE_SEEDS,
              cause_seeds=CAUSE_SEEDS, health=None, forecaster=None, likely_causes=None, threshold=0.5, log=None,
              workdir=None, datasets=(), dataset_dir=None, scorer=None, simulator=True, smoke_seconds=0,
-             scorer_off=None, forecaster_off=None, cell="legacy"):
+             scorer_off=None, forecaster_off=None, cell="legacy", story_scenario=None, run_seconds=60):
     """Run every comparison and write the report to `out` (JSON). Returns the report. `datasets` adds one section
     per public dataset (`evaluate_dataset`, with `scorer` at the TSPulse seam and `forecaster` at the Chronos seam);
     `simulator=False` leaves out the simulated cell's sections; `cell` names the simulator that plays them
@@ -779,7 +908,8 @@ def evaluate(out, story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, case_see
                       "seeds; per-seed values kept. Thresholds and levels are settings, not measured calibration."}
     if simulator:
         report["streams"] = evaluate_streams(story_seeds, healthy_seeds, health, forecaster, likely_causes,
-                                             threshold, workdir=workdir, log=log, cell=cell)
+                                             threshold, run_seconds, workdir=workdir, log=log, cell=cell,
+                                             story_scenario=story_scenario)
         if case_seeds:
             report["case_memory"] = evaluate_case_memory(case_seeds, health, log)
         if cause_seeds:
@@ -816,11 +946,11 @@ def main(args, say=print):
     cell = getattr(args, "simulator", "legacy")
     story_seeds, case_seeds, cause_seeds = _seeds(args.story_seeds), _seeds(args.case_seeds), _seeds(args.cause_seeds)
     if simulator and cell != "legacy":
-        # The physics cell plays healthy runs only (#70 adds faults); case memory and likely causes are trained on
-        # incidents the legacy cell generates, so they are not this simulator's results.
-        say(f"Simulator {cell}: healthy seeds only; full-story, case-memory and likely-causes sections skipped "
-            f"(they need injected faults)")
-        story_seeds = case_seeds = cause_seeds = ()
+        # Case memory and likely causes are trained on incidents the legacy cell generates (P26), so they are not
+        # this simulator's results; its story seeds play the physics story against its recorded faults (#70).
+        say(f"Simulator {cell}: story seeds play {PHYSICS_STORY} (scored against recorded faults); case-memory and "
+            f"likely-causes sections skipped (they learn from legacy-cell incidents)")
+        case_seeds = cause_seeds = ()
     if not args.no_tspulse:
         from . import tspulse
         try:
@@ -853,7 +983,7 @@ def main(args, say=print):
     report = evaluate(args.out, story_seeds, _seeds(args.healthy_seeds), case_seeds, cause_seeds, health, forecaster,
                       model, log=lambda m: say(m), datasets=datasets, dataset_dir=args.dataset_dir, scorer=scorer,
                       simulator=simulator, smoke_seconds=args.network_smoke_seconds, scorer_off=scorer_off,
-                      forecaster_off=forecaster_off, cell=cell)
+                      forecaster_off=forecaster_off, cell=cell, story_scenario=getattr(args, "story_scenario", None))
     say(f"Report written to {args.out}")
     for section in ("streams", "case_memory", "likely_causes"):
         for line in (report.get(section) or {}).get("baseline_wins", ()):

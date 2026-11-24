@@ -16,6 +16,9 @@ incidents are handled.
   (None when the source does not say), and the source's own params. An injected fault is the simulator's kind of
   recorded fault; a replay run's scenario names the dataset and part instead of a fault scenario. They are written
   before the replay and stay hidden, like injected faults, until the run ends.
+  A physics run (#70) writes its injected faults here too, as playback reaches them: a row when the fault begins
+  (params: starting age, drawn life, conditions, its physical signature, not detectable), then out of spec (②),
+  stop (③) and repair as they happen, on the run's clock. Its `injected_faults` table stays empty.
 """
 
 from contextlib import closing
@@ -94,6 +97,35 @@ class TruthStore:
                 "repaired_at, params_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (run_id, fault["id"], fault["kind"], fault["where"], fault["began_at"], fault.get("out_of_spec_at"),
                  fault.get("stop_at"), fault.get("repaired_at"), json.dumps(fault.get("params") or {})))
+
+    def mark_fault(self, run_id, fault_id, field):
+        """A physics run's recorded fault reached a mark (#70): "out_of_spec_at" (②), "stop_at" (③) or
+        "repaired_at", at the store's clock now. The first time counts."""
+        if field not in ("out_of_spec_at", "stop_at", "repaired_at"):
+            raise ValueError(f"Unknown recorded-fault mark {field!r}")
+        with self.db:
+            self.db.execute(f"UPDATE recorded_faults SET {field}=? WHERE run_id=? AND fault_id=? AND {field} IS NULL",
+                            (self.clock(), run_id, fault_id))
+
+    def write_sample(self, run_id, sample, recorded=None):
+        """Write what one played sample says about the truth: the legacy cell's injected faults (`onsets`,
+        `repairs`) and a physics run's marks (#70). `recorded`: id -> recorded fault from
+        `physics_cell.recorded_faults`; its params (starting age, drawn life, conditions, signature) go into the
+        store when the fault begins, never anywhere else."""
+        for fault in sample["onsets"]:
+            self.fault_began(run_id, fault, sample["machine_hours"])
+        for fault_id in sample["repairs"]:
+            self.fault_repaired(run_id, fault_id, sample["machine_hours"])
+        for mark in sample.get("marks", ()):
+            fault = recorded[mark["id"]]
+            if mark["mark"] == "began":
+                params = dict(fault["params"], listed=fault["listed"], sudden=fault["sudden"],
+                              shown_by=fault["shown_by"], not_detectable=fault["not_detectable"],
+                              would_show=fault["would_show"], began_machine_hours=sample["machine_hours"])
+                self.record_fault(run_id, {"id": fault["id"], "kind": fault["kind"], "where": fault["where"],
+                                           "began_at": self.clock(), "params": params})
+            else:
+                self.mark_fault(run_id, mark["id"], f"{mark['mark']}_at")
 
     def end_run(self, run_id):
         with self.db:

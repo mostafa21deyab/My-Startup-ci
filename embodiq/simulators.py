@@ -1,8 +1,10 @@
 """The simulated packaging cell's simulators, selectable by name.
 
-- "legacy": the first simulator (`embodiq.packaging`, #45): small fictional physics, every fault scenario. Earlier
-  runs and results reproduce on it, and it stays the default until the physics cell plays faults (#70).
-- "physics": the physics cell (`embodiq.physics_cell`, #69): published equations and a real part set, healthy only.
+- "legacy": the first simulator (`embodiq.packaging`, #45): small fictional physics, its own fault scenarios.
+  Earlier runs and results reproduce on it, and it stays the default: switching is an owner decision.
+- "physics": the physics cell (`embodiq.physics_cell`, #69, #70): published equations and a real part set; plays
+  healthy scenarios and physics fault scenarios (starting part ages, events, conditions; `embodiq.physics_faults`),
+  and gives their recorded faults (`recorded_faults`) for the truth store.
 
 Both have the same stations, sources and namespaces and the same interface: `play(scenario, seed, run_seconds)`,
 `plan`, `STATIONS` (each with its own signal list), `SIGNAL_TYPES`, `PERIOD`, `NAMESPACE`, `PALLETIZER`,

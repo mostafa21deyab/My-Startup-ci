@@ -16,7 +16,10 @@ from . import machine_map
 # Cause names may: likely causes are an inference Embodiq makes from the evidence, and the known causes a person
 # picks from are each station's fixed list.
 TRUTH_KEYS = ("injected", "scenario", "onset_hours", "began_machine_hours", "repaired_machine_hours", "repaired_at",
-              "ramp_hours")
+              "ramp_hours",
+              # A physics run's recorded faults (#70): starting ages, drawn lives and the out-of-spec and stop marks.
+              "starting_age", "life_multiplier", "reference_life", "out_of_spec_at", "out_of_spec_before_run",
+              "stop_at", "not_detectable", "would_show", "shown_by", "begins_hours")
 MACHINE_IDS = re.compile(r"(conveyor C1|Pusher P1|sealer S1|robot R1)")  # machine names, not fault ids
 
 
@@ -31,7 +34,7 @@ def truth_shown(text, scenario):
              *(fault["component"].split()[-1].lower() for fault in scenario["faults"])}
     found = [word for word in words if word in text.lower()]
     ids = {fault["id"] for fault in scenario["faults"]}
-    return found + sorted(set(re.findall(r"\b[A-E][0-9]\b", MACHINE_IDS.sub("", text))) & ids)
+    return found + sorted(set(re.findall(r"\b(?:[A-E]|U)[0-9]\b", MACHINE_IDS.sub("", text))) & ids)
 
 
 def fetch(url, route):
