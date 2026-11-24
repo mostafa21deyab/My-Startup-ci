@@ -83,24 +83,29 @@ def main():
                              help="With --with-robot: seconds each step is held for viewing (default 20, about two minutes)")
     walkthrough.add_argument("--packaging", action="store_true", help="Simulated packaging cell playing a seeded "
                              "fault scenario on the live board (needs mosquitto installed)")
-    from .fault_scenarios import DEFAULT_SCENARIO, builtin_scenarios
-    walkthrough.add_argument("--fault-scenario", default=DEFAULT_SCENARIO,
+    from .fault_scenarios import builtin_scenarios
+    from .simulators import DEFAULT_SCENARIOS
+    defaults = ", ".join(f"{scenario} on the {name} cell" for name, scenario in sorted(DEFAULT_SCENARIOS.items(),
+                                                                                       reverse=True))
+    walkthrough.add_argument("--fault-scenario",
                              help="With --packaging: a built-in fault scenario name or a scenario JSON file, chosen "
-                                  f"at start (default {DEFAULT_SCENARIO}; built in: {', '.join(builtin_scenarios())})")
+                                  f"at start (default {defaults}; built in: {', '.join(builtin_scenarios())})")
     walkthrough.add_argument("--seed", type=int, help="With --packaging: seed for the run (default: the scenario's)")
     from .simulators import DEFAULT as DEFAULT_SIMULATOR, SIMULATORS
-    simulator_help = (f"Which simulated packaging cell plays (default {DEFAULT_SIMULATOR}): legacy = the first, "
-                      "fictional physics, every fault scenario; physics = ISO 6358 flow, chamber ODE and a real part "
+    simulator_help = ("Which simulated packaging cell plays: physics = ISO 6358 flow, chamber ODE and a real part "
                       "set (docs/physics-cell.md), healthy scenarios and physics fault scenarios (format physics: "
-                      "starting part ages, events, conditions; in evaluate-seeds)")
+                      "starting part ages, events, conditions); legacy = the first, fictional physics, its own fault "
+                      "scenarios (earlier runs reproduce on it)")
     walkthrough.add_argument("--simulator", choices=sorted(SIMULATORS), default=DEFAULT_SIMULATOR,
-                             help=f"With --packaging: {simulator_help}")
+                             help=f"With --packaging: {simulator_help} (default {DEFAULT_SIMULATOR})")
     walkthrough.add_argument("--run-seconds", type=positive, default=60.0,
                              help="With --packaging: real seconds the scenario's machine time plays in (default 60)")
-    walkthrough.add_argument("--likely-causes-model", default=str(likely_causes_dir()),
-                             help="With --packaging: trained likely-causes model directory (default "
-                                  "EMBODIQ_LIKELY_CAUSES_DIR or data/models/likely-causes; make it with "
-                                  "train-likely-causes)")
+    walkthrough.add_argument("--likely-causes-model",
+                             help="With --packaging: trained likely-causes model directory, learnt from the selected "
+                                  "simulator's incidents (default data/models/likely-causes-physics, or "
+                                  "EMBODIQ_LIKELY_CAUSES_PHYSICS_DIR, on the physics cell; data/models/likely-causes, "
+                                  "or EMBODIQ_LIKELY_CAUSES_DIR, on the legacy cell; make it with train-likely-causes "
+                                  "--simulator NAME)")
     walkthrough.add_argument("--confidence-level", dest="confidence_level", type=float, default=0.9,
                              help="With --packaging: likely-causes confidence level setting (default 0.9). It is a "
                                   "target, not a measurement; the share measured on held-out generated incidents "
@@ -115,13 +120,25 @@ def main():
     walkthrough.add_argument("--warning-budget", type=float, default=1 / 40,
                              help="With --packaging: false early warnings per healthy machine hour the signal-only "
                                   "gate's levels are tuned to on held-out healthy runs (default 0.025, 1 per 40 h)")
+    from .likely_causes import DEFAULT_INCIDENTS, PHYSICS_INCIDENTS
     trainer = commands.add_parser("train-likely-causes", help="Generate incidents on the simulated cell, train and "
-                                  "calibrate the likely-causes model (CPU, about a minute)")
-    trainer.add_argument("--incidents", type=int, default=10000, help="Generated incident episodes (default 10000: "
-                         "60%% fit, 20%% calibrate, 20%% test)")
+                                  "calibrate the likely-causes model (CPU: about a minute on the legacy cell, tens "
+                                  "of minutes on the physics cell)")
+    trainer.add_argument("--simulator", choices=sorted(SIMULATORS), default=DEFAULT_SIMULATOR,
+                         help=f"The simulated cell whose incidents it learns from (default {DEFAULT_SIMULATOR})")
+    trainer.add_argument("--incidents", type=int, help=f"Generated incident episodes (default {PHYSICS_INCIDENTS} on "
+                         f"the physics cell, {DEFAULT_INCIDENTS} on the legacy cell: 60%% fit, 20%% calibrate, 20%% "
+                         "test)")
     trainer.add_argument("--seed", type=int, default=0)
-    trainer.add_argument("--out", default="data/models/likely-causes", help="Model directory "
-                         "(default data/models/likely-causes)")
+    trainer.add_argument("--out", help="Model directory (default data/models/likely-causes-physics on the physics "
+                         "cell, data/models/likely-causes on the legacy cell)")
+    from .case_memory import CALIBRATION_INCIDENTS
+    memory = commands.add_parser("calibrate-case-memory", help="Play the physics cell's generated incidents (known "
+                                 "causes A-E) once and keep them, so the demo's case memory starts calibrated on "
+                                 "that cell (CPU, minutes)")
+    memory.add_argument("--incidents", type=int, default=CALIBRATION_INCIDENTS,
+                        help=f"Generated incident episodes (default {CALIBRATION_INCIDENTS})")
+    memory.add_argument("--out", help="Directory (default data/models/case-memory or EMBODIQ_CASE_MEMORY_DIR)")
     seeds = commands.add_parser("evaluate-seeds", help="Score each model beside its simple baseline over several "
                                 "seeds (offline replays and generated incidents); writes a JSON report. Slow: "
                                 "minutes, more with real TSPulse and Chronos")
@@ -147,7 +164,8 @@ def main():
     seeds.add_argument("--dataset-dir", help="The dataset's unpacked files (default: data/datasets/NAME/raw of the "
                        "main checkout, or EMBODIQ_DATASETS_DIR/NAME/raw)")
     seeds.add_argument("--skip-simulator", action="store_true", help="Only the dataset sections; no simulated runs")
-    seeds.add_argument("--simulator", choices=sorted(SIMULATORS), default=DEFAULT_SIMULATOR, help=simulator_help)
+    seeds.add_argument("--simulator", choices=sorted(SIMULATORS), default="legacy",
+                       help=f"{simulator_help} (default legacy here, so earlier reports reproduce)")
     seeds.add_argument("--story-scenario", help="The fault scenario the story seeds play (default: full-story on "
                        "the legacy cell, physics-story on the physics cell); a built-in name or a scenario file")
     seeds.add_argument("--network-smoke-seconds", type=int, default=0,
@@ -241,10 +259,19 @@ def main():
     logging.basicConfig(level=logging.WARNING)
     try:
         if args.command == "train-likely-causes":
-            if not 100 <= args.incidents <= 100000:
-                parser.error("--incidents must be between 100 and 100000")
-            from .likely_causes import train
-            train(args.incidents, args.seed, args.out, log=lambda message: print(message, flush=True))
+            from .likely_causes import DEFAULT_INCIDENTS, PHYSICS_INCIDENTS, train
+            physics = args.simulator != "legacy"
+            incidents = args.incidents or (PHYSICS_INCIDENTS if physics else DEFAULT_INCIDENTS)
+            if not (20 if physics else 100) <= incidents <= 100000:
+                parser.error(f"--incidents must be between {20 if physics else 100} and 100000")
+            train(incidents, args.seed, args.out or likely_causes_dir(args.simulator),
+                  log=lambda message: print(message, flush=True), simulator=args.simulator)
+            return
+        if args.command == "calibrate-case-memory":
+            if not 20 <= args.incidents <= 100000:
+                parser.error("--incidents must be between 20 and 100000")
+            from .packaging_demo import calibrate_case_memory
+            calibrate_case_memory(args.incidents, args.out)
             return
         if args.command == "rehearse":
             from .rehearsal import main as rehearse_main
@@ -289,20 +316,16 @@ def main():
                 if not 1 <= args.run_seconds <= 3600:
                     parser.error("--run-seconds must be between 1 and 3600")
                 from .fault_scenarios import ScenarioError, load_scenario
+                from .simulators import default_scenario, plays
+                scenario_name = args.fault_scenario or default_scenario(args.simulator)
                 try:
-                    chosen = load_scenario(args.fault_scenario)
+                    chosen = load_scenario(scenario_name)
                 except ScenarioError as error:
                     parser.error(str(error))
-                physics_format = chosen.get("format") == "physics"
-                if args.simulator == "legacy" and physics_format:
-                    parser.error(f"Fault scenario {chosen['name']} is a physics scenario (starting part ages); "
-                                 "play it with --simulator physics in evaluate-seeds")
-                if args.simulator != "legacy" and chosen["faults"]:
-                    # The demo's scorecard scores injected faults; a physics run records its faults with out of
-                    # spec and stop instead, which only evaluate-seeds scores so far (#70; scorecard: #72/#73).
-                    parser.error(f"The demo plays simulator {args.simulator} healthy only: its scorecard does not "
-                                 "score recorded faults yet. Score physics fault scenarios with evaluate-seeds "
-                                 f"--simulator {args.simulator}; pick --fault-scenario healthy or --simulator legacy")
+                if not plays(args.simulator, chosen):
+                    other = next(name for name in sorted(SIMULATORS) if plays(name, chosen))
+                    parser.error(f"Fault scenario {chosen['name']} is a {other} cell scenario; play it with "
+                                 f"--simulator {other}, or pick a fault scenario of the {args.simulator} cell")
                 from .likely_causes import check_confidence_level
                 try:
                     check_confidence_level(args.confidence_level)
@@ -313,8 +336,9 @@ def main():
                     check_budget(args.warning_budget)
                 except ValueError as error:
                     parser.error(str(error))
-                packaging = {"scenario_name": args.fault_scenario, "seed": args.seed, "run_seconds": args.run_seconds,
-                             "likely_causes": {"model": args.likely_causes_model,
+                model = args.likely_causes_model or str(likely_causes_dir(args.simulator))
+                packaging = {"scenario_name": scenario_name, "seed": args.seed, "run_seconds": args.run_seconds,
+                             "likely_causes": {"model": model,
                                                "confidence_level": args.confidence_level},
                              "warning_budget": args.warning_budget,
                              # The local model words each fault episode's evidence pack (#54), through the

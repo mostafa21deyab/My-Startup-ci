@@ -26,6 +26,7 @@ from statistics import median
 from . import inferences
 from .inferences import evaluated_up_to, read_inferences
 from .packaging import PALLETIZER, PNEUMATIC, STATIONS
+from .simulators import LABEL
 from .truth import read_run
 
 # Incident kinds that count as Embodiq showing a machine condition. Coverage episodes are about collection.
@@ -974,8 +975,8 @@ def render(card):
                  f"{' · ' + escape(run['title']) if run['title'] else ''}<br>Seed {run['seed']} · "
                  f"{run['machine_hours']:g} h of machine time in {run['run_seconds']:g} s · ended "
                  f"{escape(shown(run['ended_at'], 'time'))} · times in UTC</p>"
-                 "<p class=\"note\">Measured values only. Simulated packaging cell: experimental input, "
-                 "not evidence about a real machine.</p>"]
+                 f"<p class=\"note\">Measured values only. Simulated packaging cell ({escape(LABEL)}): "
+                 "experimental input, not evidence about a real machine.</p>"]
     for section in card["sections"]:
         parts.append(f"<section aria-labelledby=\"{escape(section['id'])}\">"
                      f"<h2 id=\"{escape(section['id'])}\">{escape(section['title'])}</h2><dl>")

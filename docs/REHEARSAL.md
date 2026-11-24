@@ -20,7 +20,7 @@ Run these once, with the network on, from the repository folder. Sizes are measu
 | 5 | Serve it from Ollama | see below | ~5.2 GB more: Ollama keeps its own copy |
 | 6 | TSPulse health-score weights | `uv run --group tspulse python -m embodiq setup-tspulse` | 4 MB, then ~20 s CPU to fit healthy limits |
 | 7 | Chronos early-warning weights | `uv run --group chronos python -m embodiq setup-chronos` | 35 MB |
-| 8 | Train the likely-causes model | `uv run python -m embodiq train-likely-causes` | no download; ~1 min CPU; 2 MB |
+| 8 | Train the likely-causes model | `uv run python -m embodiq train-likely-causes --simulator legacy` | no download; ~1 min CPU; 2 MB |
 | 9 | Check everything | `uv run python -m embodiq rehearse --check-only` | — |
 
 Total: about 12 GB of disk, about 5.3 GB of download.

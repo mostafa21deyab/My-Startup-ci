@@ -89,10 +89,11 @@ class FeatureBackend:
     NUMBERS = ("slowdown", "jump", "inlet_drop_bar", "header_drop_bar", "other_ratio")
     QUANTILES = 101
 
-    def __init__(self, grid=None):
-        self.grid = grid
+    def __init__(self, grid=None, simulator=None):
+        """`simulator`: the simulated cell whose healthy bands the evidence numbers are measured against."""
+        self.grid, self.simulator = grid, simulator or "legacy"
         self.version = hashlib.sha256(json.dumps(grid).encode()).hexdigest()[:12] if grid else "unfitted"
-        self.ref = reference()
+        self.ref = reference(self.simulator)
 
     def fit(self, raws):
         import warnings
@@ -102,7 +103,7 @@ class FeatureBackend:
             warnings.simplefilter("ignore", RuntimeWarning)
             grid = np.nanquantile(numbers, np.linspace(0, 1, self.QUANTILES), axis=0)
         return FeatureBackend([[None if math.isnan(v) else round(float(v), 6) for v in column]
-                               for column in grid.T])
+                               for column in grid.T], self.simulator)
 
     def describe_history(self, history, source):
         values, _ = features(history, source, self.ref)
@@ -253,9 +254,13 @@ def _generated_scenario(rng, index, causes):
                            "seed": rng.randrange(2**31), "faults": [fault]})
 
 
-def generated(count, describe, seed=SEED, causes=ALL):
+def generated(count, describe, seed=SEED, causes=ALL, simulator=None, stats=None):
     """`count` generated incident episodes up to their first fault 104: {raw, first_deviation, cause, source,
-    run}. `describe(samples, source)` gives the backend's raw fingerprint (None skips the episode)."""
+    run}. `describe(samples, source)` gives the backend's raw fingerprint (None skips the episode). `simulator`
+    names the simulated cell that plays them (default legacy; the physics cell's come from
+    `embodiq.physics_incidents`, known causes only); `stats` (a dict) gets the physics plays' counts."""
+    if simulator not in (None, "legacy"):
+        return _physics_generated(count, describe, seed, causes, simulator, stats)
     rng, bands, rows, index = random.Random(seed), healthy_bands(), [], 0
     while len(rows) < count:
         index += 1
@@ -274,6 +279,29 @@ def generated(count, describe, seed=SEED, causes=ALL):
             if raw is not None:
                 rows.append({"raw": raw, "first_deviation": first_deviation(history, source, bands),
                              "cause": scenario["faults"][0]["cause"], "source": source, "run": index})
+    return rows[:count]
+
+
+def _physics_generated(count, describe, seed, causes, simulator, stats):
+    from .physics_incidents import Played
+    bands, rows = healthy_bands(simulator), []
+    played = Played(seed, tuple(causes))
+    runs = iter(played)
+    try:
+        while len(rows) < count:
+            index, cause, samples = next(runs)
+            timed_out = [n for n in PNEUMATIC if samples[-1]["stations"][n]["FaultCode"] == TRANSFER_TIMEOUT]
+            history = history_from_samples(samples, len(samples) - 1)
+            for name in timed_out:
+                source = STATIONS[name]["source"]
+                raw = describe(samples, source)
+                if raw is not None:
+                    rows.append({"raw": raw, "first_deviation": first_deviation(history, source, bands),
+                                 "cause": cause, "source": source, "run": index})
+    finally:
+        runs.close()
+    if stats is not None:
+        stats.update(played.stats)
     return rows[:count]
 
 
@@ -418,9 +446,11 @@ class Memory:
                                                  ).encode()).hexdigest()[:12]
 
 
-def calibrate(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MATCH_LEVEL):
-    """Fit a backend, calibrate its threshold on generated incidents and measure it on held-out ones -> Memory."""
-    rows = generated(incidents, chosen.describe_samples, seed)
+def calibrate(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MATCH_LEVEL, simulator=None,
+              rows=None, stats=None):
+    """Fit a backend, calibrate its threshold on generated incidents and measure it on held-out ones -> Memory.
+    `rows`: incidents already generated and described by this backend (else generated here, on `simulator`)."""
+    rows = generated(incidents, chosen.describe_samples, seed, simulator=simulator) if rows is None else rows
     fit, calibration, test = split_by_run([row["run"] for row in rows], seed, (0.4, 0.3))
     fitted = chosen.fit([rows[i]["raw"] for i in fit if rows[i]["cause"] in KNOWN])
     calibration = [rows[i] for i in calibration if rows[i]["cause"] in KNOWN]
@@ -440,6 +470,9 @@ def calibrate(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MA
                             # The level is about shown matches: some distance must keep them within it.
                             "meets_level": threshold(pairs, level) > 0},
             "baseline": {"id": BASELINE_ID, "rule": BASELINE_RULE}}
+    if simulator not in (None, "legacy"):
+        from .physics_incidents import SOURCE
+        card |= {"simulator": simulator, "generation": SOURCE, "generated": stats}
     return Memory(fitted, limit, card)
 
 
@@ -470,22 +503,95 @@ def below_level(card):
                     "only.", "short": short, "best_wrong_share": best}
 
 
-def remember(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MATCH_LEVEL, fallback=FeatureBackend):
+def remember(chosen, incidents=CALIBRATION_INCIDENTS, seed=SEED, level=WRONG_MATCH_LEVEL, fallback=FeatureBackend,
+             simulator=None, cache_dir=None):
     """Calibrate `chosen`; if it does not reach the wrong-match level (`reaches_level`), calibrate the
     evidence-features fallback instead and record the failure on its card. The level is never relaxed: when the
-    backend that runs does not reach it either, its card says so (`below_level`) and no case match is shown."""
-    memory = calibrate(chosen, incidents, seed, level)
-    if not reaches_level(memory) and not isinstance(chosen, FeatureBackend):
-        failed = memory.card
-        memory = calibrate(fallback(), incidents, seed, level)
-        text = failed_text(failed, getattr(chosen, "name", failed["backend"]["title"]))
-        memory.card["failed"] = {"backend": failed["backend"], "threshold": failed["threshold"],
-                                 "level": failed["level"], "calibration": failed["calibration"],
-                                 "measured": failed["measured"], "text": text}
-        memory.card["fallback_reason"] = text
+    backend that runs does not reach it either, its card says so (`below_level`) and no case match is shown.
+
+    `simulator`: the simulated cell whose generated incidents calibrate it (default legacy, unchanged). On the
+    physics cell the incidents are played once and described by both backends; with `cache_dir`, they are kept in
+    `cache_dir/case-memory-<simulator>.json` (keyed by everything they depend on) so the next start plays none."""
+    if simulator in (None, "legacy"):
+        memory = calibrate(chosen, incidents, seed, level)
+        if not reaches_level(memory) and not isinstance(chosen, FeatureBackend):
+            memory = _fell_back(memory, calibrate(fallback(), incidents, seed, level), chosen)
+    else:
+        backup = None if isinstance(chosen, FeatureBackend) else fallback(simulator=simulator)
+        rows, stats = _physics_rows(chosen, backup, incidents, seed, simulator, cache_dir)
+        memory = calibrate(chosen, incidents, seed, level, simulator, rows["chosen"], stats)
+        if not reaches_level(memory) and backup is not None:
+            memory = _fell_back(memory, calibrate(backup, incidents, seed, level, simulator, rows["fallback"], stats),
+                                chosen)
     if not reaches_level(memory):
         memory.card["below_level"] = below_level(memory.card)
     return memory
+
+
+def cached(chosen, simulator, cache_dir, seed=SEED, level=WRONG_MATCH_LEVEL, fallback=FeatureBackend):
+    """Case memory from the cached generated incidents of `simulator` (any count that `calibrate-case-memory`
+    wrote), or None when there is no cache for this backend, these bands and this code."""
+    backup = None if isinstance(chosen, FeatureBackend) else fallback(simulator=simulator)
+    found = _read_cache(chosen, backup, seed, simulator, cache_dir)
+    if found is None:
+        return None
+    return remember(chosen, found["incidents"], seed, level, fallback, simulator, cache_dir)
+
+
+def _fell_back(failed_memory, memory, chosen):
+    failed = failed_memory.card
+    text = failed_text(failed, getattr(chosen, "name", failed["backend"]["title"]))
+    memory.card["failed"] = {"backend": failed["backend"], "threshold": failed["threshold"], "level": failed["level"],
+                             "calibration": failed["calibration"], "measured": failed["measured"], "text": text}
+    memory.card["fallback_reason"] = text
+    return memory
+
+
+CACHED_CODE = ("physics_cell.py", "physics_faults.py", "physics_incidents.py", "packaging.py", "likely_causes.py",
+               "case_memory.py", "tspulse.py", "baseline.py")
+
+
+def _cache_key(chosen, backup, seed, simulator):
+    """What the cached incidents depend on: the generator and physics code, the bands, both backends, the seed."""
+    code = hashlib.sha256(b"".join((Path(__file__).with_name(name)).read_bytes() for name in CACHED_CODE))
+    return hashlib.sha256(json.dumps([simulator, seed, list(ALL), code.hexdigest(),
+                                      healthy_bands(simulator)["model"]["version"], chosen.id, chosen.version,
+                                      backup and [backup.id, backup.version]]).encode()).hexdigest()[:16]
+
+
+def _cache_path(cache_dir, simulator):
+    return Path(cache_dir) / f"case-memory-{simulator}.json"
+
+
+def _read_cache(chosen, backup, seed, simulator, cache_dir):
+    path = cache_dir and _cache_path(cache_dir, simulator)
+    if not path or not path.is_file():
+        return None
+    found = json.loads(path.read_text())
+    return found if found.get("key") == _cache_key(chosen, backup, seed, simulator) else None
+
+
+def _physics_rows(chosen, backup, incidents, seed, simulator, cache_dir):
+    """The physics cell's generated incidents described by `chosen` (and the fallback `backup`), from the cache
+    when it holds this many for the same key, else played here (and cached)."""
+    found = _read_cache(chosen, backup, seed, simulator, cache_dir)
+    if found is not None and found["incidents"] == incidents:
+        return found["rows"], found["stats"]
+
+    def describe(samples, source):
+        raws = {"chosen": chosen.describe_samples(samples, source),
+                "fallback": backup.describe_samples(samples, source) if backup else None}
+        return raws if raws["chosen"] is not None or raws["fallback"] is not None else None
+    stats = {}
+    both = generated(incidents, describe, seed, simulator=simulator, stats=stats)
+    rows = {name: [dict(row, raw=row["raw"][name]) for row in both if row["raw"][name] is not None]
+            for name in ("chosen", "fallback")}
+    if cache_dir:
+        path = _cache_path(cache_dir, simulator)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"key": _cache_key(chosen, backup, seed, simulator), "incidents": incidents,
+                                    "simulator": simulator, "rows": rows, "stats": stats}))
+    return rows, stats
 
 
 # ---- Live: one case-match inference per fault incident episode ---------------------------------------------------
@@ -519,6 +625,7 @@ class Matcher:
     def __init__(self, workflow, evidence_path, inference_path, memory, settle=1.0):
         self.workflow, self.evidence_path, self.inference_path = workflow, evidence_path, inference_path
         self.memory, self.settle = memory, settle
+        self.bands = healthy_bands(memory.card.get("simulator"))  # the simulated cell it was calibrated on
         self.store = InferenceStore(inference_path)
         self.store.register_model(MODEL_ID, memory.version, KIND, TITLE, memory.card)
 
@@ -566,7 +673,7 @@ class Matcher:
             history = history_from_evidence(db, incident["source"], anchor)
         raw = chosen.describe(self.evidence_path, incident)
         vector = chosen.vector(raw) if raw is not None else None
-        deviation = first_deviation(history, incident["source"]) if history else None
+        deviation = first_deviation(history, incident["source"], self.bands) if history else None
         cases, similar, rule = [], [], None
         # Below the wrong-match level, no case match is shown (nor its recurrence); similar episodes stay as context.
         below = self.memory.card.get("below_level")

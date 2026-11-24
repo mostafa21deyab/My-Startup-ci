@@ -79,8 +79,8 @@ def hidden(url, route):
 def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_fault(tmp_path, model_dir):
     output = tmp_path / "demo.log"
     with output.open("w") as out:
-        process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--fault-scenario",
-                                    "air-leak", "--run-seconds", "32", "--duration", "60",
+        process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--simulator", "legacy",
+                                    "--fault-scenario", "air-leak", "--run-seconds", "32", "--duration", "60",
                                     "--likely-causes-model", model_dir],
                                    stdout=out, stderr=subprocess.PIPE, text=True)
         try:
@@ -321,11 +321,11 @@ def status(url, route, method="GET"):
 
 
 @pytest.mark.slow
-def test_packaging_demo_plays_the_full_story_by_default_each_stop_its_own_incident_episode(tmp_path, model_dir):
+def test_packaging_demo_plays_the_legacy_full_story_by_name_each_stop_its_own_incident_episode(tmp_path, model_dir):
     output = tmp_path / "demo.log"
     with output.open("w") as out:
-        process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--run-seconds", "30",
-                                    "--duration", "8", "--likely-causes-model", model_dir],
+        process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--simulator", "legacy",
+                                    "--run-seconds", "30", "--duration", "8", "--likely-causes-model", model_dir],
                                    stdout=out, stderr=subprocess.PIPE, text=True)
         try:
             wait_for(output, process, "(3 of 6)", 120)
@@ -463,7 +463,8 @@ def test_the_presenter_picks_the_scenario_at_start_and_no_option_injects_a_fault
     result = subprocess.run([sys.executable, "-m", "embodiq", "demo", "--help"], capture_output=True, text=True,
                             timeout=60)
     text = " ".join(result.stdout.split()).replace("- ", "-")
-    assert "default full-story; built in: air-leak, full-story, healthy" in text
+    assert ("default physics-story on the physics cell, full-story on the legacy cell; built in: air-leak, "
+            "full-story, healthy, physics-story") in text
     assert "inject" not in text.lower()
 
 

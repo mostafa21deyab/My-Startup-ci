@@ -483,8 +483,8 @@ def test_the_packaging_demo_words_each_episode_through_the_automatic_flow_offlin
         environment, blocked = offline(tmp_path, config)
         output = tmp_path / "demo.log"
         with output.open("w") as out:
-            process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--run-seconds", "30",
-                                        "--duration", "8", "--likely-causes-model", str(model_dir),
+            process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--simulator",
+                                        "legacy", "--run-seconds", "30", "--duration", "8", "--likely-causes-model", str(model_dir),
                                         "--live-investigation", "--language", "de"], env=environment, stdout=out,
                                        stderr=subprocess.PIPE, text=True)
             try:

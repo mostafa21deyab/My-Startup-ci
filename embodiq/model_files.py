@@ -36,9 +36,18 @@ def _main_checkout():
     return Path(common).resolve().parent if common else None
 
 
-def likely_causes_dir():
-    """The trained likely-causes model's default directory (EMBODIQ_LIKELY_CAUSES_DIR moves it)."""
-    return default_dir("EMBODIQ_LIKELY_CAUSES_DIR", "data/models/likely-causes")
+def likely_causes_dir(simulator=None):
+    """The trained likely-causes model's default directory for the simulated cell whose incidents it learns from
+    (EMBODIQ_LIKELY_CAUSES_DIR moves the legacy cell's, EMBODIQ_LIKELY_CAUSES_PHYSICS_DIR the physics cell's)."""
+    if simulator in (None, "legacy"):
+        return default_dir("EMBODIQ_LIKELY_CAUSES_DIR", "data/models/likely-causes")
+    return default_dir(f"EMBODIQ_LIKELY_CAUSES_{simulator.upper()}_DIR", f"data/models/likely-causes-{simulator}")
+
+
+def case_memory_dir():
+    """Where `calibrate-case-memory` keeps the physics cell's generated incidents for case memory
+    (EMBODIQ_CASE_MEMORY_DIR moves it)."""
+    return default_dir("EMBODIQ_CASE_MEMORY_DIR", "data/models/case-memory")
 
 
 @dataclass(frozen=True)
