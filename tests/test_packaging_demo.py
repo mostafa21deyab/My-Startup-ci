@@ -519,3 +519,23 @@ def test_the_case_memory_line_ends_a_recurrence_with_one_full_stop(monkeypatch):
     monkeypatch.setattr(packaging_demo, "request", lambda url, route: {"case_memory": view})
     line = packaging_demo.case_memory_line("http://x", {"id": "i", "source": "sealer-sim"})
     assert "held.." not in line and "the fix may not have held. Inferred from earlier episodes" in line
+
+
+def test_a_reference_with_no_line_speed_reading_is_narrated_in_plain_words(monkeypatch):
+    """Found in the #62 physics demo: "No healthy StrokeTime reference at no line speed for pusher-sim". The stop's
+    evidence held no line-speed reading for that source, so the narration says that, then which reference was used."""
+    from embodiq import packaging_demo
+    used = "median of the other line speeds' healthy values"
+    named = {"label": "Likely causes · confidence level 90% (setting)", "unfamiliar": {"flag": False},
+             "causes": [{"name": "Case sealer S1 · extended end sensor dead or shifted"}],
+             "reference_fallbacks": [
+                 {"source": "pusher-sim", "signal": "StrokeTime", "line_speed": None, "used": used,
+                  "text": f"No healthy StrokeTime reference at no line speed for pusher-sim: the {used} was used."},
+                 {"source": "sealer-sim", "signal": "StrokeTime", "line_speed": 25, "used": used,
+                  "text": f"No healthy StrokeTime reference at 25 packs/min for sealer-sim: the {used} was used."}]}
+    monkeypatch.setattr(packaging_demo, "request", lambda url, route: {"likely_causes": named})
+    line = packaging_demo.likely_causes_line("http://x", {"id": "i", "source": "sealer-sim"})
+    assert "at no line speed" not in line
+    assert ("No line-speed reading for pusher-sim before this stop, so its healthy StrokeTime reference is the "
+            f"{used}.") in line
+    assert "No healthy StrokeTime reference at 25 packs/min for sealer-sim" in line  # a known speed: unchanged

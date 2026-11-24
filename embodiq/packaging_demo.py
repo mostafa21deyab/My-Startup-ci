@@ -113,6 +113,16 @@ def shown(url, source, state, code=None):
 STATIONS_BY_SOURCE = {spec["source"]: spec["name"] for spec in STATIONS.values()}
 
 
+def _reference_line(fallback):
+    """A healthy reference taken from other line speeds, as narrated. With no line-speed reading for that source in
+    the evidence before the stop, it says so in plain words (the workspace's own wording comes from
+    `likely_causes.reference_text`)."""
+    if fallback.get("line_speed") is None and fallback.get("used"):
+        return (f"No line-speed reading for {fallback['source']} before this stop, so its healthy "
+                f"{fallback['signal']} reference is the {fallback['used']}.")
+    return fallback["text"]
+
+
 def likely_causes_line(url, incident):
     """The likely causes the workspace shows for one incident episode, as one line, or None while not named yet."""
     named = request(url, f"/api/incidents/{incident['id']}").get("likely_causes")
@@ -127,7 +137,7 @@ def likely_causes_line(url, incident):
                 "An inference from the evidence, not a confirmed cause.")
     causes = "; ".join(cause["name"] for cause in named["causes"]) or "no known cause reaches this confidence level"
     hint = "".join(f" {sensor['text']}" for sensor in named.get("separating_sensors", ()))
-    hint += "".join(f" {fallback['text']}" for fallback in named.get("reference_fallbacks", ()))
+    hint += "".join(f" {_reference_line(fallback)}" for fallback in named.get("reference_fallbacks", ()))
     measured = named.get("measured")
     held = (f" Measured {measured['listed']:g}% on {measured['incidents']} held-out generated incidents."
             if measured else "")
@@ -255,7 +265,9 @@ async def narrate(url, events, until, wait, likely_causes=False, case_memory=Fal
             seconds = 20
         elif not announced:  # a later stop: its early warning, when the board shows one before it (physics-demo)
             announced = await warning_before(label, sources, seconds)
-            seconds = 20
+            # The warning can show long before the stop (at slow playback, minutes): wait for the stop's own
+            # scheduled time, with the same margin, not a fixed 20 s from the warning.
+            seconds = wait(index) + 20
         await until(lambda: all(len(fault_episodes(url).get(s, [])) >= expected[s] for s in sources),
                     f"the fault 104 incident episode for {label}", seconds)
         step += 1

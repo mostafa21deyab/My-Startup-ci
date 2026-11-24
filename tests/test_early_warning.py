@@ -472,10 +472,18 @@ def test_a_chronos_only_warning_still_heads_with_the_straight_line_estimate():
     both = early_warning.warning_view([warning("chronos-bolt-tiny", 3.0), warning(early_warning.TREND_ID, 3.0)])
     assert both["label"] == "Early warning · timeouts in ~3 h on the straight-line trend"
     assert both["methods"] == ["straight-line trend", "Chronos-Bolt tiny"]
+    # Chronos loaded but no forecast in this check (fewer than 16 grid steps since the series restarted, as after
+    # a stop): said so, never "Chronos off" (found in the #62 demo at --run-seconds 600).
     alone = early_warning.warning_view([warning(early_warning.TREND_ID, 3.0, chronos=False)])
-    assert alone["detail"] == "Straight-line trend over the last 4 h: ~3 h · beside it, for comparison: Chronos off"
+    assert alone["detail"] == ("Straight-line trend over the last 4 h: ~3 h · beside it, for comparison: Chronos: "
+                               "no forecast yet (it needs 16 steps, 3.2 h of stroke times, since the series last "
+                               "restarted)")
+    off = warning(early_warning.TREND_ID, 3.0, chronos=False)
+    off["payload"]["forecaster"] = None
+    off = early_warning.warning_view([off])
+    assert off["detail"] == "Straight-line trend over the last 4 h: ~3 h · beside it, for comparison: Chronos off"
     from embodiq.language import phrase
-    for text in (view["label"], view["detail"], both["label"], alone["detail"]):
+    for text in (view["label"], view["detail"], both["label"], alone["detail"], off["detail"]):
         assert phrase(text, "de")[1], text
 
 

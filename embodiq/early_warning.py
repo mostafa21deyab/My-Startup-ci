@@ -766,9 +766,13 @@ def _chances(chronos, horizon, near):
             f"{horizon} h: {span(horizon)} {NOT_CALIBRATED}")
 
 
-def _chronos_text(chronos, horizon, near):
+def _chronos_text(chronos, horizon, near, forecaster=None):
     """Chronos's estimate as shown beside the straight line: median, 10-90% range and chances, marked not
-    calibrated."""
+    calibrated. With Chronos loaded (`forecaster`) but no forecast in this check, it says why: the series has
+    fewer than `CHRONOS_MIN_POINTS` grid steps since it last restarted (a stop or a gap restarts it)."""
+    if chronos is None and forecaster:
+        return (f"Chronos: no forecast yet (it needs {CHRONOS_MIN_POINTS} steps, {CHRONOS_MIN_POINTS * STEP_HOURS:g} h "
+                "of stroke times, since the series last restarted)")
     if chronos is None:
         return "Chronos off"
     low, high = (f"{_h(h)} h" if h is not None else f"> {horizon} h" for h in chronos["range_hours"])
@@ -813,7 +817,7 @@ def warning_view(warnings):
         label = (f"Early warning · straight-line trend: {trend_text} (no warning) · Chronos forecast warns "
                  "(comparison, not calibrated)")
     detail = (f"Straight-line trend over the last {p['trend_window_hours']} h: {trend_text}{_line_chance(p)} · "
-              f"beside it, for comparison: {_chronos_text(chronos, horizon, near)}")
+              f"beside it, for comparison: {_chronos_text(chronos, horizon, near, p.get('forecaster'))}")
     cause = None
     if p["likely_causes"] is not None:
         sop = p["sop"]
