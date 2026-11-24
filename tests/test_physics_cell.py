@@ -21,7 +21,7 @@ from embodiq.simulators import SIMULATORS, simulator
 PHYSICS, LEGACY = simulator("physics"), simulator("legacy")
 HEALTHY = load_scenario("healthy")
 NEW_PNEUMATIC = {"PackMLState", "RetractStrokeTime", "ValveSwitchCount", "CoilFault", "InletPressure", "AirFlow",
-                 "AirUsed"}
+                 "AirUsed", "LeakDownExtended", "LeakDownRetracted"}
 LEGACY_PNEUMATIC = {"Running", "FaultCode", "ValveCommand", "ExtendedSensor", "RetractedSensor", "StrokeTime",
                     "LineSpeed", "CycleCount"}
 
@@ -61,10 +61,13 @@ def test_a_healthy_run_never_raises_fault_104_and_plays_48_machine_hours_in_minu
     samples, seconds = healthy
     assert samples[0]["machine_hours"] == 0 and samples[-1]["machine_hours"] == 48
     assert len(samples) - 1 == round(60 / PHYSICS.PERIOD)
-    assert all(report["FaultCode"] == 0 and report["Running"] is True
-               for sample in samples for report in sample["stations"].values())
-    assert all(sample["palletizer"] == "picking" and not sample["onsets"] and not sample["repairs"]
-               for sample in samples)
+    assert all(report["FaultCode"] == 0 for sample in samples for report in sample["stations"].values())
+    # It runs all the time except one 30 min break per 8 h shift (#70: the leak-down tests need idle times).
+    for sample in samples:
+        on_break = 4.0 <= sample["machine_hours"] % 8 < 4.5
+        assert sample["stations"]["pusher"]["Running"] is not on_break
+        assert sample["palletizer"] == ("stopped" if on_break else "picking")
+        assert not sample["onsets"] and not sample["repairs"] and not sample["marks"]
     assert seconds < 120  # "a 48-machine-hour run in minutes" on the demo Mac (measured time in notes)
 
 
@@ -93,12 +96,14 @@ def test_every_station_reports_the_signals_real_cells_report(healthy):
     assert set(stations["sealer"]) == LEGACY_PNEUMATIC | NEW_PNEUMATIC
     assert set(stations["infeed"]) == {"Running", "FaultCode", "PackMLState", "LineSpeed", "CycleCount"}
     assert set(stations["air-line"]) == {"Running", "FaultCode", "HeaderPressure", "ReceiverPressure",
-                                         "CompressorState", "CompressorRunHours", "CompressorLoadedHours"}
+                                         "CompressorState", "CompressorRunHours", "CompressorLoadedHours",
+                                         "LeakDownRate"}
     # Every reported signal has an OPC UA type and unit in the station's published signal list.
     for name, report in stations.items():
         assert set(report) == set(PHYSICS.STATIONS[name]["signals"])
-    execute = 6  # PackML Execute (ISA-TR88.00.02)
-    assert all(s["stations"][n]["PackMLState"] == execute for s in samples for n in ("infeed", "pusher", "sealer"))
+    execute, idle = 6, 4  # PackML Execute and Idle (ISA-TR88.00.02); Idle during a break
+    assert {s["stations"][n]["PackMLState"] for s in samples for n in ("infeed", "pusher", "sealer")} == {execute,
+                                                                                                         idle}
     assert all(s["stations"][n]["CoilFault"] is False for s in samples for n in ("pusher", "sealer"))
     positions = {s["stations"]["pusher"]["Position"] for s in samples}
     assert min(positions) >= 0 and max(positions) <= 100  # 100 mm stroke
@@ -109,10 +114,15 @@ def test_counters_and_totals_only_grow_and_count_the_packs_the_line_speed_implie
     samples, _ = healthy
     packs = 0.0
     for before, after in zip(samples, samples[1:]):
-        packs += after["stations"]["infeed"]["LineSpeed"] * 0.2 * 60  # packs per minute over 0.2 machine hours
+        h0, h1 = before["machine_hours"], after["machine_hours"]
+        # Packs per minute over the 0.2 machine hours, less the minutes of the step that fall in a break.
+        breaks = sum(max(0.0, min(h1, k * 8 + 4.5) - max(h0, k * 8 + 4.0)) for k in range(7))
+        packs += after["stations"]["infeed"]["LineSpeed"] * (0.2 - breaks) * 60
         for station in ("pusher", "sealer"):
             a, b = before["stations"][station], after["stations"][station]
-            assert b["ValveSwitchCount"] >= a["ValveSwitchCount"] and b["AirUsed"] > a["AirUsed"]
+            assert b["ValveSwitchCount"] >= a["ValveSwitchCount"] and b["AirUsed"] >= a["AirUsed"]
+            if after["stations"][station]["Running"]:
+                assert b["AirUsed"] > a["AirUsed"]
     last = samples[-1]["stations"]
     assert last["pusher"]["ValveSwitchCount"] == pytest.approx(packs, abs=2)  # one coil switch-on per pack
     assert last["air-line"]["CompressorRunHours"] == 48
@@ -128,12 +138,12 @@ def test_the_air_budget_closes_as_the_research_note_derives_it(healthy):
     assert 0.05 < loaded < 0.30
     receiver = [s["stations"]["air-line"]["ReceiverPressure"] for s in samples]
     states = {s["stations"]["air-line"]["CompressorState"] for s in samples}
-    assert states == {3, 6}  # Unloaded and Loaded (OPC 40250-1 names)
+    assert states <= {0, 3, 6} and {3, 6} <= states  # Unloaded, Loaded; Stopped while a whole-cell test holds
     assert min(receiver) > 6.3  # never so low that the regulator loses the 6 bar header
     header = [s["stations"]["air-line"]["HeaderPressure"] for s in samples]
     inlet = [s["stations"][n]["InletPressure"] for s in samples for n in ("pusher", "sealer")]
     assert 5.8 < min(header) and max(header) < 6.1 and max(inlet) < 6.1 and min(inlet) > 5.7
-    flows = [s["stations"]["pusher"]["AirFlow"] for s in samples]
+    flows = [s["stations"]["pusher"]["AirFlow"] for s in samples if s["stations"]["pusher"]["Running"]]
     assert 15 < sorted(flows)[len(flows) // 2] < 60  # ≈ 1 Nl per pusher cycle at 20-30 cycles per minute, l/min
 
 

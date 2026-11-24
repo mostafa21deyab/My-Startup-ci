@@ -83,9 +83,19 @@ def _number(value, what, low=None, high=None):
 
 
 def parse_scenario(data):
-    """Validate a scenario; unknown fields are refused so a typo never silently drops a fault."""
+    """Validate a scenario; unknown fields are refused so a typo never silently drops a fault. A scenario with
+    `"format": "physics"` is the physics cell's (starting part ages, events and conditions; `embodiq.physics_faults`);
+    every other scenario is the first simulator's, read exactly as before."""
     if not isinstance(data, dict):
         raise ScenarioError("A fault scenario must be a JSON object")
+    if "format" in data:
+        from .physics_faults import PhysicsScenarioError, parse
+        if data["format"] != "physics":
+            raise ScenarioError(f"Unknown fault scenario format {data['format']!r}; known: physics")
+        try:
+            return parse(data)
+        except PhysicsScenarioError as error:
+            raise ScenarioError(str(error)) from error
     if extra := set(data) - SCENARIO_FIELDS - OPTIONAL_SCENARIO_FIELDS:
         raise ScenarioError(f"Unknown fault scenario fields: {', '.join(sorted(extra))}")
     if missing := SCENARIO_FIELDS - set(data):

@@ -28,6 +28,7 @@ import random
 import numpy as np
 from asyncua import ua
 
+from . import physics_faults as wear
 from .packaging import (DEFAULT_RUN_SECONDS, LINE_SPEEDS, NAMESPACE, PALLETIZER, PERIOD, PNEUMATIC, SHIFT_HOURS,
                         TIMEOUT_MS, TRANSFER_TIMEOUT, plan, signal_server)
 from .packaging import write_sample as _write_sample
@@ -223,9 +224,11 @@ def _vflow(p1, p2, C, b, m):
 # --- The cylinder cycle, many at once ----------------------------------------------------------------------------
 DT_MOVE, DT_PARK = 1e-3, 1e-2  # s; the stroke converges to < 0.5 ms at 1 ms (docs/physics-cell.md)
 LANE_KEYS = ("AA", "AB", "Arod", "L", "M_ext", "M_ret", "V0A", "V0B", "ps", "half", "Fs_e", "Fc_e", "vs_e", "n_e",
-             "s2_e", "Fs_r", "Fc_r", "vs_r", "n_r", "s2_r", "Fload", "Fg", "td", "tau", "on_ext", "on_ret", "hyst",
-             "cushion", "phase") + tuple(f"{path}_{k}" for path in ("sup", "exA", "exB", "cuA", "cuB")
-                                         for k in ("C", "b", "m"))
+             "s2_e", "Fs_r", "Fc_r", "vs_r", "n_r", "s2_r", "Fload", "Fg", "td_on", "td_off", "tau", "on_ext",
+             "on_ret", "hyst", "cushion", "phase", "leakA", "leakB", "bypass") + tuple(
+    f"{path}_{k}" for path in ("sup", "exA", "exB", "cuA", "cuB") for k in ("C", "b", "m"))
+LEAK_B, LEAK_M = 0.5, 0.5  # critical ratio and subsonic index of a leak hole (assumed; physics_faults.WEAR)
+TIMEOUT_S = 1.0  # the PLC timeout, s (TIMEOUT_MS)
 
 
 def cycles(lanes, count=2, window=None):
@@ -237,7 +240,11 @@ def cycles(lanes, count=2, window=None):
     Returns per lane: extend and retract times (s, from command to end sensor; nan if never reached), header air
     used in the last cycle (kg), and at the moment `phase` (s into the last cycle): position, valve command, end
     sensors, instantaneous header flow and its mean over the `window` (s, default the flow filter) before it
-    (kg/s; the cycles are periodic, so a window longer than a cycle repeats the last one)."""
+    (kg/s; the cycles are periodic, so a window longer than a cycle repeats the last one); and the position when
+    the PLC timeout ran out after each command (`x_extend_timeout`, `x_retract_timeout`).
+    Leaks (#70): `leakA`, `leakB` are leak conductances from each chamber's line to atmosphere and `bypass` one
+    across the piston (m³/(s·Pa); 0 for none). `td_on`, `td_off` are the valve's dead times when it switches on and
+    off; the spool position follows them as a first-order lag, so a spool that never starts moving stays put."""
     n = len(lanes["AA"])
     g = {k: np.asarray(lanes[k], dtype=float) for k in LANE_KEYS}
     AA, AB, Arod, L = g["AA"], g["AB"], g["Arod"], g["L"]
@@ -253,10 +260,15 @@ def cycles(lanes, count=2, window=None):
     warm = count > 1
     t, x, v = (half.copy(), L.copy(), np.zeros(n)) if warm else (np.zeros(n), np.zeros(n), np.zeros(n))
     pA, pB = (ps.copy(), np.full(n, P_ATM)) if warm else (np.full(n, P_ATM), ps.copy())
+    spool = np.full(n, 1.0 if warm else 0.0)  # 1: P→A and B→exhaust open
+    leakA, leakB, bypass = g["leakA"], g["leakB"], g["bypass"]
     used = np.zeros(n)
     ext_t, ret_t = np.full(n, np.nan), np.full(n, np.nan)
     ext_on, ret_on = np.full(n, warm), np.full(n, not warm)
-    snap = {k: np.full(n, np.nan) for k in ("x", "command", "extended", "retracted", "flow", "total", "before")}
+    snap = {k: np.full(n, np.nan) for k in ("x", "command", "extended", "retracted", "flow", "total", "before",
+                                            "x_ext_to", "x_ret_to")}
+    ext_to_at = last_start + np.minimum(TIMEOUT_S, half - DT_MOVE)
+    ret_to_at = last_start + half + np.minimum(TIMEOUT_S, half - 2 * DT_MOVE)
     while True:
         active = t < finish
         if not active.any():
@@ -265,9 +277,10 @@ def cycles(lanes, count=2, window=None):
         phase = t - k * T
         on = phase < half
         since = np.where(on, phase, phase - half)
-        opening = np.where(since < g["td"], 0.0, 1 - np.exp(-(since - g["td"]) / g["tau"]))
-        s = np.where(on, opening, 1 - opening)  # 1: P→A and B→exhaust open
-        settled = (v == 0) & (since > 0.1) & ((on & (x >= L)) | (~on & (x <= 0)))
+        moving = since >= np.where(on, g["td_on"], g["td_off"])
+        s = spool
+        settled = (v == 0) & (since > 0.1) & ((on & (x >= L)) | (~on & (x <= 0))) & (np.abs(
+            spool - on) < 1e-6)
         dt = np.where(active, np.where(settled, DT_PARK, DT_MOVE), 0.0)
         # Volumes and flows (supply path into each chamber, exhaust path through its meter-out and cushion).
         VA, VB = g["V0A"] + AA * x, g["V0B"] + AB * (L - x)
@@ -281,6 +294,12 @@ def cycles(lanes, count=2, window=None):
         kB = (1 - s) * kBs + s * np.where(cushionB, kBc, kBx)
         inA, outA = np.maximum(qAs, 0) + np.maximum(-qAe, 0), np.maximum(-qAs, 0) + np.maximum(qAe, 0)
         inB, outB = np.maximum(qBs, 0) + np.maximum(-qBe, 0), np.maximum(-qBs, 0) + np.maximum(qBe, 0)
+        # Leaks to atmosphere from each line, and across the piston (A to B when pA > pB).
+        (qAl, kAl), (qBl, kBl) = _vflow(pA, P_ATM, leakA, LEAK_B, LEAK_M), _vflow(pB, P_ATM, leakB, LEAK_B, LEAK_M)
+        qp, kp = _vflow(pA, pB, bypass, LEAK_B, LEAK_M)
+        outA, outB = outA + qAl + np.maximum(qp, 0), outB + qBl + np.maximum(-qp, 0)
+        inA, inB = inA + np.maximum(-qp, 0), inB + np.maximum(qp, 0)
+        kA, kB = kA + kAl + kp, kB + kBl + kp
         dpA = RT / VA * (A_IN * inA - A_OUT * outA) - A_VOL * pA / VA * AA * v
         dpB = RT / VB * (A_IN * inB - A_OUT * outB) + A_VOL * pB / VB * AB * v
         # Piston: pressure force, then static/Coulomb/viscous friction (Karnopp stick at v = 0), end stops.
@@ -306,6 +325,7 @@ def cycles(lanes, count=2, window=None):
         pA = np.maximum(pA + dpA * dt / (1 + dt * RT / VA * A_IN * kA), 1e3)
         pB = np.maximum(pB + dpB * dt / (1 + dt * RT / VB * A_IN * kB), 1e3)
         x, v, t = xn, vn, t + dt
+        spool = np.where(moving, spool + (on - spool) * (1 - np.exp(-dt / g["tau"])), spool)
         # End sensors: on at the switch point, off past it by the hysteresis.
         ext_on = np.where(x >= L - g["on_ext"], True, np.where(x < L - g["on_ext"] - g["hyst"], False, ext_on))
         ret_on = np.where(x <= g["on_ret"], True, np.where(x > g["on_ret"] + g["hyst"], False, ret_on))
@@ -314,12 +334,15 @@ def cycles(lanes, count=2, window=None):
         ret_t = np.where(np.isnan(ret_t) & mine & ~on & ret_on, since + dt, ret_t)
         before = np.isnan(snap["before"]) & (t >= window_at)
         snap["before"] = np.where(before, used, snap["before"])
+        for key, when in (("x_ext_to", ext_to_at), ("x_ret_to", ret_to_at)):
+            snap[key] = np.where(np.isnan(snap[key]) & (t >= when), x, snap[key])
         now = np.isnan(snap["x"]) & (t >= snap_at)
         for key, value in (("x", x), ("command", on), ("extended", ext_on), ("retracted", ret_on),
                            ("flow", header), ("total", used)):
             snap[key] = np.where(now, value, snap[key])
     return {"extend": ext_t, "retract": ret_t, "used": used, "x": snap["x"], "command": snap["command"] > 0,
             "extended": snap["extended"] > 0, "retracted": snap["retracted"] > 0, "flow": snap["flow"],
+            "x_extend_timeout": snap["x_ext_to"], "x_retract_timeout": snap["x_ret_to"],
             "mean_flow": (whole * used + snap["total"] - snap["before"] + np.where(wraps, used, 0.0)) / window}
 
 
@@ -345,12 +368,15 @@ def _friction(prefix, factor=1.0):
     return out
 
 
-def _paths(valve, meter_out, line, supply_line=None, cushion=False):
+def _paths(valve, meter_out, line, supply_line=None, cushion=False, filter_element=None):
     """Lane flow paths: supply (into either chamber), exhaust through each meter-out (A: retract, B: extend), and
-    through each cushion needle then the meter-out over the cushion length."""
+    through each cushion needle then the meter-out over the cushion length. `filter_element` (#70, U2): the station
+    filter's element in front of the supply line."""
     supply = [valve["supply"], line, _element(_v("speed_controller_free_C"), _v("speed_controller_free_b"))]
     if supply_line:
         supply.insert(0, supply_line)
+    if filter_element:
+        supply.insert(0, filter_element)
     out = dict(zip(("sup_C", "sup_b", "sup_m"), series(*supply)))
     for side, C in zip("AB", meter_out):
         controller = _element(C, _v("speed_controller_b"))
@@ -386,7 +412,8 @@ def speed_check():
     moving = 0.110 + 0.009 * stroke / 10
     lane = {"AA": AA, "AB": AA - Arod, "Arod": Arod, "L": stroke * MM, "M_ext": moving + load, "M_ret": moving,
             "V0A": volume, "V0B": volume, "ps": P_ATM + pressure, "half": 2.0, "Fload": 0.0, "Fg": 0.0,
-            "td": valve["td"], "tau": valve["tau"], "on_ext": 0.0, "on_ret": 0.0, "hyst": 0.0, "cushion": 0.0,
+            "td_on": valve["td"], "td_off": valve["td"], "tau": valve["tau"], "on_ext": 0.0, "on_ret": 0.0,
+            "hyst": 0.0, "cushion": 0.0, "leakA": 0.0, "leakB": 0.0, "bypass": 0.0,
             "phase": 0.0, **_friction("pusher"), **_paths(valve, (_v("speed_controller_open_C"),) * 2, line)}
     lanes = {key: [lane[key], lane[key]] for key in LANE_KEYS}
     lanes["Fg"] = [0.0, load * G]  # horizontal, then lifting the load
@@ -416,7 +443,8 @@ def _unit(station, rng, pack_mass):
             "Fload": _v("pack_sliding_friction") * pack_mass * G if pushes else 0.0,
             "V0A": dead * (1 + rng.gauss(0, _v("unit_dead_volume_spread"))) + volume,
             "V0B": dead * (1 + rng.gauss(0, _v("unit_dead_volume_spread"))) + volume,
-            "td": valve["td"], "tau": valve["tau"], "hyst": _v("sensor_hysteresis") * MM,
+            "td_on": valve["td"], "td_off": valve["td"], "tau": valve["tau"], "hyst": _v("sensor_hysteresis") * MM,
+            "leakA": 0.0, "leakB": 0.0, "bypass": 0.0,
             "on_ext": (_v("sensor_switch_offset") + rng.gauss(0, _v("sensor_position_spread"))) * MM,
             "on_ret": (_v("sensor_switch_offset") + rng.gauss(0, _v("sensor_position_spread"))) * MM,
             "cushion": _v(f"{prefix}_cushion_length") * MM}
@@ -484,26 +512,38 @@ class AirSupply:
         self.delivery = _v("compressor_delivery") * 1e-3 * P_ATM / RT  # kg/s of free air at intake (20 °C)
         self.leak = self.delivery * _v("network_leak") / 100
         self.low, self.high = _v("load_pressure") * BAR, _v("unload_pressure") * BAR
+        self.capacity = 1.0  # share of the rated delivery the compressor still gives (D, #70)
 
-    def advance(self, seconds, demand):
-        """Run `seconds` with the cell drawing `demand` kg/s (the network leak is added here)."""
+    def copy(self):
+        twin = AirSupply.__new__(AirSupply)
+        twin.__dict__.update(self.__dict__)
+        return twin
+
+    def advance(self, seconds, demand, stopped=False):
+        """Run `seconds` with the cell drawing `demand` kg/s (the network leak is added here). `stopped`: the
+        compressor is held off (the whole-cell leak-down test, #70); it resumes at its pressure switch after."""
         demand += self.leak
+        stopped = stopped and seconds > 0
         while seconds > 0:
-            rate = RT / self.volume * ((self.delivery if self.loaded else 0.0) - demand)
+            delivery = self.delivery * self.capacity if self.loaded and not stopped else 0.0
+            rate = RT / self.volume * (delivery - demand)
             goal = self.high if self.loaded else self.low
-            to_switch = (goal - self.p) / rate if rate and (goal - self.p) * rate > 0 else math.inf
+            switch = rate and (goal - self.p) * rate > 0 and not stopped
+            to_switch = (goal - self.p) / rate if switch else math.inf
             step = min(seconds, to_switch)
-            self.p += rate * step
-            self.loaded_seconds += step if self.loaded else 0.0
+            self.p = max(self.p + rate * step, 0.0)
+            self.loaded_seconds += step if self.loaded and not stopped else 0.0
             seconds -= step
             if step == to_switch:
                 self.loaded = not self.loaded
+        if stopped:
+            self.loaded = self.p <= self.low
 
 
 # --- Stations and signals ------------------------------------------------------------------------------------------
 B, D, U16, U64 = ua.VariantType.Boolean, ua.VariantType.Double, ua.VariantType.UInt16, ua.VariantType.UInt64
-# PackML unit states, ISA-TR88.00.02 / OPC 30050 numbering; only these two occur here.
-PACKML = {"Execute": 6, "Aborted": 9}
+# PackML unit states, ISA-TR88.00.02 / OPC 30050 numbering; only these occur here (Idle: a break, #70).
+PACKML = {"Idle": 4, "Execute": 6, "Aborted": 9}
 # OPC 40250-1 compressor states, in the order the spec lists them (the numbering is ours, assumed).
 COMPRESSOR_STATES = {"Stopped": 0, "Starting": 1, "Stopping": 2, "Unloaded": 3, "Loading": 4, "Unloading": 5,
                      "Loaded": 6}
@@ -513,21 +553,28 @@ PNEUMATIC_SIGNALS = {
     "StrokeTime": (D, "ms"),  # extend: valve command to extended end sensor, as the PLC measures it
     "RetractStrokeTime": (D, "ms"), "ValveSwitchCount": (U64, "switches"), "CoilFault": (B, ""),
     "InletPressure": (D, "bar"), "AirFlow": (D, "l/min"), "AirUsed": (U64, "l"),
-    "LineSpeed": (D, "packs/min"), "CycleCount": (U64, "cycles")}
+    "LineSpeed": (D, "packs/min"), "CycleCount": (U64, "cycles"),
+    # Station leak-down test at idle times (#70): pressure decay of the shut-off station, cylinder held each way.
+    "LeakDownExtended": (D, "bar/min"), "LeakDownRetracted": (D, "bar/min")}
 INFEED_SIGNALS = {"Running": (B, ""), "FaultCode": (U16, ""), "PackMLState": (U16, "PackML state"),
                   "LineSpeed": (D, "packs/min"), "CycleCount": (U64, "packs")}
 AIR_LINE_SIGNALS = {"Running": (B, ""), "FaultCode": (U16, ""), "HeaderPressure": (D, "bar"),
                     "ReceiverPressure": (D, "bar"), "CompressorState": (U16, "OPC 40250-1 state"),
-                    "CompressorRunHours": (U64, "h"), "CompressorLoadedHours": (U64, "h")}
+                    "CompressorRunHours": (U64, "h"), "CompressorLoadedHours": (U64, "h"),
+                    "LeakDownRate": (D, "bar/min")}  # whole-cell decay, compressor stopped (#70)
+LEAK_TESTS = ("LeakDownExtended", "LeakDownRetracted")
 # Same stations, sources and names as the legacy cell. Both pneumatic stations have a station air-management unit
 # (flow, used air, pressure); the pusher also has an IO-Link position sensor. `unbanded`: Doubles that get no
-# healthy band (the position at a random moment of the cycle says nothing about health on its own).
+# healthy band (the position at a random moment of the cycle says nothing about health on its own; a leak-down
+# reading comes once per idle time, not as a stream per line speed: how to judge it is #72).
 STATIONS = {
     "infeed": {"source": "infeed-sim", "name": "Infeed conveyor C1", "signals": INFEED_SIGNALS},
     "pusher": {"source": "pusher-sim", "name": "Pusher P1",
-               "signals": {**PNEUMATIC_SIGNALS, "Position": (D, "mm")}, "unbanded": ("Position",)},
-    "sealer": {"source": "sealer-sim", "name": "Case sealer S1", "signals": PNEUMATIC_SIGNALS},
-    "air-line": {"source": "air-line-sim", "name": "Air line · compressor header", "signals": AIR_LINE_SIGNALS},
+               "signals": {**PNEUMATIC_SIGNALS, "Position": (D, "mm")}, "unbanded": ("Position", *LEAK_TESTS)},
+    "sealer": {"source": "sealer-sim", "name": "Case sealer S1", "signals": PNEUMATIC_SIGNALS,
+               "unbanded": LEAK_TESTS},
+    "air-line": {"source": "air-line-sim", "name": "Air line · compressor header", "signals": AIR_LINE_SIGNALS,
+                 "unbanded": ("LeakDownRate",)},
 }
 SIGNAL_TYPES = {name: kind for spec in STATIONS.values() for name, (kind, _) in spec["signals"].items()}
 BLOCK = 512  # samples integrated together
@@ -542,124 +589,621 @@ def _bar_g(pa):
     return (pa - P_ATM) / BAR
 
 
-def _inlet(header_abs, flow):
-    """Station pressure (Pa abs) behind its supply line while it draws `flow` kg/s from the header."""
+def _inlet(header_abs, flow, supply=None):
+    """Station pressure (Pa abs) behind its supply line (and filter) while it draws `flow` kg/s from the header."""
     if flow <= 0:
         return header_abs
-    C, b, m = SUPPLY_LINE
+    C, b, m = supply or SUPPLY_LINE
     return _outlet_pressure(header_abs, min(flow, C * RHO0 * header_abs), C, b, m)
+
+
+# --- Wear, injected faults, idle times and the leak-down test (#70) ------------------------------------------------
+LIMIT_LEAK = wear.leak_conductance(wear.v("leak_limit")) * DM3
+LARGE_LEAK, LARGE_BYPASS = (wear.hole_conductance(wear.v(k)) * DM3 for k in ("fitting_leak_large", "bypass_large"))
+NEW_LEAK = dict(zip(PNEUMATIC, (wear.leak_conductance(value) * DM3 for value in wear.v("leak_new"))))
+SUPPLY_VOLUME = wear.v("leak_test_supply_volume") * 1e-3
+HEADROOM = _v("regulator_headroom")
+
+
+def _filter_conductance(drop_mpa):
+    """ISO 6358 C (SI) of a filter element dropping `drop_mpa` at the reference flow from the header set point."""
+    p1 = P_ATM + _v("header_set_point") * BAR
+    q = wear.v("filter_reference_flow") / 60 * REFERENCE_LITRE
+    x = ((p1 - drop_mpa * 1e6) / p1 - LEAK_B) / (1 - LEAK_B)
+    return q / (RHO0 * p1 * (1 - x * x) ** LEAK_M)
+
+
+FILTER = tuple(_filter_conductance(wear.v(k)) for k in ("filter_new_drop", "filter_limit", "filter_large"))
+
+
+def _breaks(h0, h1):
+    """Within the step (h0, h1]: seconds of break, seconds the whole-cell test holds the compressor stopped, and
+    whether a break starts (a leak-down test) or ends (the first stroke after a rest) in it."""
+    start, length = wear.v("break_start"), wear.v("break_length")
+    hold = wear.v("cell_test_hold") / 60
+    idle = held = 0.0
+    starts = ends = False
+    for k in range(max(0, int(h0 // SHIFT_HOURS) - 1), int(h1 // SHIFT_HOURS) + 2):
+        begin = k * SHIFT_HOURS + start
+        idle += max(0.0, min(h1, begin + length) - max(h0, begin))
+        held += max(0.0, min(h1, begin + hold) - max(h0, begin))
+        starts |= h0 < begin <= h1
+        ends |= h0 < begin + length <= h1
+    return idle * 3600, held * 3600, starts, ends
+
+
+def _in_break(h):
+    return (h % SHIFT_HOURS - wear.v("break_start")) % SHIFT_HOURS < wear.v("break_length")
+
+
+def _in_hold(h):
+    return (h % SHIFT_HOURS - wear.v("break_start")) % SHIFT_HOURS < wear.v("cell_test_hold") / 60
+
+
+def _leak_flow(p1, conductance):
+    """Mass flow (kg/s) out of a volume at p1 through a leak of this conductance to atmosphere."""
+    return float(_vflow(np.asarray(p1, float), np.asarray(P_ATM, float), conductance, LEAK_B, LEAK_M)[0])
+
+
+def _decay(volume, conductance, p0):
+    """A held, shut-off volume leaking to atmosphere: pressure after the settle and after the hold (Pa abs)."""
+    p, t, dt, readings = p0, 0.0, 0.05, []
+    for until in (wear.v("leak_test_settle"), wear.v("leak_test_settle") + wear.v("leak_test_hold")):
+        while t < until - 1e-9:
+            p = max(P_ATM, p - RT / volume * A_OUT * _leak_flow(p, conductance) * dt)
+            t += dt
+        readings.append(p)
+    return readings
+
+
+class _Run:
+    """One physics run: the healthy cell of #69 plus the scenario's wearing parts, events, breaks and leak-down
+    tests. Samples come in blocks: the slow state (damage, events, the receiver) is laid out for a block assuming
+    the cell runs, every cycle of the block is integrated together, then the samples are emitted in order; a stop
+    ends the block, and after a reset the next block starts from the state at the stop."""
+
+    def __init__(self, scenario, seed=None, run_seconds=DEFAULT_RUN_SECONDS):
+        if scenario["faults"] and scenario.get("format") != "physics":
+            raise HealthyOnly("The physics cell plays healthy scenarios and physics fault scenarios (format "
+                              "physics: starting ages, events and conditions); play this scenario on the legacy "
+                              "simulator")
+        self.scenario, self.steps = scenario, plan(scenario, run_seconds)
+        self.seed = seed = scenario["seed"] if seed is None else seed
+        rng = random.Random(f"physics:{seed}")
+        shifts = math.ceil(scenario["machine_hours"] / SHIFT_HOURS) + 1
+        speeds = [rng.choice(LINE_SPEEDS) for _ in range(shifts)]
+        drawn = rng.uniform(*_v("pack_mass"))
+        conditions = scenario.get("conditions") or {}
+        self.pack_mass = conditions.get("pack_mass_kg", drawn)
+        self.stations = conditions.get("stations") or {}
+        units = commission([_unit(name, rng, self.pack_mass) for name in PNEUMATIC], _v("header_set_point"))
+        self.supply = AirSupply(rng.uniform(_v("load_pressure"), _v("unload_pressure")), rng.random() < 0.5)
+        new = random.Random(f"physics-new-leaks:{seed}")  # each new unit leaks up to the ISO 10099 acceptance value
+        for unit in units:
+            unit.update({key: new.uniform(0, NEW_LEAK[unit["station"]]) for key in ("leakA", "leakB", "bypass")})
+        self.units = {unit["station"]: unit for unit in units}
+        self.load = {"pusher": self.pack_mass + _v("pusher_plate_mass"), "sealer": _v("sealer_head_mass")}
+        self.filter_life = {name: wear.v("filter_life") * wear.v("filter_duty")[1] * wear.v("filter_duty")[0] * 60
+                            * _v("commissioning_line_speed") * self.units[name]["air_per_cycle_nl"]
+                            for name in PNEUMATIC}
+        self.n = n = self.steps["samples"] + 1
+        self.hours = [round(i * self.steps["step_hours"], 9) for i in range(n)]
+        self.speed = np.array([speeds[int(h // SHIFT_HOURS)] for h in self.hours], dtype=float)
+        self.half = 30 / self.speed
+        # Every random draw is made here, per sample, so a fault never reshuffles the noise: a run with a fault and
+        # its no-fault twin differ only by physics.
+        noise = np.random.default_rng([seed, 70])
+        self.phase = noise.uniform(0, 1, n) * 2 * self.half
+        ripple = noise.normal(0, _v("regulator_ripple"), n)
+        nominal = sum(u["air_per_cycle_nl"] for u in units) * self.speed / 60  # Nl/s, for the regulator droop
+        self.regulated = header_pressure(nominal) + ripple
+        self.idle_regulated = _v("header_set_point") + ripple
+        scan, sensor = _v("plc_scan"), _v("pressure_noise")
+        self.draws = {name: {"friction": np.exp(noise.normal(0, _v("stroke_friction_spread"), n)),
+                             "mass": 1 + noise.normal(0, _v("stroke_pack_mass_spread"), n),
+                             "jitter": noise.uniform(0, scan, (n, 2)), "rested": noise.uniform(0, scan, (n, 2)),
+                             "flow": noise.normal(0, _v("flow_noise") / 100, n), "inlet": noise.normal(0, sensor, n),
+                             "leak": noise.normal(0, sensor, (n, 2, 2))} for name in PNEUMATIC}
+        self.air_noise = {"header": noise.normal(0, sensor, n), "receiver": noise.normal(0, sensor, n),
+                          "drift": noise.normal(0, wear.v("receiver_temperature_drift"), n),
+                          "test": noise.normal(0, sensor, (n, 2))}
+        self.faults = {}
+        for spec in scenario["faults"]:
+            life = wear.draw_life(random.Random(f"physics-wear:{seed}:{spec['id']}"))
+            self.faults[spec["id"]] = {"spec": spec, "kind": spec["kind"], "station": spec["station"], "life": life}
+        self.truth = {fid: {"marks": {}, "quantity": {}} for fid in self.faults}
+        self._paths_cache, self._pending, self.stop_reports = {}, (), {}
+
+    # Slow state ------------------------------------------------------------------------------------------------
+    def initial(self):
+        return {fid: {"D": f["spec"].get("starting_age", 0.0), "begun": not wear.is_event(f["spec"]),
+                      "out": False, "repaired": False} for fid, f in self.faults.items()}
+
+    def _rate(self, fid, header_bar, air_nl):
+        """Damage per cycle of one wearing part (per Nl of air for a filter) at this use."""
+        f = self.faults[fid]
+        kind, station, life = f["kind"], f["station"], f["life"]
+        given = self.stations.get(station, {})
+        heat = wear.temperature_factor(given.get("temperature_c", (self.scenario.get("conditions") or {}).get(
+            "ambient_c", 20.0)))
+        dry = wear.lubrication_factor(given.get("lubrication", "factory grease"))
+        pressure = wear.pressure_factor(header_bar)
+        if kind in ("C", "U5"):
+            return wear.load_factor(self.load[station]) * pressure * heat * dry / (wear.reference_life(kind) * life)
+        if kind == "A":
+            return pressure * heat / (wear.reference_life(kind) * life)
+        if kind == "E":
+            return pressure * heat * dry / (wear.reference_life(kind) * life)
+        if kind == "B":
+            return 0.0 if f["spec"]["mode"] == "shifted" else 1 / (wear.reference_life(kind) * life)
+        if kind == "U2":
+            return air_nl / (life * self.filter_life[station])
+        return 0.0
+
+    def _step(self, i, state, running, header_bar, air_nl, marks):
+        """Move the slow state over the step ending at sample i: events that begin, wear from the cycles run,
+        parts that cross out of spec (marks)."""
+        h = self.hours[i]
+        idle, _, _, _ = _breaks(self.hours[i - 1], h) if i else (0.0, 0.0, False, False)
+        seconds = max(0.0, self.steps["step_hours"] * 3600 - idle) if i and running else 0.0
+        cycles_run = self.speed[i] * seconds / 60
+        for fid, f in self.faults.items():
+            part = state[fid]
+            if part["repaired"]:
+                continue
+            if not part["begun"] and h >= f["spec"]["begins_hours"] - 1e-9:
+                part["begun"] = True
+                marks.append({"id": fid, "mark": "began"})
+            if not part["begun"]:
+                continue
+            if i == 0 and not wear.is_event(f["spec"]):
+                marks.append({"id": fid, "mark": "began"})
+            if cycles_run and not wear.is_event(f["spec"]):
+                part["D"] += cycles_run * self._rate(fid, header_bar, air_nl.get(f["station"], 0.0))
+            if not part["out"] and (wear.is_event(f["spec"]) or part["D"] >= 1.0):
+                part["out"] = True
+                marks.append({"id": fid, "mark": "out_of_spec"})
+
+    def physical(self, station, state):
+        """The station's physical quantities in this state (the healthy unit's when nothing acts on it)."""
+        unit = self.units[station]
+        out = {"friction": 1.0, "leakA": unit["leakA"], "leakB": unit["leakB"], "bypass": unit["bypass"],
+               "valve": None, "dead": False, "shift": 0.0, "meter": [1.0, 1.0], "filter": None}
+        for fid, f in self.faults.items():
+            part = state[fid]
+            if f["station"] != station or not part["begun"] or part["repaired"]:
+                continue
+            spec, D = f["spec"], part["D"]
+            if f["kind"] == "C":
+                out["friction"] *= wear.between(D, 1.0, wear.v("friction_limit"), wear.v("friction_large"))
+            elif f["kind"] == "A":
+                key = "leakA" if spec["line"] == "cap" else "leakB"
+                out[key] += wear.between(D, NEW_LEAK[station], LIMIT_LEAK, LARGE_LEAK)
+            elif f["kind"] == "U5":
+                out["bypass"] = max(out["bypass"], wear.between(D, NEW_LEAK[station], LIMIT_LEAK, LARGE_BYPASS))
+            elif f["kind"] == "E":
+                out["valve"] = max(out["valve"] or 0.0, D)
+            elif f["kind"] == "B":
+                if spec["mode"] == "dead":
+                    out["dead"] |= D >= 1.0
+                else:
+                    out["shift"] += spec["shift_mm"]
+            elif f["kind"] == "U1":
+                out["meter"][0 if spec["direction"] == "retract" else 1] *= spec["opening"]
+            elif f["kind"] == "U2":
+                out["filter"] = wear.between(D, *FILTER)
+        return out
+
+    def air(self, state):
+        """The air line's quantities: compressor capacity share and header leak conductance (SI)."""
+        capacity, leak = 1.0, 0.0
+        for fid, f in self.faults.items():
+            part = state[fid]
+            if f["kind"] == "D" and part["begun"] and not part["repaired"]:
+                capacity *= f["spec"]["capacity"]
+                leak += wear.hole_conductance(f["spec"]["leak_mm"] / 25.4) * DM3
+        return capacity, leak
+
+    def paths(self, station, physical):
+        """Flow paths after a needle mis-set or with a filter element (cached; the healthy unit's otherwise)."""
+        unit = self.units[station]
+        if physical["meter"] == [1.0, 1.0] and physical["filter"] is None:
+            return {k: unit[k] for k in LANE_KEYS if k[:3] in ("sup", "exA", "exB", "cuA", "cuB")}
+        filt = None if physical["filter"] is None else round(math.log(physical["filter"]), 2)
+        key = (station, tuple(round(m, 4) for m in physical["meter"]), filt)
+        if key not in self._paths_cache:
+            meter = tuple(c * m for c, m in zip(unit["meter_out"], physical["meter"]))
+            element = None if filt is None else (math.exp(filt), LEAK_B, LEAK_M)
+            self._paths_cache[key] = _paths(unit["valve"], meter, LINE, SUPPLY_LINE, cushion=True,
+                                            filter_element=element)
+        return self._paths_cache[key]
+
+    def supply_path(self, physical):
+        if physical["filter"] is None:
+            return SUPPLY_LINE
+        return series((physical["filter"], LEAK_B, LEAK_M), SUPPLY_LINE)
+
+    def idle_flow(self, station, physical, header_bar):
+        """Standing leak flow (kg/s) of a station resting retracted: its rod line and the piston bypass."""
+        return _leak_flow(P_ATM + header_bar * BAR, physical["leakB"] + physical["bypass"])
+
+    # A block -----------------------------------------------------------------------------------------------------
+    def block(self, start, state, supply, air_nl):
+        """Lay out and integrate the samples from `start` (the cell running) up to BLOCK samples on. Returns per
+        sample: the slow state's marks and quantities, the header, the receiver and the integrated cycles."""
+        end = min(self.n, start + BLOCK)
+        header = np.array([self.idle_regulated[i] if _in_break(self.hours[i]) else self.regulated[i]
+                           for i in range(start, end)])
+        for _ in range(3):
+            plan_state = {fid: dict(part) for fid, part in state.items()}
+            rows, estimate = [], dict(air_nl)
+            for i in range(start, end):
+                marks = []
+                self._step(i, plan_state, True, float(header[i - start]), estimate, marks)
+                rows.append({"marks": marks, "state": {fid: dict(p) for fid, p in plan_state.items()},
+                             "break": _in_break(self.hours[i]),
+                             "rested": i > 0 and _breaks(self.hours[i - 1], self.hours[i])[3]})
+            results = self.integrate(start, rows, header)
+            air = self.receiver(start, rows, header, supply, results, air_nl)
+            limited = np.array([min(self.regulated[i], air[i - start]["gauge"] - HEADROOM) if not rows[
+                i - start]["break"] else min(self.idle_regulated[i], air[i - start]["gauge"] - HEADROOM)
+                for i in range(start, end)])
+            if np.max(np.abs(limited - header)) <= 0.02:
+                break
+            header = limited
+        return {"start": start, "end": end, "rows": rows, "header": header, "air": air, "results": results}
+
+    def integrate(self, start, rows, header):
+        """Every running sample's cycle for both stations (and the first stroke after a rest), in one lockstep."""
+        lanes, where = {k: [] for k in LANE_KEYS}, []
+        for offset, row in enumerate(rows):
+            i = start + offset
+            if row["break"]:
+                continue
+            for name in PNEUMATIC:
+                unit, physical = self.units[name], self.physical(name, row["state"])
+                draw = self.draws[name]
+                lane = {k: unit.get(k) for k in LANE_KEYS}
+                lane.update(self.paths(name, physical))
+                mass = draw["mass"][i]
+                lane.update(ps=P_ATM + header[offset] * BAR, half=self.half[i], phase=self.phase[i],
+                            M_ext=unit["M_ret"] + (unit["M_ext"] - unit["M_ret"]) * mass, Fload=unit["Fload"] * mass,
+                            leakA=physical["leakA"], leakB=physical["leakB"], bypass=physical["bypass"])
+                for k in ("Fs_e", "Fc_e", "Fs_r", "Fc_r"):
+                    lane[k] = unit[k] * draw["friction"][i] * physical["friction"]
+                for k in ("s2_e", "s2_r"):
+                    lane[k] = unit[k] * physical["friction"]
+                if physical["dead"]:
+                    lane["on_ext"] = -1.0  # never switches: the PLC never sees "extended"
+                else:
+                    lane["on_ext"] = unit["on_ext"] - physical["shift"] * MM
+                delays = [("running", self.half[i])] + ([("rested", wear.v("break_length") * 3600)]
+                                                         if row["rested"] and physical["valve"] is not None else [])
+                for kind, rest in delays:
+                    one = dict(lane)
+                    if physical["valve"] is not None:
+                        factor = wear.valve_delay_factor(physical["valve"], rest)
+                        stuck = wear.v("valve_stuck_delay")
+                        one["td_on"] = stuck if factor is None else unit["td_on"] * factor
+                        if kind == "running":
+                            one["td_off"] = one["td_on"]
+                    for k in LANE_KEYS:
+                        lanes[k].append(one[k])
+                    where.append((i, name, kind))
+        out = cycles(lanes) if where else None
+        results = {"lanes": {}, "air": {}}
+        for index, (i, name, kind) in enumerate(where):
+            row = {k: out[k][index] for k in out}
+            results["lanes"].setdefault(i, {}).setdefault(name, {})[kind] = row
+            if kind == "running":
+                results["air"].setdefault(i, {})[name] = (float(row["used"]), float(row["used"]) / REFERENCE_LITRE)
+        return results
+
+    def receiver(self, start, rows, header, supply, results, air_nl):
+        """The air supply over the block's steps with the cell's actual air use, breaks and tests."""
+        supply, per_cycle = supply.copy(), dict(air_nl)
+        out = []
+        for offset, row in enumerate(rows):
+            i = start + offset
+            capacity, leak = self.air(row["state"])
+            supply.capacity = capacity
+            if i:
+                idle, held, _, _ = _breaks(self.hours[i - 1], self.hours[i])
+                step = self.steps["step_hours"] * 3600
+                idle_kg = sum(self.idle_flow(name, self.physical(name, row["state"]), header[offset])
+                              for name in PNEUMATIC) + _leak_flow(P_ATM + header[offset] * BAR, leak)
+                for name, (_, litres) in results["air"].get(i, {}).items():
+                    per_cycle[name] = litres
+                running_kg = sum(per_cycle[name] * REFERENCE_LITRE * self.speed[i] / 60
+                                 for name in PNEUMATIC) + _leak_flow(P_ATM + header[offset] * BAR, leak)
+                supply.advance(step - idle, running_kg)
+                supply.advance(held, idle_kg, stopped=True)
+                supply.advance(idle - held, idle_kg)
+            out.append({"gauge": _bar_g(supply.p + P_ATM), "supply": supply.copy()})
+        return out
+
+    # Leak-down tests ----------------------------------------------------------------------------------------------
+    def leak_down(self, i, state, header_bar):
+        """The station tests (cylinder held extended, then retracted) and the whole-cell decay at sample i."""
+        p0 = P_ATM + header_bar * BAR
+        hold = wear.v("leak_test_hold") / 60
+        tests, idle = {}, 0.0
+        for name in PNEUMATIC:
+            unit, physical = self.units[name], self.physical(name, state)
+            noise = self.draws[name]["leak"][i]
+            readings = []
+            for side, (volume, conductance) in enumerate((
+                    (unit["AA"] * unit["L"] + unit["V0A"] + SUPPLY_VOLUME, physical["leakA"] + physical["bypass"]),
+                    (unit["AB"] * unit["L"] + unit["V0B"] + SUPPLY_VOLUME, physical["leakB"] + physical["bypass"]))):
+                settled, held = _decay(volume, conductance, p0)
+                measured = (settled + noise[side][0] * BAR) - (held + noise[side][1] * BAR)
+                readings.append(round(float(max(measured, 0.0) / BAR / hold), 3))
+            tests[name] = dict(zip(LEAK_TESTS, readings))
+            idle += self.idle_flow(name, physical, header_bar)
+        _, leak = self.air(state)
+        receiver = self.supply_volume_flow(idle + _leak_flow(p0, leak))
+        minutes = wear.v("cell_test_hold")
+        drift = (self.supply.p + P_ATM) * self.air_noise["drift"][i] / T0 / minutes / BAR
+        sensor = (self.air_noise["test"][i][0] - self.air_noise["test"][i][1]) / minutes
+        tests["air-line"] = round(float(receiver + drift + sensor), 4)
+        return tests
+
+    def supply_volume_flow(self, demand):
+        """Receiver decay (bar/min) with the compressor stopped: the network leak plus `demand` kg/s."""
+        return RT / self.supply.volume * (self.supply.leak + demand) / BAR * 60
+
+    # Samples ------------------------------------------------------------------------------------------------------
+    def samples(self):
+        state, supply = self.initial(), self.supply
+        air_nl = {name: self.units[name]["air_per_cycle_nl"] for name in PNEUMATIC}
+        counts = dict.fromkeys(("infeed", *PNEUMATIC), 0.0)
+        used = dict.fromkeys(PNEUMATIC, 0.0)
+        last = {name: {} for name in PNEUMATIC}
+        tests = None
+        i = 0
+        while i < self.n:
+            block = self.block(i, state, supply, air_nl)
+            stop = None
+            for offset, row in enumerate(block["rows"]):
+                i = block["start"] + offset
+                state = row["state"]
+                supply = block["air"][offset]["supply"]
+                self.supply = supply
+                header = float(block["header"][offset])
+                sample, stop, tests = self._emit(i, row, header, block, counts, used, last, tests, air_nl)
+                yield sample
+                if stop:
+                    break
+            i += 1
+            if not stop:
+                continue
+            # Stopped: the cell waits for maintenance (or the run's end); damage stays where it was.
+            stopped_at, reset = self.hours[i - 1], self.scenario.get("reset_hours")
+            while i < self.n:
+                marks, h = [], self.hours[i]
+                repairs = reset is not None and h >= stopped_at + reset - 1e-9
+                if repairs:
+                    for fid, f in self.faults.items():
+                        part = state[fid]
+                        if part["begun"] and part["out"] and not part["repaired"] and f["station"] in (
+                                *stop, "air-line"):
+                            part["repaired"] = True
+                            marks.append({"id": fid, "mark": "repaired"})
+                    break
+                self._step(i, state, False, 0.0, air_nl, marks)
+                header = self._stopped_header(i, state, supply)
+                tests = self._tests_due(i, state, header, tests)
+                yield self._stopped(i, stop, header, supply, counts, used, last, tests, marks, state, air_nl)
+                i += 1
+            if i < self.n and reset is not None:
+                self._pending = marks  # repair marks go out with the first sample after the reset
+            else:
+                break
+
+    def _tests_due(self, i, state, header, tests):
+        if i == 0 or _breaks(self.hours[i - 1], self.hours[i])[2]:
+            return self.leak_down(i, state, header)
+        return tests
+
+    def _stopped_header(self, i, state, supply):
+        capacity, leak = self.air(state)
+        supply.capacity = capacity
+        header = min(self.idle_regulated[i], _bar_g(supply.p + P_ATM) - HEADROOM)
+        step = self.steps["step_hours"] * 3600
+        _, held, _, _ = _breaks(self.hours[i - 1], self.hours[i])
+        idle_kg = sum(self.idle_flow(n, self.physical(n, state), header) for n in PNEUMATIC) + _leak_flow(
+            P_ATM + header * BAR, leak)
+        supply.advance(held, idle_kg, stopped=True)
+        supply.advance(step - held, idle_kg)
+        return header
+
+    def _air_report(self, i, header, supply, tests):
+        held = _in_hold(self.hours[i])
+        return {"Running": True, "FaultCode": 0,
+                "HeaderPressure": round(float(header + self.air_noise["header"][i]), 3),
+                "ReceiverPressure": round(float(_bar_g(supply.p + P_ATM) + self.air_noise["receiver"][i]), 3),
+                "CompressorState": COMPRESSOR_STATES["Stopped" if held else "Loaded" if supply.loaded
+                                                     else "Unloaded"],
+                "CompressorRunHours": int(self.hours[i]),
+                "CompressorLoadedHours": int(supply.loaded_seconds // 3600), "LeakDownRate": tests["air-line"]}
+
+    def _running_seconds(self, i, running):
+        """Seconds the cell ran in the step ending at sample i (all of it but the break, unless it was stopped)."""
+        if not i or not running:
+            return 0.0
+        return max(0.0, self.steps["step_hours"] * 3600 - _breaks(self.hours[i - 1], self.hours[i])[0])
+
+    def _count(self, i, name, physical, header, counts, used, seconds, air_nl):
+        """Counters and totals over the step ending at sample i: cycles while running, standing leaks otherwise."""
+        if not i:
+            return
+        done = self.speed[i] * seconds / 60
+        counts[name] += done
+        used[name] += done * air_nl[name] + self.idle_flow(name, physical, header) * (
+            self.steps["step_hours"] * 3600 - seconds) / REFERENCE_LITRE
+
+    def _emit(self, i, row, header, block, counts, used, last, tests, air_nl):
+        h = self.hours[i]
+        marks = list(getattr(self, "_pending", ())) + row["marks"]
+        self._pending = ()
+        state = row["state"]
+        tests = self._tests_due(i, state, header, tests)
+        lanes = block["results"]["lanes"].get(i)
+        for name, (_, litres) in block["results"]["air"].get(i, {}).items():
+            air_nl[name] = litres
+        seconds = self._running_seconds(i, True)
+        operate = _v("sensor_operate_time")
+        stations, timed_out = {}, {}
+        for name in PNEUMATIC:
+            unit, physical, draw = self.units[name], self.physical(name, state), self.draws[name]
+            supply_path = self.supply_path(physical)
+            report = {"FaultCode": 0, "CoilFault": False, "LineSpeed": float(self.speed[i])}
+            if lanes is None:  # a break: the cell idles retracted, valves off, the station's leaks still flow
+                standing = self.idle_flow(name, physical, header)
+                report.update({k: last[name][k] for k in ("StrokeTime", "RetractStrokeTime") if k in last[name]},
+                              Running=False, PackMLState=PACKML["Idle"], ValveCommand=False, ExtendedSensor=False,
+                              RetractedSensor=True, AirFlow=round(float(max(standing / REFERENCE_LITRE * 60 * (
+                                  1 + draw["flow"][i]), 0.0)), 2))
+                inlet = _bar_g(_inlet(P_ATM + header * BAR, standing, supply_path))
+                if name == "pusher":
+                    report["Position"] = 0.0
+                self._count(i, name, physical, header, counts, used, seconds, air_nl)
+            else:
+                out = lanes[name]["running"]
+                times = [float(out[k] * 1e3 + operate + draw["jitter"][i][j]) for j, k in
+                         enumerate(("extend", "retract"))]
+                if "rested" in lanes[name]:  # the first stroke after the break, if it is the one that times out
+                    rest = lanes[name]["rested"]
+                    first = [float(rest[k] * 1e3 + operate + draw["rested"][i][j])
+                             for j, k in enumerate(("extend", "retract"))]
+                    first = [TIMEOUT_MS + 1.0 if math.isnan(t) else t for t in first]
+                    if max(first) > TIMEOUT_MS:
+                        times, out = first, rest
+                extend, retract = (TIMEOUT_MS + 1.0 if math.isnan(t) else t for t in times)
+                if max(extend, retract) > TIMEOUT_MS:
+                    timed_out[name] = (extend > TIMEOUT_MS, out, physical)
+                flow = float(out["mean_flow"]) / REFERENCE_LITRE * 60 * (1 + draw["flow"][i])
+                inlet = _bar_g(_inlet(P_ATM + header * BAR, float(out["flow"]), supply_path))
+                report.update(Running=True, PackMLState=PACKML["Execute"], ValveCommand=bool(out["command"]),
+                              ExtendedSensor=bool(out["extended"]), RetractedSensor=bool(out["retracted"]),
+                              StrokeTime=round(min(extend, 9999.0), 1), RetractStrokeTime=round(min(retract, 9999.0), 1),
+                              AirFlow=round(float(max(flow, 0.0)), 1))
+                if name == "pusher":
+                    report["Position"] = round(float(out["x"]) / MM * 20) / 20  # 0.05 mm resolution
+                last[name] = report
+                self._count(i, name, physical, header, counts, used, seconds, air_nl)
+            report.update(InletPressure=round(float(inlet + draw["inlet"][i]), 3),
+                          ValveSwitchCount=int(counts[name]), AirUsed=int(used[name]), CycleCount=int(counts[name]),
+                          **tests[name])
+            stations[name] = report
+        running = lanes is not None
+        if timed_out:  # the stations that just timed out stop the cell on this sample
+            for name in PNEUMATIC:
+                stations[name].update(Running=False, PackMLState=PACKML["Aborted"])
+            for name, (extending, out, physical) in timed_out.items():
+                unit = self.units[name]
+                x = float(out["x_extend_timeout" if extending else "x_retract_timeout"])
+                on_ext = -1.0 if physical["dead"] else unit["on_ext"] - physical["shift"] * MM
+                stations[name].update(FaultCode=TRANSFER_TIMEOUT, ValveCommand=extending,
+                                      ExtendedSensor=not extending and x >= unit["L"] - on_ext,
+                                      RetractedSensor=extending and x <= unit["on_ret"])
+                self.stop_reports[name] = {k: stations[name][k] for k in ("ValveCommand", "ExtendedSensor",
+                                                                          "RetractedSensor")}
+            for fid, f in self.faults.items():
+                part = state[fid]
+                if part["begun"] and part["out"] and not part["repaired"] and f["station"] in (*timed_out, "air-line"):
+                    marks.append({"id": fid, "mark": "stop"})
+            running = False
+        counts["infeed"] += self.speed[i] * seconds / 60
+        idle = lanes is None
+        sample = {"index": i, "machine_hours": h, "stations": {
+            "infeed": {"Running": running, "FaultCode": 0,
+                       "PackMLState": PACKML["Idle" if idle else "Execute" if running else "Aborted"],
+                       "LineSpeed": float(self.speed[i]), "CycleCount": int(counts["infeed"])},
+            "pusher": stations["pusher"], "sealer": stations["sealer"],
+            "air-line": self._air_report(i, header, self.supply, tests)},
+            "palletizer": "picking" if running else "stopped", "onsets": [], "repairs": [], "marks": marks}
+        self._record(i, marks, state)
+        if timed_out:
+            self.stopped_by = tuple(timed_out)
+        return sample, (tuple(timed_out) if timed_out else None), tests
+
+    def _stopped(self, i, stop, header, supply, counts, used, last, tests, marks, state, air_nl):
+        stations = {}
+        for name in PNEUMATIC:
+            physical = self.physical(name, state)
+            standing = self.idle_flow(name, physical, header)
+            report = {"Running": False, "FaultCode": 0, "PackMLState": PACKML["Aborted"], "CoilFault": False,
+                      "LineSpeed": float(self.speed[i]), "ValveCommand": False, "ExtendedSensor": False,
+                      "RetractedSensor": True, "AirFlow": round(standing / REFERENCE_LITRE * 60, 2),
+                      **{k: last[name][k] for k in ("StrokeTime", "RetractStrokeTime", "Position") if k in last[name]}}
+            if name in stop:
+                report.update(FaultCode=TRANSFER_TIMEOUT, **self.stop_reports[name])
+            self._count(i, name, physical, header, counts, used, 0.0, air_nl)
+            inlet = _bar_g(_inlet(P_ATM + header * BAR, standing, self.supply_path(physical)))
+            report.update(InletPressure=round(float(inlet + self.draws[name]["inlet"][i]), 3),
+                          ValveSwitchCount=int(counts[name]), AirUsed=int(used[name]), CycleCount=int(counts[name]),
+                          **tests[name])
+            stations[name] = report
+        self.supply = supply
+        self._record(i, marks, state)
+        return {"index": i, "machine_hours": self.hours[i], "stations": {
+            "infeed": {"Running": False, "FaultCode": 0, "PackMLState": PACKML["Aborted"],
+                       "LineSpeed": float(self.speed[i]), "CycleCount": int(counts["infeed"])},
+            "pusher": stations["pusher"], "sealer": stations["sealer"],
+            "air-line": self._air_report(i, header, supply, tests)},
+            "palletizer": "stopped", "onsets": [], "repairs": [], "marks": marks}
+
+    def _record(self, i, marks, state):
+        """Recorded-fault truth (never in a sample): when each mark fell and the part's quantities then."""
+        for mark in marks:
+            entry = self.truth[mark["id"]]
+            entry["marks"].setdefault(mark["mark"], i)
+            entry["quantity"][mark["mark"]] = self.quantities(mark["id"], state)
+        for fid in self.faults:
+            if state[fid]["begun"] and not state[fid]["repaired"]:
+                self.truth[fid]["quantity"]["end"] = self.quantities(fid, state)
+
+    def quantities(self, fid, state):
+        f, part = self.faults[fid], state[fid]
+        D = part["D"]
+        if f["kind"] == "D":
+            capacity, leak = self.air(state)
+            return {"compressor_capacity": capacity, "header_leak_dm3_s_bar": round(leak / DM3, 4)}
+        physical = self.physical(f["station"], state)
+        out = {"damage": round(D, 4)} if not wear.is_event(f["spec"]) else {}
+        if f["kind"] == "C":
+            out["friction_factor"] = round(physical["friction"], 3)
+        elif f["kind"] in ("A", "U5"):
+            key = {"A": "leakA" if f["spec"]["line"] == "cap" else "leakB", "U5": "bypass"}[f["kind"]]
+            out["leak_dm3_h_anr"] = round(physical[key] / DM3 * 3600 * (wear.v("leak_test_pressure") + 1.01325), 2)
+        elif f["kind"] == "E":
+            out["off_time_after_24h_rest"] = wear.valve_delay_factor(D, 24 * 3600)
+        elif f["kind"] == "U2":
+            p1 = P_ATM + _v("header_set_point") * BAR
+            q = wear.v("filter_reference_flow") / 60 * REFERENCE_LITRE
+            out["filter_drop_mpa"] = round((p1 - _outlet_pressure(p1, min(q, physical["filter"] * RHO0 * p1 * 0.999),
+                                                                  physical["filter"], LEAK_B, LEAK_M)) / 1e6, 4)
+        elif f["kind"] == "B":
+            out.update(dead=physical["dead"]) if f["spec"]["mode"] == "dead" else out.update(
+                shift_mm=f["spec"]["shift_mm"])
+        elif f["kind"] == "U1":
+            out["opening_factor"] = f["spec"]["opening"]
+        return out
 
 
 def play(scenario, seed=None, run_seconds=DEFAULT_RUN_SECONDS):
     """Yield every sample of a run, as `embodiq.packaging.play` does (same keys and stations, more signals). The
-    same scenario, seed and run seconds always give the same samples. Healthy scenarios only (#70 adds faults);
-    a stroke over 1000 ms would still raise fault 104 and stop the cell (latched)."""
-    if scenario["faults"]:
-        raise HealthyOnly("The physics cell plays healthy scenarios only until wear and injected faults exist "
-                          "(#70); play this scenario on the legacy simulator")
-    steps = plan(scenario, run_seconds)
-    seed = scenario["seed"] if seed is None else seed
-    rng = random.Random(f"physics:{seed}")
-    shifts = math.ceil(scenario["machine_hours"] / SHIFT_HOURS) + 1
-    speeds = [rng.choice(LINE_SPEEDS) for _ in range(shifts)]
-    pack_mass = rng.uniform(*_v("pack_mass"))
-    units = commission([_unit(name, rng, pack_mass) for name in PNEUMATIC], _v("header_set_point"))
-    supply = AirSupply(rng.uniform(_v("load_pressure"), _v("unload_pressure")), rng.random() < 0.5)
-    noise = np.random.default_rng([seed, 69])  # sample moments, sensor and regulator noise
-    strokes = {name: np.random.default_rng([seed, 69, i]) for i, name in enumerate(PNEUMATIC)}
-    n = steps["samples"] + 1
-    hours = [round(i * steps["step_hours"], 9) for i in range(n)]
-    speed = np.array([speeds[int(h // SHIFT_HOURS)] for h in hours], dtype=float)
-    half = 30 / speed
-    phase = noise.uniform(0, 2 * half)
-    nominal_flow = sum(u["air_per_cycle_nl"] for u in units) * speed / 60  # Nl/s, for the regulator droop
-    header = header_pressure(nominal_flow) + noise.normal(0, _v("regulator_ripple"), n)
-    operate, scan = _v("sensor_operate_time"), _v("plc_scan")
-    counts = dict.fromkeys(("infeed", *PNEUMATIC), 0.0)
-    used = dict.fromkeys(PNEUMATIC, 0.0)
-    faulted, results = {}, {}
-    for index in range(n):
-        if index % BLOCK == 0 and not faulted:
-            block = slice(index, min(n, index + BLOCK))
-            size = block.stop - block.start
-            results = {}
-            for unit in units:
-                draw = strokes[unit["station"]]
-                factor = np.exp(draw.normal(0, _v("stroke_friction_spread"), size))
-                mass = 1 + draw.normal(0, _v("stroke_pack_mass_spread"), size)
-                lanes = _lanes([unit] * size, ps=P_ATM + header[block] * BAR, half=half[block],
-                               phase=phase[block], M_ext=unit["M_ret"] + (unit["M_ext"] - unit["M_ret"]) * mass,
-                               Fload=unit["Fload"] * mass,
-                               **{k: np.array([unit[k]] * size) * factor for k in ("Fs_e", "Fc_e", "Fs_r", "Fc_r")})
-                out = cycles(lanes)
-                out["jitter"] = draw.uniform(0, scan, (size, 2))
-                results[unit["station"]] = (block.start, out)
-        h = hours[index]
-        running = not faulted
-        step_seconds = steps["step_hours"] * 3600 if index else 0.0
-        stations, timed_out = {}, {}
-        demand = 0.0
-        for unit in units:
-            name = unit["station"]
-            start, out = results[name]
-            i = index - start
-            report = {"Running": running, "FaultCode": 0, "PackMLState": PACKML["Execute"]}
-            if running:
-                extend = float(out["extend"][i] * 1e3 + operate + out["jitter"][i][0])
-                retract = float(out["retract"][i] * 1e3 + operate + out["jitter"][i][1])
-                extend, retract = (TIMEOUT_MS + 1.0 if math.isnan(t) else t for t in (extend, retract))
-                if max(extend, retract) > TIMEOUT_MS:
-                    timed_out[name] = extend
-                if index:
-                    cycles_done = speed[index] * steps["step_hours"] * 60
-                    counts[name] += cycles_done
-                    used[name] += cycles_done * float(out["used"][i]) / REFERENCE_LITRE
-                    demand += float(out["used"][i]) * speed[index] / 60
-                flow = float(out["mean_flow"][i]) / REFERENCE_LITRE * 60 * (1 + noise.normal(0, _v("flow_noise") / 100))
-                inlet = _bar_g(_inlet(P_ATM + header[index] * BAR, float(out["flow"][i])))
-                report.update(ValveCommand=bool(out["command"][i]), ExtendedSensor=bool(out["extended"][i]),
-                              RetractedSensor=bool(out["retracted"][i]), StrokeTime=round(min(extend, 9999.0), 1),
-                              RetractStrokeTime=round(min(retract, 9999.0), 1), AirFlow=round(float(max(flow, 0.0)), 1))
-                if name == "pusher":
-                    report["Position"] = round(float(out["x"][i]) / MM * 20) / 20  # 0.05 mm resolution
-                unit["last"] = report
-            else:
-                inlet = float(header[index])
-                last = unit.get("last", {})
-                report.update({k: last[k] for k in ("StrokeTime", "RetractStrokeTime", "Position") if k in last},
-                              ValveCommand=False, ExtendedSensor=False, RetractedSensor=True, AirFlow=0.0)
-                if name in faulted:  # commanded out; the PLC gave up before the extended sensor switched
-                    report.update(FaultCode=TRANSFER_TIMEOUT, ValveCommand=True, RetractedSensor=False)
-                report["PackMLState"] = PACKML["Aborted"]
-            report.update(InletPressure=round(float(inlet + noise.normal(0, _v("pressure_noise"))), 3), CoilFault=False,
-                          ValveSwitchCount=int(counts[name]), AirUsed=int(used[name]),
-                          LineSpeed=float(speed[index]), CycleCount=int(counts[name]))
-            stations[name] = report
-        if timed_out:  # the stations that just timed out stop the cell on this sample
-            faulted = timed_out
-            for name in PNEUMATIC:
-                report = stations[name]
-                report.update(Running=False, PackMLState=PACKML["Aborted"])
-                if name in faulted:
-                    report.update(FaultCode=TRANSFER_TIMEOUT, ValveCommand=True, ExtendedSensor=False)
-        running = not faulted
-        if running and index:
-            counts["infeed"] += speed[index] * steps["step_hours"] * 60
-        supply.advance(step_seconds, demand)
-        stations = {"infeed": {"Running": running, "FaultCode": 0,
-                               "PackMLState": PACKML["Execute" if running else "Aborted"],
-                               "LineSpeed": float(speed[index]), "CycleCount": int(counts["infeed"])},
-                    "pusher": stations["pusher"], "sealer": stations["sealer"],
-                    "air-line": {"Running": True, "FaultCode": 0,
-                                 "HeaderPressure": round(float(header[index] + noise.normal(
-                                     0, _v("pressure_noise"))), 3),
-                                 "ReceiverPressure": round(float(_bar_g(supply.p + P_ATM) + noise.normal(
-                                     0, _v("pressure_noise"))), 3),
-                                 "CompressorState": COMPRESSOR_STATES["Loaded" if supply.loaded else "Unloaded"],
-                                 "CompressorRunHours": int(h), "CompressorLoadedHours":
-                                     int(supply.loaded_seconds // 3600)}}
-        yield {"index": index, "machine_hours": h, "stations": stations,
-               "palletizer": "picking" if running else "stopped", "onsets": [], "repairs": []}
+    same scenario, seed and run seconds always give the same samples. A healthy scenario, or a physics fault
+    scenario (`embodiq.physics_faults`): parts wear from their starting ages as they are used, events begin at
+    their hours, and the cell idles at one break per shift, when the leak-down tests run. A stroke over 1000 ms
+    raises fault 104 and stops the cell (latched, unless the scenario sets `reset_hours`: then maintenance replaces
+    the out-of-spec parts on the stopped stations and the air line, and the cell runs again).
+
+    Each sample's `marks` lists recorded-fault events by id only ("began", "out_of_spec", "stop", "repaired");
+    `onsets` and `repairs` stay empty (they carry the legacy cell's injected faults). Starting ages, drawn lives and
+    the physical quantities never appear in a sample; `recorded_faults` gives them, for the truth store only."""
+    yield from _Run(scenario, seed, run_seconds).samples()
 
 
 @asynccontextmanager
