@@ -5,7 +5,7 @@ Skipped locally without Playwright; CI sets EMBODIQ_REQUIRE_BROWSER=1 so a missi
 """
 
 from embodiq.inferences import read_inferences
-from test_early_warning import FakeForecaster, slowing
+from test_early_warning import TEST_LEVELS, FakeForecaster, slowing
 from test_evidence_browser import playwright, run_check
 from test_healthy_baseline import wait_for
 from test_incidents import application, post
@@ -17,7 +17,7 @@ def test_the_early_warning_shows_on_the_tile_the_overview_and_the_incident_as_an
     playwright()
     slowing(tmp_path / "slowing.sqlite", faulted=False)
     slowing(tmp_path / "faulted.sqlite")
-    options = {"early_warning": {"forecaster": FakeForecaster()}, "live_areas": AREAS}
+    options = {"early_warning": {"forecaster": FakeForecaster(), "levels": TEST_LEVELS}, "live_areas": AREAS}
     with application(tmp_path / "slowing.sqlite", tmp_path / "slowing-workflow.sqlite",
                      inference_path=tmp_path / "slowing-inferences.sqlite", **options) as slowing_url, \
             application(tmp_path / "faulted.sqlite", tmp_path / "faulted-workflow.sqlite",

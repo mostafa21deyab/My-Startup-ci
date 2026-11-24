@@ -121,7 +121,7 @@ def explained(tmp_path, scenario, model_dir=None, drop=(), evidence=None, warn=F
         namer.close()
     if warn:
         watcher = Watcher(evidence, inferences, None, likely_causes=model_dir and LikelyCauses(model_dir),
-                          sop=planned_sop(catalog))
+                          sop=planned_sop(catalog), levels={"trend": 0.5})
         while watcher.step(limit=500):
             pass
         watcher.close()

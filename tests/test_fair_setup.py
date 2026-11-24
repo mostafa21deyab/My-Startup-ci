@@ -1,5 +1,5 @@
 """The fair model setup (#72, spec #62 K1-K4, K11): every learned model beside every simple baseline, each method's
-threshold tuned to one false-alarm rate on held-out healthy time only, calibration and CPU cost reported.
+threshold tuned to one false-positive rate on held-out healthy time only, calibration and CPU cost reported.
 
 Seam 1, the benchmark command (`evaluate-seeds --fair`, `fair_setup.evaluate_dataset_fair`), with fakes at the
 existing model seams (TSPulse's `ad_scores`, the forecaster's `forecast`). Fixtures are hand-built in the datasets'
@@ -75,9 +75,9 @@ def rows(report):
     return {row["method"]: row for row in report["rows"]}
 
 
-def test_every_threshold_is_tuned_on_validation_healthy_time_only_to_one_false_alarm_rate(tmp_path):
+def test_every_threshold_is_tuned_on_validation_healthy_time_only_to_one_false_positive_rate(tmp_path):
     # A healthy validation cycle (55) reads 103.0-103.1 bar for 3 s: at least 2.8 bar over the healthy median, about
-    # 19 healthy spreads (MAD 0.1 bar × 1.4826). The budget on 0.2 healthy h at 1 per 40 h is 0 alarms: every threshold
+    # 19 healthy spreads (MAD 0.1 bar × 1.4826). The budget on 0.2 healthy h at 1 per 40 h is 0 deviations or warnings: every threshold
     # has to sit just above what validation healthy time scored.
     plain = evaluate_dataset_fair("uci-hydraulic", uci(tmp_path / "a", spike=(55, (30, 31, 32), 103.0)),
                                   scorer=FakeAD(), workdir=tmp_path / "run-a")
@@ -85,7 +85,7 @@ def test_every_threshold_is_tuned_on_validation_healthy_time_only_to_one_false_a
     assert set(by_method) == {*DETECTION_BASELINES, "tspulse"}
     bands = by_method["bands"]["threshold"]
     assert bands["target_rate"] == 1 / 40 and bands["budget"] == 0
-    assert bands["validation_healthy_hours"] == pytest.approx(0.2) and bands["validation_false_alarms"] == 0
+    assert bands["validation_healthy_hours"] == pytest.approx(0.2) and bands["validation_false_positives"] == 0
     assert bands["value"] == pytest.approx(2.8 / (0.1 * 1.4826), rel=0.01)
     assert plain["split"]["validation"] == ["cycles 1-60, last 20% (validation)"]
     # Test PS2 ×1.5: not one threshold moves (nothing of the test split tunes anything).
@@ -249,9 +249,9 @@ class HalfChance(Band):
         return [[-7.0 + (level - 0.5) for level in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)]] * steps
 
 
-def test_an_alarm_held_open_all_day_is_not_one_false_alarm(tmp_path):
-    # Warning on every check opens one alarm on the unbroken validation series and holds it: counted on openings
-    # alone that is 1 false alarm, within the budget of 1 for 48 validation healthy h (10 training days, last 20 %).
+def test_a_warning_held_open_all_day_is_not_one_false_warning(tmp_path):
+    # Warning on every check opens one warning on the unbroken validation series and holds it: counted on openings
+    # alone that is 1 false positive, within the budget of 1 for 48 validation healthy h (10 training days, last 20 %).
     # Counted again every 8 h it stays open it is 6, so the threshold goes above 50 % and the constant chance never
     # warns on the test day.
     report = evaluate_dataset_fair("metropt-3", metropt(tmp_path / "data", train_days=10),
@@ -259,8 +259,8 @@ def test_an_alarm_held_open_all_day_is_not_one_false_alarm(tmp_path):
     row = rows(report)["chronos-half-ctx16"]
     assert row["threshold"]["validation_healthy_hours"] == pytest.approx(48, abs=0.3)
     assert row["threshold"]["value"] > 0.5 and row["threshold"]["budget"] == 1
-    assert row["hits"] == 0 and row["false_alarms"] == 0
-    assert row["false_alarms_counted_as_tuned"]["count"] == 0
+    assert row["hits"] == 0 and row["false_positives"] == 0
+    assert row["false_positives_counted_as_tuned"]["count"] == 0
 
 
 def test_evaluate_seeds_fair_writes_the_fair_section(tmp_path):
@@ -273,7 +273,7 @@ def test_evaluate_seeds_fair_writes_the_fair_section(tmp_path):
     section = fair["datasets"]["uci-hydraulic"]
     assert {r["method"] for r in section["rows"]} == set(DETECTION_BASELINES)
     assert any("TSPulse" in line for line in section["off"])
-    assert fair["settings"]["target_false_alarms_per_healthy_hour"] == 1 / 40
+    assert fair["settings"]["target_false_positives_per_healthy_hour"] == 1 / 40
     assert "bands" in result.stdout and "matched" in result.stdout
 
 
@@ -334,3 +334,30 @@ def test_the_physics_cell_tunes_on_its_validation_healthy_seeds_and_scores_its_s
         assert row["healthy_hours"] == pytest.approx(48.0)  # the one healthy test seed
     assert any("TSPulse not run on the physics cell" in line and "512" in line for line in report["off"])
     assert "chronos-wide-ctx16" in by_method and by_method["chronos-wide-ctx16"]["role"] == "learned"
+
+
+def three_experiments(directory, short_rows=None):
+    """SKAB files of other/5, other/6 and other/7 (sharp, faulty rows 450-539); other/7 cut to `short_rows`."""
+    from datetime import datetime
+    experiments = dict(EXPERIMENTS, **{"other/7": {"start": datetime(2020, 2, 8, 18), "onset": "sharp",
+                                                   "changepoints": (450,)}})
+    data = skab_files(directory, experiments)
+    if short_rows:
+        path = data / "data" / "other" / "7.csv"
+        path.write_text("\n".join(path.read_text().splitlines()[:short_rows + 1]) + "\n")
+    return data
+
+
+def test_a_run_tspulse_cannot_score_is_said_and_its_baselines_are_compared_on_the_same_runs(tmp_path):
+    # Review T1: other/7 has 500 rows, fewer than TSPulse's 512-point history, so TSPulse cannot score it. The
+    # report says so, and TSPulse is set beside every baseline on the two experiments it did score, not all three.
+    report = evaluate_dataset_fair("skab", three_experiments(tmp_path / "data", 500), scorer=FakeAD(),
+                                   workdir=tmp_path / "run")
+    tspulse = next(r for r in report["rows"] if r["method"] == "tspulse")
+    assert tspulse["scored_runs"] == ["other/5 rows 401-600", "other/6 rows 401-600"]
+    assert any("tspulse" in line and "other/7" in line and "512" in line for line in report["off"])
+    same = [r for r in report["rows"] if r["runs"] == tspulse["runs"] and r["role"] == "baseline"]
+    assert {r["method"] for r in same} == set(DETECTION_BASELINES)
+    assert all(r["scored_runs"] == tspulse["scored_runs"] and r["episodes"] == 2 for r in same)
+    everything = next(r for r in report["rows"] if r["method"] == "bands" and r["runs"] != tspulse["runs"])
+    assert everything["episodes"] == 3 and len(everything["scored_runs"]) == 3

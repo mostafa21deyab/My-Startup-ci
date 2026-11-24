@@ -82,23 +82,23 @@ def test_each_method_beside_its_baselines_on_the_hand_built_leak_with_known_answ
         # Only the fourth window has observations; the other three reports are not scored, not misses.
         assert (row["episodes"], row["not_scored"], row["hits"], row["misses"]) == (1, 3, 1, 0), method
         # 13 h of held-out rows, 4.5 h of them inside the window; the months without rows are not healthy time.
-        assert row["healthy_hours"] == 8.5 and row["false_alarms"] == 0 and row["false_alarms_per_healthy_hour"] == 0
+        assert row["healthy_hours"] == 8.5 and row["false_positives"] == 0 and row["false_positives_per_healthy_hour"] == 0
         assert row["hit_share_ci_95"][1] == 100.0 and row["hit_share_ci_95"][0] < 25  # one event: a wide interval
-        assert row["lead_to_stop_s"]["n"] == 1
+        assert row["lead_to_stop"]["n"] == 1
     # Below 7 bar from 16:40 (1 bar/h from 9.0), every row from 16:41:12 (odd rows 0.02 higher): 3rd report.
-    threshold = by_method["fixed-threshold"]["detection_delay_s"]["median"]
+    threshold = by_method["fixed-threshold"]["detection_delay"]["median"]
     assert 2 * 3600 + 11 * 60 <= threshold <= 2 * 3600 + 12 * 60
-    assert by_method["fixed-threshold"]["lead_to_stop_s"]["median"] == pytest.approx(4.5 * 3600 - threshold)
+    assert by_method["fixed-threshold"]["lead_to_stop"]["median"] == pytest.approx(4.5 * 3600 - threshold)
     # The compressor stays loaded from 14:41 (it would have unloaded): above its healthy 10 % within a minute.
-    assert 11 * 60 <= by_method["duty-change"]["detection_delay_s"]["median"] <= 12 * 60
+    assert 11 * 60 <= by_method["duty-change"]["detection_delay"]["median"] <= 12 * 60
     # The rolling z-score sees the decline begin against a flat last hour (sd 0.01 bar) within minutes.
-    assert 10 * 60 <= by_method["rolling-z"]["detection_delay_s"]["median"] <= 20 * 60
+    assert 10 * 60 <= by_method["rolling-z"]["detection_delay"]["median"] <= 20 * 60
     # The straight line over 4 h turns once 7 of its 21 steps fall (~16:05); it reaches 7 bar within 8 h.
-    assert 2.4 * 3600 <= trend["lead_to_stop_s"]["median"] <= 3.2 * 3600
-    assert chronos["lead_to_stop_s"]["median"] > trend["lead_to_stop_s"]["median"]
+    assert 2.4 * 3600 <= trend["lead_to_stop"]["median"] <= 3.2 * 3600
+    assert chronos["lead_to_stop"]["median"] > trend["lead_to_stop"]["median"]
     # The fake forecast warns once its first complete steps fall (~15:12): later than the rolling z-score, and the
     # report says so beside Chronos's own baseline.
-    assert any(line.startswith("median detection delay: rolling-z") and "chronos" in line
+    assert any(line.startswith("median delay: rolling-z") and "chronos" in line
                for line in report["baseline_wins"])
 
 

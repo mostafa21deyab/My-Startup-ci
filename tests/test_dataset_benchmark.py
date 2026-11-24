@@ -90,10 +90,17 @@ def test_each_method_is_scored_beside_its_baseline_on_the_held_out_split_with_kn
         assert row["episodes"] == 1 and row["healthy_hours"] == 0.05
         # Out of band from second 9 of cycle 12; declared at the 3rd report in a row, second 11.
         assert (row["hits"], row["misses"]) == (1, 0)
-        assert row["detection_delay_s"] | {"values": None} == {"median": 11.0, "low": 11.0, "high": 11.0, "n": 1,
-                                                                "missing": 0, "values": None}
-        assert row["false_alarms"] == 0 and row["false_alarms_per_healthy_hour"] == 0.0
+        assert row["time_unit"] == "s"
+        assert row["detection_delay"] | {"values": None} == {"median": 11.0, "low": 11.0, "high": 11.0, "n": 1,
+                                                              "missing": 0, "values": None}
+        assert row["false_positives"] == 0 and row["false_positives_per_healthy_hour"] == 0.0
         assert row["deviation_channels"] == ["PS2"]
+    # Review T7: each section's counts as structured fields (the rows are pooled from these, not from labels).
+    counts = report["sections"]["healthy-bands"]["counts"]
+    assert counts | {"healthy_hours": None} == {"recorded": 1, "hits": 1, "misses": 0, "not_scored_cut": 0,
+                                                 "not_scored_unseen": 0, "false": 0, "healthy_hours": None,
+                                                 "false_before_out_of_spec": None, "channels": ["PS2"]}
+    assert counts["healthy_hours"] == 0.05
 
 
 def test_a_learned_model_without_its_baseline_on_the_same_runs_fails_the_benchmark(tmp_path):
@@ -161,7 +168,7 @@ def test_no_model_input_changes_when_only_the_held_out_recorded_faults_change(tm
     assert seen["a"] == seen["b"]
     assert first["fitted"] == second["fitted"]
     assert rows(first)["healthy-bands"]["hits"] != rows(second)["healthy-bands"]["hits"] or \
-        rows(first)["healthy-bands"]["false_alarms"] != rows(second)["healthy-bands"]["false_alarms"]
+        rows(first)["healthy-bands"]["false_positives"] != rows(second)["healthy-bands"]["false_positives"]
 
 
 def test_the_time_split_keeps_held_out_cycles_out_of_fitting_and_calibration(tmp_path):
@@ -219,6 +226,26 @@ def test_the_benchmark_command_writes_the_dataset_section(tmp_path):
     assert "streams" not in report
     [row] = report["datasets"]["uci-hydraulic"]["rows"]
     assert row["method"] == "healthy-bands" and row["hits"] == 1
+
+
+def test_the_dataset_benchmark_loads_tspulse_the_vendor_way_like_the_demo(tmp_path, monkeypatch):
+    # P69, review S9: the non-fair `evaluate-seeds --dataset` path built TSPulse with the checkpoint's random mask.
+    from argparse import Namespace
+    from embodiq import tspulse
+    built = []
+
+    class Loaded(NewestScorer):
+        def __init__(self, directory=None, **options):
+            built.append(options)
+
+    monkeypatch.setattr(tspulse, "TSPulseScorer", Loaded)
+    args = Namespace(report=False, fair=False, no_tspulse=False, no_chronos=True, skip_simulator=True,
+                     dataset=["uci-hydraulic"], dataset_dir=str(hand_built(tmp_path / "data")), simulator="legacy",
+                     story_seeds="", case_seeds="", cause_seeds="", healthy_seeds="", likely_causes_model=None,
+                     out=str(tmp_path / "report.json"), network_smoke_seconds=0, story_scenario=None)
+    report = multi_seed.main(args, say=lambda message: None)
+    assert built == [{"mask_type": tspulse.MASK_TYPE}] and tspulse.MASK_TYPE == "user"
+    assert {r["method"] for r in report["datasets"]["uci-hydraulic"]["rows"]} == {"healthy-bands", "tspulse"}
 
 
 def test_a_slice_over_the_real_opc_ua_path_gives_the_same_evidence_as_the_offline_replay(tmp_path):
@@ -299,3 +326,17 @@ def test_the_real_dataset_gives_the_documented_valve_conditions_as_recorded_faul
             cycles[grade] += last - first + 1
     assert cycles == {73: 360, 80: 360, 90: 360}
     assert not any(f["params"]["clipped"] for f in faults)  # the split falls between two valve-lag runs
+
+
+def test_every_adapter_follows_one_stated_contract_and_names_what_it_is():
+    # Review T10/T4: one adapter base with stated defaults, no hasattr/getattr guesses; `system` is required, so no
+    # dataset is ever labelled "a hydraulic test rig" by default.
+    import pytest
+    from embodiq.datasets import Adapter, datasets
+    from embodiq.skab import Experiment
+    for adapter, _ in datasets().values():
+        assert issubclass(adapter, Adapter) and "not a" in adapter.system
+    assert issubclass(Experiment, Adapter) and "water" in Experiment.system
+    with pytest.raises(TypeError, match="system"):
+        type("Unlabelled", (Adapter,), {"name": "x"})
+    assert Adapter.methods == ("healthy-bands", "tspulse") and Adapter.period_seconds == 1

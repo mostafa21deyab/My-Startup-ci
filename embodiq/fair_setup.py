@@ -1,5 +1,5 @@
 """Fair model setup (#72, spec #62 K1-K4, K11): each learned model set up the way its own docs say it works best,
-beside standard simple baselines, every method's alarm threshold tuned to ONE false-alarm rate on held-out healthy
+beside standard simple baselines, every method's threshold tuned to ONE false-positive rate on held-out healthy
 time only, then compared on test runs. Part of the benchmark command: `evaluate-seeds --fair`.
 
 Every setting below (`SETTINGS`) was committed before any fair-setup result was seen; nothing is tuned on test runs.
@@ -22,11 +22,11 @@ Methods, two families on the same evidence the dashboard's evaluators read:
   every available size and every context of the sweep, Chronos-2 with a covariate when its weights are here. A path
   method's chance is the share of its paths that reach the limit at any step within the horizon; Chronos's is the
   largest per-step chance read off its quantiles (a lower bound of the path chance, K1).
-A detection alarm opens at the `persist`-th score in a row at or above its threshold and closes after `persist`
+A deviation opens at the `persist`-th score in a row at or above its threshold and closes after `persist`
 below; a warning opens at 2 checks in a row (owner Q7) and closes after 2 below, or when the series starts again.
 
-Thresholds: the smallest threshold whose alarms opened in validation healthy time stay within
-`target_false_alarms_per_healthy_hour` × its healthy hours (rounded down). Scoring of the test runs: the scorecard's
+Thresholds: the smallest threshold whose deviations or warnings opened in validation healthy time stay within
+`target_false_positives_per_healthy_hour` × its healthy hours (rounded down). Scoring of the test runs: the scorecard's
 own `recorded_fault_section` (datasets) and `multi_seed.physics_method` (physics). Calibration of every method with
 quantiles (PIT histogram and 10-90 % coverage per horizon step) on the test runs. CPU cost per method on this machine.
 
@@ -47,6 +47,7 @@ import time
 
 import numpy as np
 
+from . import tspulse
 from .early_warning import HORIZON_HOURS, LEVELS, MIN_POINTS, MISSES, STEP_HOURS, TREND_HOURS, exceedance, \
     trend_hours
 
@@ -56,11 +57,15 @@ SETTINGS = {
                 "numbers), every run repeated: TSPulse loaded with mask_type 'user' (the checkpoint's own masking "
                 "hid a random 70 % of each window in eval); SKAB's 8 channels scored one by one (the scorer crashed "
                 "on them); a deviation or early warning held open on healthy time counts again every renew_hours when "
-                "tuning (an always-on warning had passed as a single false opening)."],
+                "tuning (an always-on warning had passed as a single false opening).",
+                "2026-11-24, code review of #62, found by a check (not chosen on numbers): on the physics cell a "
+                "deviation or warning held open renewed every renew_hours of REPLAY time, not machine time (a replay "
+                "runs 2880 times faster), so a held-open one counted once; renewals now count on the machine clock "
+                "(P70). The physics section is run again."],
     # Research note "Early-warning gate and model fairness", recommendation 4: an example budget of at most one
     # false warning per 40 healthy hours. One rate for every method, family, track and dataset (the owner may change
     # it; no standard sets a rate for maintenance warnings).
-    "target_false_alarms_per_healthy_hour": 1 / 40,
+    "target_false_positives_per_healthy_hour": 1 / 40,
     "validation_share": 0.2,
     "physics": {"fit_seeds": list(range(1, 13)), "validation_seeds": [401, 402, 403, 404, 405],
                 "test_story_seeds": [101, 102, 103, 104, 105], "test_healthy_seeds": [201, 202, 203, 204, 205]},
@@ -85,7 +90,7 @@ SETTINGS = {
                 "mask_why": "the vendor notebooks load TSPulse with mask_type 'user'; the checkpoint's own var_hybrid "
                             "masking hides a random 70 % of each window even in eval"},
     "covariates": {"physics": ["InletPressure"], "metropt-3": ["COMP"]},
-    # An alarm held open on healthy time counts again every 8 h (the warning horizon) when thresholds are tuned.
+    # A deviation or warning held open on healthy time counts again every 8 h (the warning horizon) when thresholds are tuned.
     "renew_hours": HORIZON_HOURS,
     "random_seed": 72,
 }
@@ -127,7 +132,21 @@ def _iso(text):
 
 # ---- Splits: the fit and validation parts of a training split, and a test part that starts warm ----------------
 
-class Tail:
+class _View:
+    """A view of one adapter run (`datasets.Adapter`) that changes its split: every other member of the data contract
+    is the run's own. Only contract members are taken from the run (review T11), so a typo fails loudly."""
+
+    CONTRACT = frozenset(("name", "title", "licence", "citation", "channels", "assumed", "scored", "system",
+                          "condition", "gate", "methods", "bands_title", "gap_seconds", "period_seconds",
+                          "early_hours", "run_label", "slug", "method_channels", "series", "rules", "measured_rate"))
+
+    def __getattr__(self, name):
+        if name in _View.CONTRACT:
+            return getattr(self.base, name)
+        raise AttributeError(f"{type(self).__name__} has no {name!r} (not a data contract member)")
+
+
+class Tail(_View):
     """One adapter run's training split cut by time: "train" is its first (1 - share) (the fit), "held-out" its last
     `share` (the validation). With a cycle-second condition the cut moves to the next cycle start."""
 
@@ -135,13 +154,10 @@ class Tail:
         self.base, self.share = base, share
         first, end = (_iso(t) for t in base.split()["train"])
         cut = first + (end - first) * (1 - share)
-        if getattr(base, "condition", None) == "cycle_second":
+        if base.condition == "cycle_second":
             cut = next((s.time for s in base.samples("train", ["CycleCount"])
                         if s.time >= cut and "CycleCount" in s.values), end)
         self.first, self.cut, self.end = first, cut, end
-
-    def __getattr__(self, name):
-        return getattr(self.base, name)
 
     def split(self, train_share=None):
         label = self.base.split()["train_label"]
@@ -178,7 +194,7 @@ class Tail:
         return out
 
 
-class Warm:
+class Warm(_View):
     """An adapter run's held-out split with the last `rows` training samples replayed before it, so a model that needs
     history (TSPulse's 512 points) has it from the first held-out report. Past data only; scores and healthy time
     count from `score_from`, the held-out split's start."""
@@ -187,9 +203,6 @@ class Warm:
         self.base, self.rows = base, rows
         self.score_from = _iso(base.split()["held-out"][0])
         self.warm = list(deque(base.samples("train", channels), maxlen=rows)) if rows else []
-
-    def __getattr__(self, name):
-        return getattr(self.base, name)
 
     def split(self, train_share=None):
         split = dict(self.base.split())
@@ -320,7 +333,7 @@ def read_series(evidence, inference_path, series, covariates=()):
             seg["obs"].append(points[-1][2])
         seg["assess"].append((len(seg["t"]), pending["first"][1], points[-1][1]))
 
-    watcher = Watcher(evidence, inference_path, None, series=series, trace=trace)
+    watcher = Watcher(evidence, inference_path, None, series=series, trace=trace, gate="cause-table")
     try:
         while watcher.step(limit=20000):
             pass
@@ -447,55 +460,25 @@ def tspulse_heads(source, rows, scales, signals, scorer, cost, score_from=None):
         if len(last) == len(used) and used:
             history.append([last[i] for i in used])
             rows_kept.append((first, shown))
-    tracks = {head: _track(source) for head in spec["heads"]}
     if len(history) <= context:
-        return tracks
-    array = np.asarray(history, dtype=np.float32)
-    raw = {head: [] for head in spec["heads"]}
-    chunk, first = 2048, context
+        return {}  # no window of 512 points of history and the newest: TSPulse cannot score this source
+    first = context
     if score_from is not None:  # the warm-up only gives history; its own samples are not scored
         first = max(context, next((k for k, (_, shown) in enumerate(rows_kept) if _iso(shown) >= score_from),
-                                  len(array)))
-    for start in range(first, len(array), chunk):
-        stop = min(start + chunk, len(array))
-        windows = [array[i - context:i + 1].tolist() for i in range(start, stop)]
-        scores = cost.timed("tspulse", lambda: scorer.ad_scores(windows, spec["aggregation_length"]), len(windows))
-        for score in scores:
-            for head in raw:
-                raw[head].append(score[head])
+                                  len(history)))
+    raw = tspulse.ad_head_scores(scorer, history, context, first, spec["aggregation_length"], smooth,
+                                 timed=lambda call, count: cost.timed("tspulse", call, count))
     subject = "+".join(signals[i] for i in used)
+    tracks = {head: _track(source) for head in raw}
     for head, values in raw.items():
-        values = np.asarray(values, dtype=float)
-        if head != "forecast" and smooth > 1:
-            cumulative = np.concatenate([[0.0], np.cumsum(values)])
-            idx = np.arange(len(values))
-            values = (cumulative[idx + 1] - cumulative[np.maximum(0, idx + 1 - smooth)]) / np.minimum(idx + 1, smooth)
         for (begin, shown), value in zip(rows_kept[first:], values):
             _add(tracks[head], begin, shown, float(value), 0, subject)
     return {head: _finish(track, score_from) for head, track in tracks.items()}
 
 
 def combine_heads(heads, validation_heads, healthy):
-    """Each head scaled 0-1 by its min and max over validation healthy scores, and their max (the ensemble).
-    `heads`/`validation_heads`: lists of {head: track}; `healthy(track)` the validation healthy mask."""
-    scale = {}
-    for head in SETTINGS["tspulse"]["heads"]:
-        values = np.concatenate([t[head]["score"][healthy(t[head])] for t in validation_heads
-                                 if len(t[head]["score"])] or [np.array([])])
-        if len(values):
-            low, high = float(values.min()), float(values.max())
-            scale[head] = (low, high - low if high > low else 1.0)
-    out = []
-    for tracks in heads:
-        variants = {}
-        for head, track in tracks.items():
-            if head in scale:
-                variants[head] = dict(track, score=(track["score"] - scale[head][0]) / scale[head][1])
-        if variants:
-            first = next(iter(variants.values()))
-            variants["ensemble"] = dict(first, score=np.max([v["score"] for v in variants.values()], axis=0))
-        out.append(variants)
-    return out, {head: list(map(lambda x: round(x, 6), v)) for head, v in scale.items()}
+    """TSPulse's variants (its heads scaled on validation healthy time, and their ensemble), behind its interface."""
+    return tspulse.ad_variants(heads, validation_heads, healthy)
 
 
 def forecast_traces(segments, limit, below, run, forecasters, cost, calibration, contexts, score_from=None):
@@ -648,10 +631,10 @@ class Calibration:
         return out
 
 
-# ---- Alarms, threshold tuning and scoring -------------------------------------------------------------------
+# ---- Deviations and warnings, threshold tuning and scoring -------------------------------------------------------------------
 
 def episodes(track, theta, open_after, close_after):
-    """(first, last) score indices of every alarm: it opens at `open_after` scores in a row at or above theta and
+    """(first, last) score indices of every deviation or warning: it opens at `open_after` scores in a row at or above theta and
     closes after `close_after` in a row below, or at a new segment."""
     out = []
     scores, segments = track["score"], track["segment"]
@@ -673,19 +656,23 @@ def episodes(track, theta, open_after, close_after):
 
 
 def openings(track, theta, open_after, close_after):
-    """Indices where an alarm opens (see `episodes`)."""
+    """Indices where a deviation or warning opens (see `episodes`)."""
     return [first for first, _ in episodes(track, theta, open_after, close_after)]
 
 
 def _counted(track, theta, open_after, close_after):
-    """False alarms on a healthy-only track: one per alarm, and one more for every `renew_hours` it stays open (a
-    warning held for 24 h has told the team three times; a threshold that keeps one alarm open all day is not one
-    false alarm)."""
+    """False positives on a healthy-only track: one per opening, and one more for every `renew_hours` it stays open (a
+    warning held for 24 h has told the team three times; a threshold that keeps one warning open all day is not one
+    false positive)."""
+    return renewed([track["seconds"][last] - track["seconds"][first]
+                    for first, last in episodes(track, theta, open_after, close_after)])
+
+
+def renewed(open_seconds):
+    """False positives of openings held open for `open_seconds` (machine seconds) each: one per opening and one more
+    for every `renew_hours` it stays open. The one count the tuning and the report's gate rows both use (T6)."""
     renew = SETTINGS["renew_hours"] * 3600
-    total = 0
-    for first, last in episodes(track, theta, open_after, close_after):
-        total += 1 + int((track["seconds"][last] - track["seconds"][first]) // renew)
-    return total
+    return sum(1 + int(max(0.0, seconds) // renew) for seconds in open_seconds)
 
 
 def healthy_only(tracks, healthy):
@@ -696,7 +683,9 @@ def healthy_only(tracks, healthy):
         if not mask.any():
             continue
         changes = np.cumsum(np.r_[0, np.diff(mask.astype(int)) != 0] | np.r_[0, np.diff(track["segment"]) != 0])
-        seconds = np.array([w.timestamp() for w in track["when"]], dtype=float)
+        # Machine seconds: a compressed replay (the physics cell, 2880 machine s per replay s) scales its receive
+        # times, so a warning held open renews every renew_hours of machine time (P70).
+        seconds = np.array([w.timestamp() for w in track["when"]], dtype=float) * track.get("compression", 1.0)
         out.append({"score": track["score"][mask], "segment": changes[mask], "seconds": seconds[mask]})
     return out
 
@@ -709,12 +698,12 @@ def _trailing(s, k, reduce, pad):
     return np.r_[np.full(k - 1, pad), reduce(np.lib.stride_tricks.sliding_window_view(s, k), axis=1)]
 
 
-def tune(tracks, healthy, healthy_hours, open_after, close_after):
-    """The smallest threshold whose alarms on validation healthy time stay within the budget. `tracks`: validation
+def tune(tracks, healthy, healthy_hours, open_after, close_after, rate=None):
+    """The smallest threshold whose deviations or warnings on validation healthy time stay within the budget. `tracks`: validation
     tracks; `healthy(track)`: bool mask per score. Only healthy scores are used: each unbroken healthy stretch is its
-    own series (an alarm a fault opened cannot be carried into healthy time and hide later ones). Raises NotTuned when
+    own series (a deviation or warning a fault opened cannot be carried into healthy time and hide later ones). Raises NotTuned when
     no healthy score exists."""
-    rate = SETTINGS["target_false_alarms_per_healthy_hour"]
+    rate = SETTINGS["target_false_positives_per_healthy_hour"] if rate is None else rate
     budget = math.floor(rate * healthy_hours + 1e-9)
     stretches = healthy_only(tracks, healthy)
     candidates = np.unique(np.concatenate(
@@ -739,14 +728,14 @@ def tune(tracks, healthy, healthy_hours, open_after, close_after):
         low += 1
     theta = float(options[low])
     found = count(theta)
-    return {"value": theta, "budget": budget, "validation_false_alarms": found,
+    return {"value": theta, "budget": budget, "validation_false_positives": found,
             "validation_healthy_hours": round(healthy_hours, 4),
             "validation_rate": round(found / healthy_hours, 4) if healthy_hours else None,
             "target_rate": rate, "above_every_validation_score": low == len(options) - 1}
 
 
-def alarms(tracks, theta, method, open_after, close_after):
-    """Alarm dicts (the inference shape the scorecard reads) opened on the tracks at `theta`."""
+def raised(tracks, theta, method, open_after, close_after):
+    """Deviation or warning dicts (the inference shape the scorecard reads) opened on the tracks at `theta`."""
     out = []
     for track in tracks:
         for i in openings(track, theta, open_after, close_after):
@@ -800,25 +789,38 @@ def require_all_baselines(rows):
                                   "every learned model is reported beside every simple baseline of its family")
 
 
+def measured(row):
+    """The numbers every comparison reads from a report row (review T6: one shape, one source for the wins lines, the
+    decision and the gate): hits of `of` stops, false positives per healthy hour as the tuning counts them, median
+    lead to the stop and median delay (in the row's `time_unit`), and false positives before out of spec."""
+    return {"hits": row["hits"], "of": row["episodes"],
+            "false_rate": row["false_positives_counted_as_tuned"]["per_healthy_hour"],
+            "lead": (row.get("lead_to_stop") or {}).get("median"), "delay": row["detection_delay"]["median"],
+            "early": row.get("false_positives_before_out_of_spec")}
+
+
+def baseline_wins_over(base, row):
+    """Plain statements of every dimension where one baseline row beats one learned row on the same runs."""
+    a, b, unit = measured(base), measured(row), row["time_unit"]
+    wins = []
+    if a["hits"] > b["hits"]:
+        wins.append(f"hits: {base['method']} {a['hits']} vs {row['method']} {b['hits']} of {b['of']}")
+    if a["delay"] is not None and (b["delay"] is None or a["delay"] < b["delay"]):
+        wins.append(f"median delay: {base['method']} {a['delay']} {unit} vs {row['method']} {b['delay']} {unit}")
+    if a["lead"] is not None and (b["lead"] is None or a["lead"] > b["lead"]):
+        wins.append(f"median lead to the stop: {base['method']} {a['lead']} {unit} vs {row['method']} {b['lead']} "
+                    f"{unit}")
+    if a["false_rate"] is not None and b["false_rate"] is not None and a["false_rate"] < b["false_rate"]:
+        wins.append(f"false positives per healthy h on the test runs: {base['method']} {a['false_rate']} vs "
+                    f"{row['method']} {b['false_rate']}")
+    return wins
+
+
 def fair_wins(rows):
     """Plain statements of where a simple baseline beats a learned model on the same runs, at the matched rate."""
-    wins = []
-    for row in (r for r in rows if r["role"] == "learned"):
-        for base in (r for r in rows if r["role"] == "baseline" and r["runs"] == row["runs"]):
-            unit = row["time_unit"]
-            if base["hits"] > row["hits"]:
-                wins.append(f"hits: {base['method']} {base['hits']} vs {row['method']} {row['hits']} of "
-                            f"{row['episodes']}")
-            a, b = base["detection_delay"]["median"], row["detection_delay"]["median"]
-            if a is not None and (b is None or a < b):
-                wins.append(f"median delay: {base['method']} {a} {unit} vs {row['method']} {b} {unit}")
-            a, b = (base.get("lead_to_stop") or {}).get("median"), (row.get("lead_to_stop") or {}).get("median")
-            if a is not None and (b is None or a > b):
-                wins.append(f"median lead to the stop: {base['method']} {a} {unit} vs {row['method']} {b} {unit}")
-            a, b = base["false_alarms_per_healthy_hour"], row["false_alarms_per_healthy_hour"]
-            if a is not None and b is not None and a < b:
-                wins.append(f"false alarms per healthy h on the test runs: {base['method']} {a} vs {row['method']} {b}")
-    return wins
+    return [line for row in rows if row["role"] == "learned" and row["threshold"]["tuned"]
+            for base in rows if base["role"] == "baseline" and base["runs"] == row["runs"]
+            and base["threshold"]["tuned"] for line in baseline_wins_over(base, row)]
 
 
 def _row_common(method, threshold, runs, label, channels, cost):
@@ -831,31 +833,14 @@ def _row_common(method, threshold, runs, label, channels, cost):
 
 
 def dataset_row(method, sections, threshold, runs, label, channels, cost):
-    from .unfamiliar import wilson
-    noun = "deviation" if family_of(method) == "detection" else "early warning"
-    measures = [{m["label"]: m["value"] for m in s["measures"]} for s in sections]
-    scored = [r for s in sections for r in s["rows"] if r["scored"]]
-    total = (lambda label: sum(m.get(label, 0) for m in measures))
-    healthy, false = round(total("Healthy hours"), 4), total(f"False {noun}s")
-    row = _row_common(method, threshold, runs, label, channels, cost) | {
-        "time_unit": "s", "episodes": len(scored), "hits": total("Hits"), "misses": total("Misses"),
-        "hit_share_ci_95": wilson(total("Hits"), len(scored)),
-        "not_scored": total("Not scored (cut by the split)") + total("Not scored (no observations in it)"),
-        "detection_delay": _spread([r["delay_seconds"] for r in scored]),
-        "false_alarms": false, "healthy_hours": healthy,
-        "false_alarms_per_healthy_hour": round(false / healthy, 4) if healthy else None}
-    if any("lead_seconds" in r for r in scored):
-        row["lead_to_stop"] = _spread([r.get("lead_seconds") for r in scored])
-    early = [v for m in measures for k, v in m.items() if k.startswith(f"False {noun}s in the ")]
-    if early:
-        row["false_alarms_before_out_of_spec"] = sum(early)
-    return row
+    from .scorecard import pool_recorded
+    return _row_common(method, threshold, runs, label, channels, cost) | pool_recorded(sections)
 
 
 # ---- One dataset ---------------------------------------------------------------------------------------------
 
 def _numeric(adapter, channels):
-    return [c for c in channels if getattr(adapter.channels[c], "kind", "Double") == "Double"]
+    return [c for c in channels if adapter.channels[c].kind == "Double"]
 
 
 def _clip(covered, begin, end):
@@ -871,11 +856,11 @@ def _replay(where, part, channels, scales, numeric, scorer, forecasters, cost, c
     from .truth import read_run
     paths, truth, run_id, observations, covered = record_source(where, part, "held-out", channels)
     try:
-        condition = {"condition": getattr(part, "condition", "line_speed"), "gate": getattr(part, "gate", None)}
+        condition = {"condition": part.condition, "gate": part.gate}
         samples = read_samples(paths["evidence"], {part.name: numeric}, condition)
         detection, heads = detection_traces(samples, scales, {part.name: numeric}, run, cost, scorer, score_from)
         forecast = {}
-        series = part.series() if hasattr(part, "series") else None
+        series = part.series()
         if series is not None:
             segments = read_series(paths["evidence"], paths["inferences"], series, covariates)
             forecast = forecast_traces(segments, series.limit, series.below, run, forecasters, cost, calibration,
@@ -890,13 +875,13 @@ def _replay(where, part, channels, scales, numeric, scorer, forecasters, cost, c
         covered = _clip(covered, score_from, end)
     return {"label": part.split()["held_out_label"], "truth": recorded, "covered": covered, "kind": kind,
             "tracks": {m: list(t.values()) for m, t in {**detection, **forecast}.items()},
-            "heads": list(heads.values()), "score_from": score_from, "observations": observations,
+            "heads": [h for h in heads.values() if h], "score_from": score_from, "observations": observations,
             "series": series is not None, "evidence": paths["evidence"], "part": part}
 
 
-def _as_tuned(tracks, mask, theta, method):
-    """False alarms on a test run's healthy time, counted as the tuning counts them (renewals included)."""
-    return sum(_counted(t, theta, *_rules(method)) for t in healthy_only(tracks, mask))
+def counted_as_tuned(tracks, mask, theta, method):
+    """False positives on a test run's healthy time, counted as the tuning counts them (renewals included)."""
+    return sum(_counted(t, theta, *open_close(method)) for t in healthy_only(tracks, mask))
 
 
 def _rate(count, hours):
@@ -907,18 +892,17 @@ def _rate(count, hours):
 
 def _healthy_hours(run):
     from .scorecard import recorded_fault_section
-    section = recorded_fault_section(run["truth"], [], run["kind"], covered=run["covered"])
-    return next(m["value"] for m in section["measures"] if m["label"] == "Healthy hours")
+    return recorded_fault_section(run["truth"], [], run["kind"], covered=run["covered"])["counts"]["healthy_hours"]
 
 
-def _section(run, method, found, early_hours):
+def dataset_section(run, method, found, early_hours):
     from .scorecard import recorded_fault_section
     noun = "deviation" if family_of(method) == "detection" else "early warning"
     return recorded_fault_section(run["truth"], found, run["kind"], f"fair-{method}", f"{method} · {run['kind']}",
                                   noun=noun, covered=run["covered"], early_hours=early_hours)
 
 
-def _rules(method):
+def open_close(method):
     if method in RULES:  # one test is one reading: it opens at the reading above the level, closes at the next below
         return 1, 1
     spec =SETTINGS["detection"] if family_of(method) == "detection" else SETTINGS["forecast"]
@@ -937,18 +921,45 @@ def _tuned(method, validation, tracks_of):
         hours += run["healthy_hours"]
     lookup = {id(t): m for t, m in zip(tracks, masks)}
     try:
-        return tune(tracks, lambda t: lookup[id(t)], hours, *_rules(method))
+        return matching(tune(tracks, lambda t: lookup[id(t)], hours, *open_close(method)))
     except NotTuned as reason:
-        return {"value": math.inf, "not_tuned": str(reason), "validation_healthy_hours": round(hours, 4),
-                "target_rate": SETTINGS["target_false_alarms_per_healthy_hour"]}
+        return matching({"value": math.inf, "not_tuned": str(reason), "validation_healthy_hours": round(hours, 4),
+                         "target_rate": SETTINGS["target_false_positives_per_healthy_hour"]})
+
+
+def matching(threshold):
+    """A tuned threshold with what the decision must know (review T2, S5): `tuned` (False: no validation healthy
+    score existed, so it sits at infinity and opens nothing; it is no 0-hit rival), `rate_matched` (the validation
+    budget allowed at least one false positive; with less healthy time than one per target rate, 1/40 h needs 40 h,
+    the threshold only sits above every validation score and the test rate is not matched, P53) and `rate_note`."""
+    rate = SETTINGS["target_false_positives_per_healthy_hour"]
+    hours = threshold["validation_healthy_hours"]
+    tuned = "not_tuned" not in threshold
+    matched = tuned and threshold["budget"] >= 1
+    note = None if matched else (
+        f"not tuned: {threshold['not_tuned']}" if not tuned else
+        f"rate not matched: validation {hours:g} healthy h gives a budget of 0 false positives at {rate:g}/h; one "
+        f"needs {1 / rate:g} h")
+    return threshold | {"tuned": tuned, "rate_matched": matched, "rate_note": note}
+
+
+def pooled_matching(per_run):
+    """`matching` over the per-run thresholds of a dataset of separate runs (SKAB, leave one out)."""
+    marks = [matching(t) if "rate_matched" not in t else t for t in per_run]
+    tuned = any(t["tuned"] for t in marks)
+    matched = tuned and all(t["rate_matched"] for t in marks)
+    notes = sorted({t["rate_note"] for t in marks if t["rate_note"]})
+    return {"tuned": tuned, "rate_matched": matched,
+            "rate_note": None if matched else f"{sum(not t['rate_matched'] for t in marks)} of {len(marks)} runs: "
+                                              + "; ".join(notes[:2])}
 
 
 def _validation_hits(method, validation, tracks_of, theta, early_hours):
     hits = 0
     for run in validation:
-        found = alarms(tracks_of(run), theta, method, *_rules(method))
-        section = _section(run, method, found, early_hours)
-        hits += next(m["value"] for m in section["measures"] if m["label"] == "Hits")
+        found = raised(tracks_of(run), theta, method, *open_close(method))
+        section = dataset_section(run, method, found, early_hours)
+        hits += section["counts"]["hits"]
     return hits
 
 
@@ -974,18 +985,19 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
     the test runs ("tests", each with its evidence path and truth) and per method its test sections, thresholds and
     test tracks ("methods")."""
     from .datasets import load
-    from .multi_seed import _runs, _system, healthy_rows
+    from .multi_seed import healthy_rows
     say = log or (lambda message: None)
+    notes = list(off or [])
     adapter = load(name, directory)
     workdir = Path(workdir or tempfile.mkdtemp(prefix=f"embodiq-fair-{name}-"))
     cost, calibration = Cost(), Calibration()
     contexts = SETTINGS["forecast"]["contexts"]
     covariates = SETTINGS["covariates"].get(name, ())
-    parts = _runs(adapter)
+    parts = adapter.runs()
     several = len(parts) > 1
     channels = adapter.scored["channels"]
     numeric = _numeric(adapter, channels)
-    use_tspulse = scorer is not None and "tspulse" in getattr(adapter, "methods", ("tspulse",))
+    use_tspulse = scorer is not None and "tspulse" in adapter.methods
     tests, validations, fitted = [], [], {}
     for part in parts:
         where = workdir / (part.slug if several else ".")
@@ -1009,12 +1021,12 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
                       score_from=warm.score_from if use_tspulse else None, covariates=covariates)
         run["healthy_hours"] = _healthy_hours(run)
         tests.append(run)
-    early_hours = getattr(adapter, "early_hours", None)
+    early_hours = adapter.early_hours
     # Validation for each test run: the dataset's own validation split, or the other experiments (leave one out).
     val_of = (lambda i: [r for j, r in enumerate(tests) if j != i]) if several else (lambda i: validations)
     runs_label = f"{name} held-out {tests[0]['label']}" if not several else \
         f"{name} held-out rows of {len(tests)} experiments"
-    system = _system(adapter)
+    system = adapter.system
     label = f"real analogue · {system} · test runs only; threshold tuned on validation healthy time"
     method_names = list(DETECTION_BASELINES) + (["tspulse"] if use_tspulse else [])
     if any(r["series"] for r in tests):
@@ -1027,13 +1039,19 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
         for i, run in enumerate(tests):
             combined, val_combined, scales = _tspulse_variants([run], val_of(i))
             variants[i] = (combined, val_combined, scales)
+    # Per method, per test run it could be scored on: (section, threshold, false positives counted as tuned). A run
+    # a method cannot score (TSPulse without 512 points of history, a threshold not tuned) is said, never dropped
+    # silently, and every comparison uses only runs both sides scored (review T1).
+    scored, skipped = {}, {}
     for method in method_names:
-        sections, per_run, counted = [], {}, 0
+        scored[method], skipped[method] = {}, {}
         for i, run in enumerate(tests):
             validation = val_of(i)
             if method == "tspulse":
                 combined, val_combined, scales = variants[i]
                 if not combined or not val_combined:
+                    skipped[method][i] = (f"fewer than {SETTINGS['tspulse']['context'] + 1} points (512 of history and "
+                                          "the newest) in " + ("this run" if not combined else "its validation runs"))
                     continue
                 head, threshold = _pick_head(validation, val_combined, early_hours)
                 test_tracks = [c[head] for c in combined if head in c]
@@ -1041,31 +1059,64 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
             else:
                 threshold = _tuned(method, validation, lambda r: r["tracks"].get(method, []))
                 test_tracks = run["tracks"].get(method, [])
-            found = alarms(test_tracks, threshold["value"], method, *_rules(method))
-            sections.append(_section(run, method, found, early_hours))
+            if "not_tuned" in threshold and several:
+                skipped[method][i] = f"not tuned ({threshold['not_tuned']})"
+                continue
+            found = raised(test_tracks, threshold["value"], method, *open_close(method))
+            section = dataset_section(run, method, found, early_hours)
             if keep is not None:
                 keep.setdefault("methods", {}).setdefault(method, []).append(
-                    {"run": i, "threshold": threshold, "shown": found, "section": sections[-1]})
-            per_run[run["label"]] = threshold
-            counted += _as_tuned(test_tracks, healthy_mask(run["truth"], run["kind"], run["score_from"]),
-                                 threshold["value"], method)
-        if not sections:
-            continue
+                    {"run": i, "threshold": threshold, "shown": found, "section": section})
+            counted = counted_as_tuned(test_tracks, healthy_mask(run["truth"], run["kind"], run["score_from"]),
+                                threshold["value"], method)
+            scored[method][i] = (section, threshold, counted)
+        for i, why in skipped[method].items():
+            notes.append(f"{method} not scored on {tests[i]['label']}: {why}")
+
+    def runs_of(indices):
+        if len(indices) == len(tests):
+            return runs_label
+        return f"{runs_label}, the {len(indices)} of {len(tests)} runs every method in the comparison scored"
+
+    def row_on(method, indices):
+        per_run = {tests[i]["label"]: scored[method][i][1] for i in indices}
         values = {label: t["value"] if math.isfinite(t["value"]) else None for label, t in per_run.items()}
         threshold = next(iter(per_run.values())) if not several else {
             "per_experiment": values, "values": _spread(list(values.values())),
-            "target_rate": SETTINGS["target_false_alarms_per_healthy_hour"],
+            "target_rate": SETTINGS["target_false_positives_per_healthy_hour"],
             "validation": "held-out rows of the other experiments (leave one out)",
-            "not_tuned": sum("not_tuned" in t for t in per_run.values())}
+            "not_tuned": {tests[i]["label"]: why for i, why in skipped[method].items() if why.startswith("not tuned")},
+            **pooled_matching(list(per_run.values()))}
         used = numeric if family_of(method) == "detection" else [_series_signal(adapter)]
-        rows.append(dataset_row(method, sections, threshold, runs_label, label, used, _cost_of(method, cost)))
-        rows[-1]["false_alarms_counted_as_tuned"] = _rate(counted, rows[-1]["healthy_hours"])
+        row = dataset_row(method, [scored[method][i][0] for i in indices], threshold, runs_of(indices), label, used,
+                          _cost_of(method, cost))
+        row["scored_runs"] = [tests[i]["label"] for i in indices]
+        row["false_positives_counted_as_tuned"] = _rate(sum(scored[method][i][2] for i in indices),
+                                                        row["healthy_hours"])
+        return row
+
+    rows, made = [], set()
+    for method in method_names:
+        if scored[method]:
+            rows.append(row_on(method, sorted(scored[method])))
+            made.add((method, tuple(sorted(scored[method]))))
+    for row in [r for r in rows if r["role"] == "learned"]:
+        bases = [m for m in method_names if role_of(m) == "baseline" and family_of(m) == row["family"]]
+        common = sorted(set(scored[row["method"]]).intersection(*(scored[m] for m in bases)))
+        if not common or len(common) == len(tests):
+            continue
+        for method in (row["method"], *bases):
+            if (method, tuple(common)) not in made:
+                made.add((method, tuple(common)))
+                rows.append(row_on(method, common))
+        if len(common) < len(scored[row["method"]]):
+            rows.remove(row)  # the learned row stands only on runs its baselines scored too
     require_all_baselines(rows)
     if keep is not None:
-        keep.update(tests=tests, early_hours=early_hours, system=_system(adapter), adapter=adapter)
+        keep.update(tests=tests, early_hours=early_hours, system=adapter.system, adapter=adapter)
     val_hours = round(sum(r["healthy_hours"] for r in validations), 4) if validations else \
         round(sum(r["healthy_hours"] for r in tests), 4)
-    return {"note": "Fair setup (#72): every method's threshold tuned to one rate of false alarms on validation healthy "
+    return {"note": "Fair setup (#72): every method's threshold tuned to one rate of false positives on validation healthy "
                     "time only, then scored once on the test runs. Real analogue, not a pneumatic cell and not a "
                     "factory.",
             "settings": SETTINGS, "dataset": name, "system": system,
@@ -1074,11 +1125,12 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
                       "the other experiments' held-out rows (leave one out)",
                       "validation_healthy_hours": val_hours, "test": [r["label"] for r in tests]},
             "fitted": fitted, "rows": rows, "baseline_wins": fair_wins(rows), "calibration": calibration.report(),
-            "cost": {"machine": machine(), "methods": cost.report()}, "off": list(off or [])}
+            "cost": {"machine": machine(), "methods": cost.report()}, "off": notes}
 
 
 def _series_signal(adapter):
-    return adapter.series().signal if hasattr(adapter, "series") else None
+    series = adapter.series()
+    return series.signal if series is not None else None
 
 
 def _cost_of(method, cost):
@@ -1096,7 +1148,7 @@ def _pick_head(validation, val_combined, early_hours):
     runs = [r for r in validation for _ in r["heads"]]
     labelled = any(f["kind"] == r["kind"] and not f["params"].get("clipped") for r in validation
                    for f in r["truth"]["recorded_faults"])
-    heads = [h for h in ("ensemble", "time", "fft", "forecast") if all(h in c for c in val_combined)]
+    heads = [h for h in tspulse.AD_VARIANTS if all(h in c for c in val_combined)]
     best = None
     for head in heads if labelled else heads[:1]:
         pseudo = [dict(run, tracks={"tspulse": [c[head]]}) for run, c in zip(runs, val_combined)]
@@ -1116,13 +1168,12 @@ def _pick_head(validation, val_combined, early_hours):
 
 def physics_row(method, story, healthy, healthy_hours, threshold, cost):
     """One method pooled over the physics test seeds: `story` its `multi_seed.physics_method` result per story
-    seed, `healthy` its alarm count per healthy test seed (each alarm there is false)."""
-    from .multi_seed import SUDDEN
+    seed, `healthy` its count per healthy test seed (each one there is false)."""
     from .unfamiliar import wilson
     results = [r for run in story for r in run["faults"].values()]
-    hits = sum(r["result"] == "Hit" for r in results)
-    misses = sum(r["result"] == "Miss" for r in results)
-    scored = [r for r in results if r["result"] in ("Hit", "Miss")]
+    hits = sum(r["outcome"] == "hit" for r in results)
+    misses = sum(r["outcome"] == "miss" for r in results)
+    scored = [r for r in results if r["outcome"] in ("hit", "miss")]
     ids = sorted({fid for run in story for fid in run["faults"]})
     false = sum(healthy)
     label = "simulated (physics cell) · test seeds only; threshold tuned on the validation healthy seeds"
@@ -1131,17 +1182,17 @@ def physics_row(method, story, healthy, healthy_hours, threshold, cost):
                        ["LeakDownExtended", "LeakDownRetracted", "LeakDownRate"] if method in RULES else
                        "banded signals", cost) | {
         "time_unit": "h", "episodes": len(scored), "hits": hits, "misses": misses,
-        "sudden": sum(r["result"] == SUDDEN for r in results), "hit_share_ci_95": wilson(hits, len(scored)),
-        "detection_delay": _spread([r["delay_hours"] for r in scored if r["result"] == "Hit"]),
-        "lead_to_stop": _spread([r["lead_hours"] for r in scored if r["result"] == "Hit"]),
-        "faults": {fid: {"hits": sum(run["faults"].get(fid, {}).get("result") == "Hit" for run in story),
+        "sudden": sum(r["outcome"] == "sudden" for r in results), "hit_share_ci_95": wilson(hits, len(scored)),
+        "detection_delay": _spread([r["delay_hours"] for r in scored if r["outcome"] == "hit"]),
+        "lead_to_stop": _spread([r["lead_hours"] for r in scored if r["outcome"] == "hit"]),
+        "faults": {fid: {"hits": sum(run["faults"].get(fid, {}).get("outcome") == "hit" for run in story),
                          "of": sum(fid in run["faults"] for run in story),
                          "lead_hours": _spread([run["faults"][fid]["lead_hours"] for run in story
                                                 if fid in run["faults"]])} for fid in ids},
-        "false_alarms_story": sum(run["false_alarms"] for run in story),
-        "false_alarms_before_out_of_spec": sum(run["false_alarms_before_out_of_spec"] for run in story),
-        "false_alarms": false, "healthy_hours": round(healthy_hours, 2),
-        "false_alarms_per_healthy_hour": round(false / healthy_hours, 4) if healthy_hours else None}
+        "false_positives_story": sum(run["false_positives"] for run in story),
+        "false_positives_before_out_of_spec": sum(run["false_positives_before_out_of_spec"] for run in story),
+        "false_positives": false, "healthy_hours": round(healthy_hours, 2),
+        "false_positives_per_healthy_hour": round(false / healthy_hours, 4) if healthy_hours else None}
 
 
 def leak_down_traces(evidence, cost):
@@ -1181,6 +1232,9 @@ def _physics_run(where, scenario, seed, run_seconds, scales, numeric, forecaster
     forecast = forecast_traces(segments, Series().limit, False, f"physics-{scenario['name']}-{seed}", forecasters,
                                cost, calibration, contexts)
     truth = read_run(paths["truth"])
+    for tracks in (*detection.values(), *forecast.values()):
+        for track in tracks.values():
+            track["compression"] = truth["compression"]  # renewals on the machine clock (P70)
     return {"label": f"{scenario['name']} seed {seed}", "truth": truth, "kind": None, "covered": None,
             "score_from": None, "healthy_hours": truth["run_seconds"] * truth["compression"] / 3600,
             "tracks": {m: list(t.values()) for m, t in {**detection, **forecast}.items()}, "heads": [],
@@ -1190,7 +1244,7 @@ def _physics_run(where, scenario, seed, run_seconds, scales, numeric, forecaster
 def evaluate_physics_fair(forecasters=(), scorer=None, run_seconds=60, workdir=None, log=None, off=None,
                           story_scenario=None, seeds=None, methods=None, keep=None):
     """The fair setup on the physics cell: fit on its fit seeds, tune on its validation healthy seeds, score the
-    story seeds against their recorded faults and count false alarms on the healthy test seeds. `keep`: a dict the
+    story seeds against their recorded faults and count false positives on the healthy test seeds. `keep`: a dict the
     one report (#73) reads back: the runs by group ("runs") and each method's threshold ("thresholds")."""
     from .baseline import simulated_healthy
     from .fault_scenarios import load_scenario
@@ -1221,15 +1275,15 @@ def evaluate_physics_fair(forecasters=(), scorer=None, run_seconds=60, workdir=N
         if keep is not None:
             keep.setdefault("thresholds", {})[method] = threshold
         kind = "deviation" if family_of(method) == "detection" else "early_warning"
-        results = [physics_method(r["truth"], alarms(r["tracks"][method], threshold["value"], method,
-                                                     *_rules(method)), kind) for r in runs["story"]]
-        false = [len(alarms(r["tracks"][method], threshold["value"], method, *_rules(method)))
+        results = [physics_method(r["truth"], raised(r["tracks"][method], threshold["value"], method,
+                                                     *open_close(method)), kind) for r in runs["story"]]
+        false = [len(raised(r["tracks"][method], threshold["value"], method, *open_close(method)))
                  for r in runs["healthy"]]
         hours = sum(r["healthy_hours"] for r in runs["healthy"])
         rows.append(physics_row(method, results, false, hours, threshold, _cost_of(method, cost)))
-        counted = sum(_as_tuned(r["tracks"][method], healthy_mask(r["truth"], None), threshold["value"], method)
+        counted = sum(counted_as_tuned(r["tracks"][method], healthy_mask(r["truth"], None), threshold["value"], method)
                       for r in runs["healthy"])
-        rows[-1]["false_alarms_counted_as_tuned"] = _rate(counted, hours)
+        rows[-1]["false_positives_counted_as_tuned"] = _rate(counted, hours)
     require_all_baselines(rows)
     if keep is not None:
         keep["runs"] = runs
@@ -1237,7 +1291,7 @@ def evaluate_physics_fair(forecasters=(), scorer=None, run_seconds=60, workdir=N
     notes.append(f"TSPulse not run on the physics cell: a run has {run_seconds * 4} samples, fewer than the "
                  f"{SETTINGS['tspulse']['context']} points of history its documented setup needs (K4); denser "
                  "sampling or longer runs would be an owner choice")
-    return {"note": "Fair setup (#72) on the simulated physics cell: thresholds tuned to one rate of false alarms on the "
+    return {"note": "Fair setup (#72) on the simulated physics cell: thresholds tuned to one rate of false positives on the "
                     "validation healthy seeds only, then scored once on the test seeds. Simulated, not a real cell.",
             "settings": SETTINGS, "story_scenario": story["name"], "seeds": seeds, "run_seconds": run_seconds,
             "fitted": scales.describe(), "rows": rows, "baseline_wins": fair_wins(rows),
@@ -1251,7 +1305,6 @@ def load_models(tspulse_on=True, chronos_on=True, say=print):
     """The real models set up here, and a line for each one that is not (with its setup command and size)."""
     off, forecasters, scorer = [], [], None
     if tspulse_on:
-        from . import tspulse
         try:
             scorer = tspulse.TSPulseScorer(mask_type=SETTINGS["tspulse"]["mask_type"])
             say(f"TSPulse on: {scorer.title}")
@@ -1278,7 +1331,7 @@ def load_models(tspulse_on=True, chronos_on=True, say=print):
 def main(args, say=print):
     """`evaluate-seeds --fair`: the fair setup on every `--dataset` and, with `--simulator physics`, the physics
     cell. Writes {"fair": {...}} to `--out`."""
-    from .multi_seed import _seeds
+    from .multi_seed import seed_list
     scorer, forecasters, off = load_models(not args.no_tspulse, not args.no_chronos, say)
     report = {"fair": {"settings": SETTINGS, "machine": machine(), "datasets": {}}}
     for name in args.dataset or ():
@@ -1287,8 +1340,8 @@ def main(args, say=print):
                                                                  say, off)
     if not args.skip_simulator:
         if getattr(args, "simulator", "legacy") == "physics":
-            seeds = {"test_story_seeds": list(_seeds(args.story_seeds)) or SETTINGS["physics"]["test_story_seeds"],
-                     "test_healthy_seeds": list(_seeds(args.healthy_seeds)) or
+            seeds = {"test_story_seeds": list(seed_list(args.story_seeds)) or SETTINGS["physics"]["test_story_seeds"],
+                     "test_healthy_seeds": list(seed_list(args.healthy_seeds)) or
                      SETTINGS["physics"]["test_healthy_seeds"]}
             report["fair"]["simulator"] = evaluate_physics_fair(forecasters, None, log=say, off=off,
                                                                 story_scenario=args.story_scenario, seeds=seeds)
@@ -1296,26 +1349,27 @@ def main(args, say=print):
             say("Fair setup: the simulated sections run on the physics cell only (--simulator physics)")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=1, default=_plain))
+    out.write_text(json.dumps(report, indent=1, default=json_value))
     say(f"Report written to {out}")
     sections = list(report["fair"]["datasets"].items())
     if "simulator" in report["fair"]:
         sections.append(("physics", report["fair"]["simulator"]))
-    rate = SETTINGS["target_false_alarms_per_healthy_hour"]
+    rate = SETTINGS["target_false_positives_per_healthy_hour"]
     for name, section in sections:
         for line in section["off"]:
             say(f"{name}: {line}")
         for row in section["rows"]:
             unit, delay = row["time_unit"], row["detection_delay"]
             say(f"{name} · {row['method']} ({row['role']}): {row['hits']} of {row['episodes']} hit, median delay "
-                f"{delay['median']} {unit}, {row['false_alarms']} false alarms in {row['healthy_hours']} healthy test "
-                f"h; threshold matched to {rate:g}/h on validation healthy time")
+                f"{delay['median']} {unit}, {row['false_positives']} false positives in {row['healthy_hours']} healthy test "
+                f"h; threshold tuned to {rate:g}/h on validation healthy time: "
+                f"{row['threshold'].get('rate_note') or 'rate matched'}")
         for line in section["baseline_wins"]:
             say(f"Baseline wins ({name}, matched rate): {line}")
     return report
 
 
-def _plain(value):
+def json_value(value):
     if isinstance(value, (np.integer,)):
         return int(value)
     if isinstance(value, (np.floating,)):

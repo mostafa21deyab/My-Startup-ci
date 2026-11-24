@@ -32,7 +32,7 @@ Optional (#67, MetroPT-3): `system` (what the source is, in the report's labels)
 on it, `multi_seed.METHODS`), `measured_rate()` (the sample rate measured from the files, beside the documented
 one), `method_channels` ({method: channels it uses}), `rules()` (rule baselines fitted on the training split),
 `series()` (what the early warning forecasts, `early_warning.Series`), `gap_seconds` / `period_seconds` (a silence
-longer than this is a collection gap, not healthy time) and `early_hours` (alarms this long before out of spec are
+longer than this is a collection gap, not healthy time) and `early_hours` (deviations or warnings this long before out of spec are
 also counted on their own line).
 
 ## Files
@@ -92,6 +92,60 @@ class Download:
     licence: str
     licence_url: str
     strip: str = ""  # a folder prefix every member has in the archive, left out when unpacked
+
+
+class Adapter:
+    """The data contract's adapter (module docstring), one base for every source, with every optional member's
+    default stated here (review T10: callers ask the adapter, never guess with hasattr/getattr). Required of a
+    subclass: `name`, `title`, `licence`, `citation`, `channels`, `assumed`, `scored`, `split`, `samples`,
+    `recorded_faults`, and `system` (what the source is, in the report's labels; checked when the class is made)."""
+
+    system = None
+    condition = "line_speed"  # the healthy baseline's operating condition (UCI: "cycle_second")
+    gate = None  # None: the source reports no running state; every report is judged
+    methods = ("healthy-bands", "tspulse")  # the non-fair benchmark's methods on it (`multi_seed.METHODS`)
+    bands_title = "Healthy bands · median ± 3·MAD per operating condition"
+    gap_seconds = None  # None: the source has no collection gaps
+    period_seconds = 1  # how long one sample covers
+    early_hours = None  # None: no "before out of spec" line
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if not cls.system:
+            raise TypeError(f"Dataset adapter {cls.__name__} must state its system (what the source is)")
+
+    @property
+    def run_label(self):
+        return self.name
+
+    @property
+    def slug(self):
+        return self.name
+
+    @property
+    def method_channels(self):
+        """{method: the channels it uses}; empty: every method uses the scored channels."""
+        return {}
+
+    def runs(self):
+        """The independent runs: one for a continuous recording; one per session for a dataset of several (SKAB)."""
+        return [self]
+
+    def series(self):
+        """What the early warning forecasts on this source (`early_warning.Series`), or None: no forecast series."""
+        return None
+
+    def measured_rate(self):
+        """The sample rate measured from the files, beside the documented one; None: not measured."""
+        return None
+
+    def rules(self):
+        """Rule baselines fitted on the training split ({method: bands-like model}); none by default."""
+        return {}
+
+    def summarise(self, results, methods):
+        """The dataset's own views of the finished runs (merged into its report section); none by default."""
+        return {}
 
 
 def datasets():

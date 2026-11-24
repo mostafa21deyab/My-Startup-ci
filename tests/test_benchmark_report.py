@@ -89,6 +89,12 @@ def test_hits_misses_false_warnings_the_early_line_and_not_detectable_follow_the
                                                "8 to 24 h": {"stops": 1, "hits": 1, "misses": 0}}
     assert section["groups"]["onset"] == {"wear from a starting age": {"stops": 2, "hits": 1, "misses": 1},
                                           "event at a set hour": {"stops": 1, "hits": 0, "misses": 1}}
+    # Review T7: the same answers as structured fields, so the report never parses display text.
+    assert {f: r["outcome"] for f, r in rows.items()} == {"C1": "hit", "B1": "miss_sudden", "U1": "miss",
+                                                          "A1": "out_of_spec_no_stop", "E1": "not_detectable"}
+    assert section["counts"] == {"recorded": 5, "scored": 3, "hits": 1, "misses": 2, "misses_sudden": 1,
+                                 "hits_shared": 1, "shown": 5, "false": 3, "false_before_out_of_spec": 1,
+                                 "false_while_out_of_spec_no_stop": 2, "out_of_spec_no_stop": 1, "not_detectable": 1}
 
 
 def test_a_deviation_on_the_shared_air_line_counts_for_a_pneumatic_station_fault(tmp_path):
@@ -196,3 +202,50 @@ def test_evaluate_seeds_report_writes_the_report_and_its_scorecard_page(tmp_path
     assert any("Chronos off" in line for line in report["off"])
     assert "Kept on real data: no learned model" in result.stdout and "Gate (metropt-3, real analogue)" in result.stdout
     assert out.with_suffix(".html").read_text().startswith("<!doctype html>")
+
+
+def dataset_row(method, role, hits, false_rate, matched=True, tuned=True, family="detection"):
+    """A fair-setup dataset row with what the decision reads (hits of 10, false positives per healthy h)."""
+    return {"method": method, "role": role, "family": family, "runs": "test split", "hits": hits, "episodes": 10,
+            "detection_delay": {"median": 5.0}, "false_positives_per_healthy_hour": false_rate,
+            "false_positives_counted_as_tuned": {"per_healthy_hour": false_rate},
+            "threshold": {"rate_matched": matched and tuned, "tuned": tuned,
+                          "rate_note": "not tuned: no score in validation healthy time" if not tuned else None
+                          if matched else "rate not matched: validation 1.4 healthy h, budget 0 (40 h for one)"}}
+
+
+def test_the_decision_does_not_count_an_unmatched_rate_or_an_untuned_method_as_a_verdict():
+    # Review S5/T2. A trade-off (more hits, more false positives) is only "not kept" when both rates were matched on
+    # validation; a dominated or dominating row stands whatever the rates; a method never tuned decides nothing.
+    from embodiq.benchmark_report import decision
+
+    def verdict(rows):
+        [entry] = decision({"track": {"label": "real analogue", "rows": rows}})["entries"]
+        return entry["kept"], entry.get("undecided")
+
+    base = dataset_row("bands", "baseline", 5, 0.1)
+    assert verdict([base, dataset_row("tspulse", "learned", 7, 0.3)]) == (False, None)
+    unmatched = dict(base, threshold=dataset_row("x", "baseline", 0, 0, matched=False)["threshold"])
+    kept, why = verdict([unmatched, dataset_row("tspulse", "learned", 7, 0.3, matched=False)])
+    assert kept is None and "not matched" in why and "budget 0" in why
+    assert verdict([unmatched, dataset_row("tspulse", "learned", 7, 0.05, matched=False)]) == (True, None)
+    assert verdict([unmatched, dataset_row("tspulse", "learned", 3, 0.3, matched=False)]) == (False, None)
+    kept, why = verdict([base, dataset_row("tspulse", "learned", 0, None, tuned=False)])
+    assert kept is None and "not tuned" in why
+    # A baseline never tuned is left out of the comparison and named, not counted as a 0-hit rival.
+    rows = [base, dataset_row("ewma", "baseline", 0, None, tuned=False), dataset_row("tspulse", "learned", 6, 0.1)]
+    [entry] = decision({"t": {"label": "real analogue", "rows": rows}})["entries"]
+    assert entry["kept"] is True and entry["baselines"] == ["bands"] and entry["not_tuned_baselines"] == ["ewma"]
+    # Review T4: no healthy test time means no false-positive rate; it is said, never read as infinitely many.
+    kept, why = verdict([base, dataset_row("tspulse", "learned", 9, None)])
+    assert kept is None and "no healthy test time" in why
+
+
+def test_a_dataset_whose_validation_is_too_short_for_one_false_positive_says_its_rate_is_not_matched(tmp_path):
+    # UCI fixture: validation holds 0.2 healthy h, so 1 per 40 h rounds to a budget of 0 (P53, review S5).
+    from embodiq.fair_setup import evaluate_dataset_fair
+    from test_fair_setup import uci
+    report = evaluate_dataset_fair("uci-hydraulic", uci(tmp_path / "data"), workdir=tmp_path / "run")
+    for row in report["rows"]:
+        assert row["threshold"]["rate_matched"] is False and row["threshold"]["tuned"] is True
+        assert "40 h" in row["threshold"]["rate_note"]

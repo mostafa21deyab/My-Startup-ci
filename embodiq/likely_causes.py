@@ -52,6 +52,7 @@ TITLE = "Likely causes · gradient-boosted trees with class-conditional conforma
 DEFAULT_CONFIDENCE_LEVEL = 0.9
 DEFAULT_DIR = Path("data/models/likely-causes")
 DEFAULT_INCIDENTS = 10000
+PHYSICS_INCIDENTS = 1500  # the physics cell's default: a played run costs about 3.5 s CPU (about 25 min on 9 cores)
 CAUSES = tuple(letter for letter, cause in KNOWN_CAUSES.items() if cause.trained)  # A-D; E is never trained
 UNTRAINED = tuple(letter for letter, cause in KNOWN_CAUSES.items() if not cause.trained)  # E: only to measure
 WINDOW_HOURS = 6  # machine hours of evidence before the timeout the features look at
@@ -96,11 +97,12 @@ def check_confidence_level(value):
 
 # ---- Healthy reference -------------------------------------------------------------------------------------------
 
-def reference():
-    """Healthy medians from the healthy-baseline bands (#49): stroke and inlet per station and line speed, header."""
+def reference(simulator=None):
+    """Healthy medians from the healthy-baseline bands (#49): stroke and inlet per station and line speed, header.
+    `simulator` names the simulated cell whose healthy runs the bands come from (default legacy)."""
     from .baseline import healthy_bands
     medians = {}
-    for band in healthy_bands()["bands"]:
+    for band in healthy_bands(simulator)["bands"]:
         medians.setdefault(band["source"], {}).setdefault(band["signal"], {})[str(band["line_speed"])] = band["median"]
     return medians
 
@@ -260,12 +262,10 @@ def _scenario(rng, index, causes=CAUSES):
                            "seed": rng.randrange(2**31), "faults": [fault]})
 
 
-def generate(count, seed=0, ref=None, causes=CAUSES):
-    """`count` generated incident episodes: (features, cause letter, source, unfamiliar-check extras, run). One
-    played scenario run gives one per station that timed out; runs that never time out are skipped."""
-    rng, ref = random.Random(seed), ref or reference()
-    rows, index = [], 0
-    while len(rows) < count:
+def _legacy_runs(rng, causes):
+    """The legacy cell's generated runs, each up to its first fault 104: (index, cause, samples)."""
+    index = 0
+    while True:
         index += 1
         scenario = _scenario(rng, index, causes)
         step = rng.uniform(0.1, 0.3)
@@ -274,6 +274,37 @@ def generate(count, seed=0, ref=None, causes=CAUSES):
             samples.append(sample)
             if any(sample["stations"][name]["FaultCode"] == TRANSFER_TIMEOUT for name in PNEUMATIC):
                 break
+        yield index, scenario["faults"][0]["cause"], samples
+
+
+def played_runs(rng, causes, simulator=None, seed=0):
+    """Generated runs up to their first fault 104 on the named simulator: (index, cause, samples). The legacy
+    cell's come from its fault scenarios (typed-in ramps); the physics cell's from `embodiq.physics_incidents`
+    (one physical fault of a known cause per run; unlisted faults are never drawn). Returns (runs, stats or None)."""
+    if simulator in (None, "legacy"):
+        return _legacy_runs(rng, causes), None
+    from .physics_incidents import Played
+    played = Played(seed, tuple(causes))
+    return iter(played), played.stats
+
+
+def generation_source(simulator):
+    """Where a simulator's generated incidents come from, as the model card states it."""
+    if simulator in (None, "legacy"):
+        return "the legacy cell's fault scenarios (typed-in ramps)"
+    from .physics_incidents import SOURCE
+    return SOURCE
+
+
+def generate(count, seed=0, ref=None, causes=CAUSES, simulator=None, stats=None):
+    """`count` generated incident episodes: (features, cause letter, source, unfamiliar-check extras, run). One
+    played scenario run gives one per station that timed out; runs that never time out are skipped. `simulator`
+    names the simulated cell that plays them (default legacy); `stats` (a dict) gets the physics plays' counts."""
+    rng, ref = random.Random(seed), ref or reference(simulator)
+    runs, played = played_runs(rng, causes, simulator, seed)
+    rows = []
+    while len(rows) < count:
+        index, cause, samples = next(runs)
         last = samples[-1]
         timed_out = [n for n in PNEUMATIC if last["stations"][n]["FaultCode"] == TRANSFER_TIMEOUT]
         if not timed_out:
@@ -292,8 +323,11 @@ def generate(count, seed=0, ref=None, causes=CAUSES):
                 for other in SOURCES:
                     if other != source:
                         view.pop(other, None)
-            rows.append((features(view, source, ref)[0], scenario["faults"][0]["cause"], source,
-                         unfamiliar.extra(view, source, _at), index))
+            rows.append((features(view, source, ref)[0], cause, source, unfamiliar.extra(view, source, _at), index))
+    if hasattr(runs, "close"):
+        runs.close()
+    if stats is not None and played is not None:
+        stats.update(played)
     return rows[:count]
 
 
@@ -435,22 +469,30 @@ def separation(X, y):
     return table
 
 
-def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
+def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None, simulator=None):
     """Generate, fit, calibrate and measure the likely-causes model and its unfamiliar-pattern check; write both to
-    `out`. Returns the card (no classifier)."""
+    `out`. Returns the card (no classifier). `simulator` names the simulated cell whose generated incidents it
+    learns from (default legacy); the card records it, and a model is only loaded for its own simulator."""
     import numpy as np
     import sklearn
-    ref = reference()
+    simulator = simulator or "legacy"
+    ref = reference(simulator)
     say = log or (lambda message: None)
-    say(f"Generating {incidents} incident episodes (known causes {', '.join(CAUSES)}; "
+    say(f"Generating {incidents} incident episodes on the {simulator} cell (known causes {', '.join(CAUSES)}; "
         f"{', '.join(UNTRAINED)} left out)...")
-    generated = generate(incidents, seed, ref)
+    stats = {}
+    generated = generate(incidents, seed, ref, simulator=simulator, stats=stats)
     fit, calibrate, test = split_by_run([row[4] for row in generated], seed)
     rows = [generated[i] for i in fit + calibrate + test]
     X = np.array([row[0] for row in rows], dtype=float)
     P = np.array([row[0] + row[3] for row in rows], dtype=float)  # what the unfamiliar check sees
     y = np.array([CAUSES.index(row[1]) for row in rows])
     fit_end, calibrate_end = len(fit), len(fit) + len(calibrate)
+    missing = [c for i, c in enumerate(CAUSES) if not (y[:fit_end] == i).any() or not (
+        y[fit_end:calibrate_end] == i).any()]
+    if missing:
+        raise ValueError(f"Too few generated incidents: known cause {', '.join(missing)} is missing from the fit or "
+                         "calibration split; generate more (--incidents)")
     say(f"Fitting on {fit_end}, calibrating on {calibrate_end - fit_end}, testing on {len(rows) - calibrate_end} "
         "(split by played run)...")
     learner = classifier(seed).fit(X[:fit_end], y[:fit_end])
@@ -470,7 +512,8 @@ def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
     count = max(20, incidents // 10)
     say(f"Generating {count} incident episodes of {', '.join(UNTRAINED)} (the unfamiliar fault), only to measure "
         "the unfamiliar-pattern check...")
-    unseen = generate(count, seed + 1, ref, UNTRAINED)
+    unseen_stats = {}
+    unseen = generate(count, seed + 1, ref, UNTRAINED, simulator=simulator, stats=unseen_stats)
     unseen_p, _ = check.p_values([row[0] + row[3] for row in unseen])
     baseline = unfamiliar.Baseline(cal_p.max(axis=1))
     known_top = test_probabilities.max(axis=1)
@@ -478,12 +521,14 @@ def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
     compared = {"rule": baseline.RULE, "threshold": baseline.threshold(),
                 "calibration_top": [round(float(v), 6) for v in cal_p.max(axis=1)],
                 "measures": unfamiliar.measure(baseline.p_values(known_top), baseline.p_values(unseen_top))}
-    card = {"id": MODEL_ID, "title": TITLE, "causes": list(CAUSES), "features": list(FEATURES),
+    card = {"id": MODEL_ID, "title": TITLE, "simulator": simulator, "causes": list(CAUSES), "features": list(FEATURES),
             "window_hours": WINDOW_HOURS, "dropout": DROPOUT, "seed": seed, "reference": ref,
             "split": {"fit": fit_end, "calibrate": calibrate_end - fit_end, "test": len(rows) - calibrate_end,
                       "by": "played run"},
             "counts": {c: int((y == i).sum()) for i, c in enumerate(CAUSES)},
             "sklearn": sklearn.__version__, "learner": type(learner).__name__,
+            **({"generated": stats, "generated_unfamiliar": unseen_stats, "generation": generation_source(simulator)}
+               if stats else {}),
             "calibration": {"alphas": [round(float(a), 6) for a in cal_alphas],
                             "labels": [int(v) for v in y[fit_end:calibrate_end]]},
             "test": {"p_values": [[round(float(p), 6) for p in row] for row in test_p],
@@ -512,23 +557,33 @@ def train(incidents=DEFAULT_INCIDENTS, seed=0, out=DEFAULT_DIR, log=None):
     return {key: value for key, value in card.items() if key not in ("calibration", "test")}
 
 
-def _retrain(directory, why):
+def _simulator_option(simulator):
+    return f"--simulator {simulator or 'legacy'} "
+
+
+def _retrain(directory, why, simulator=None):
     return ModelMissing(f"The likely-causes model in {directory} {why}; run: python -m embodiq train-likely-causes "
-                        f"--out {directory}")
+                        f"{_simulator_option(simulator)}--out {directory}")
 
 
 class LikelyCauses:
     """A trained model, loaded. `name(history, source)` gives the likely causes of one timeout, after the
     unfamiliar-pattern check."""
 
-    def __init__(self, directory, confidence_level=DEFAULT_CONFIDENCE_LEVEL):
+    def __init__(self, directory, confidence_level=DEFAULT_CONFIDENCE_LEVEL, simulator=None):
+        """`simulator`: the simulated cell the caller runs; a model trained on another cell's incidents is refused
+        (ModelMissing), so the physics demo never names causes learnt from the legacy cell (P26)."""
         import numpy as np
         import sklearn
         directory = Path(directory)
         if not (directory / "model.json").is_file() or not (directory / "model.pkl").is_file():
             raise ModelMissing(f"No likely-causes model in {directory}; run: python -m embodiq train-likely-causes "
-                               f"--out {directory}")
+                               f"{_simulator_option(simulator)}--out {directory}")
         card = json.loads((directory / "model.json").read_text())
+        trained_on = card.get("simulator", "legacy")
+        if simulator is not None and trained_on != simulator:
+            raise _retrain(directory, f"learnt from the {trained_on} cell's incidents, not the {simulator} cell's",
+                           simulator)
         if card.get("sklearn") != sklearn.__version__:
             raise _retrain(directory, f"was trained with scikit-learn {card.get('sklearn')}, not "
                                       f"{sklearn.__version__}")

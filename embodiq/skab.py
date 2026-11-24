@@ -20,7 +20,7 @@ evidence store. `summarise` reports the results per onset profile and on the lea
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .datasets import Channel, DatasetMissing, Download, Sample, setup_command
+from .datasets import Adapter, Channel, DatasetMissing, Download, Sample, setup_command
 
 NAME = "skab"
 TITLE = "SKAB · Skoltech Anomaly Benchmark v0.9 (water circulation loop test rig)"
@@ -90,18 +90,17 @@ def _time(text):
     return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
 
 
-class Experiment:
+class Experiment(Adapter):
     """One SKAB file as one run of the data contract: its own split, samples and recorded faults."""
     name, title = NAME, TITLE  # the evidence source: the same rig in every experiment
     channels = CHANNELS
     condition, gate = "line_speed", None  # no operating condition or running state: one band per channel
-    rig = "a water-loop test rig"
+    system = "a water-loop test rig (not a pneumatic cell)"
     bands_title = "Healthy bands · median ± 3·MAD, one band per channel"
 
     def __init__(self, experiment, path):
         self.experiment, self.path = experiment, Path(path)
-        self.slug = experiment.replace("/", "-")
-        self.run_label = f"{NAME} {experiment}"
+        self._slug, self._run_label = experiment.replace("/", "-"), f"{NAME} {experiment}"
         self.kind, self.where, self.onset, self.stated = EXPERIMENTS[experiment]
         lines = self.path.read_text().splitlines()
         header = lines[0].split(";")
@@ -122,6 +121,14 @@ class Experiment:
             raise ValueError(f"SKAB file {self.path} has {len(self.times)} rows; the split needs more than "
                              f"{TRAIN_ROWS}")
         self.scored = {"kind": self.kind, "channels": list(CHANNELS)}
+
+    @property
+    def slug(self):
+        return self._slug
+
+    @property
+    def run_label(self):
+        return self._run_label
 
     def _rows(self, part):
         return range(0, TRAIN_ROWS) if part == "train" else range(TRAIN_ROWS, len(self.times))
@@ -185,14 +192,15 @@ class Experiment:
         return sorted(faults, key=lambda f: (f["began_at"], f["id"]))
 
 
-class SKAB:
+class SKAB(Adapter):
     name = NAME
     title = TITLE
     licence = DOWNLOAD.licence
     citation = ("I. D. Katser, V. O. Kozitsin, \"Skoltech Anomaly Benchmark (SKAB)\", Kaggle 2020, "
                 f"doi:10.34740/KAGGLE/DSV/1693952; data from {REPOSITORY} at commit {COMMIT}")
     channels = CHANNELS
-    rig = Experiment.rig
+    system = Experiment.system
+    bands_title = Experiment.bands_title
     assumed = (
         "The files state no time zone; their datetimes are read as UTC.",
         "Rows are replayed as the files state them, about one a second (measured from the timestamps; 1-247 s "
@@ -241,7 +249,7 @@ def summary_lines(views):
         for method, r in profile["methods"].items():
             delay = f"{r['delay_seconds']:g} s after it began" if r["delay_seconds"] is not None else "no delay"
             lines.append(f"{onset} onset ({profile['experiment']}, {profile['kind']}, N = 1) · {method}: "
-                         f"{r['result']}, {delay}, first on {r['channel']}, {r['false_alarms']} false alarms in "
+                         f"{r['result']}, {delay}, first on {r['channel']}, {r['false_positives']} false positives in "
                          f"{r['healthy_seconds']} healthy s")
     board = views["leaderboard"]
     for method, row in board["ours"].items():
@@ -361,14 +369,14 @@ def leaderboard(results, methods):
 def _result(result, method):
     from .multi_seed import METHODS
     section = result["sections"][method]
-    measures = {m["label"]: m["value"] for m in section["measures"]}
+    counts = section["counts"]
     fault = _point_fault(result)
     row = next((r for r in section["rows"] if fault and r["fault"] == fault["id"]), None)
     return {"role": METHODS[method]["role"], "baseline": METHODS[method]["baseline"],
-            "result": row["result"] if row else None, "delay_seconds": row["delay_seconds"] if row else None,
-            "channel": row["deviation_signal"] if row else None, "false_alarms": measures["False deviations"],
-            "healthy_seconds": round(measures["Healthy hours"] * 3600),
-            "deviation_channels": measures["Deviation channels"],
+            "result": row["result"] if row else None, "outcome": row["outcome"] if row else None,
+            "delay_seconds": row["delay_seconds"] if row else None,
+            "channel": row["deviation_signal"] if row else None, "false_positives": counts["false"],
+            "healthy_seconds": round(counts["healthy_hours"] * 3600), "deviation_channels": counts["channels"],
             **{k: v for k, v in _binary(list(_marks(result, result["deviations"][method]))).items()
                if k in ("f1", "far_percent", "mar_percent")}}
 
@@ -390,7 +398,7 @@ def by_onset(results, methods):
 
 
 def by_onset_class(results, methods):
-    """sudden / gradual (assumed grouping) -> per method: hits of N, delays (median and range), false alarms."""
+    """sudden / gradual (assumed grouping) -> per method: hits of N, delays (median and range), false positives."""
     from .multi_seed import spread
     groups = {}
     for result in results:
@@ -405,7 +413,7 @@ def by_onset_class(results, methods):
             mine = [_result(r, method) for r in members if method in r["sections"]]
             if mine:
                 out[group]["methods"][method] = {
-                    "hits": sum(r["result"] == "Hit" for r in mine), "of": len(mine),
-                    "delay_seconds": spread([r["delay_seconds"] for r in mine if r["result"] == "Hit"]),
-                    "false_alarms": sum(r["false_alarms"] for r in mine)}
+                    "hits": sum(r["outcome"] == "hit" for r in mine), "of": len(mine),
+                    "delay_seconds": spread([r["delay_seconds"] for r in mine if r["outcome"] == "hit"]),
+                    "false_positives": sum(r["false_positives"] for r in mine)}
     return out

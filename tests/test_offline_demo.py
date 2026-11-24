@@ -97,7 +97,7 @@ from embodiq import packaging_demo
 from test_early_warning import FakeForecaster
 from test_tspulse import HEALTH
 
-def health_model():
+def health_model(simulator=None):
     print("TSPulse health score on: fake scorer (tests), at its seam.", flush=True)
     return HEALTH
 
@@ -138,7 +138,7 @@ def test_the_packaging_full_story_runs_every_model_layer_with_outbound_network_b
         if body['max_tokens'] == 1:
             return 200, completion({'content': 'OK'})
         return 200, completion({'content': json.dumps(worded(json.loads(body['messages'][-1]['content'])))})
-    argv = ['demo', '--packaging', '--run-seconds', '30', '--duration', '8', '--likely-causes-model', model_dir,
+    argv = ['demo', '--packaging', '--simulator', 'legacy', '--run-seconds', '30', '--duration', '8', '--likely-causes-model', model_dir,
             '--live-investigation']
     with provider(respond) as (config, requests):
         environment, log = offline(tmp_path, config)

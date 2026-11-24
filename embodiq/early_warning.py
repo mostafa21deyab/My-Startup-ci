@@ -51,8 +51,17 @@ NEAR_HOURS = 4  # the nearer horizon a chance is also stated for
 TREND_HOURS = 4
 MIN_POINTS = 10  # grid steps since the last restart before either method forecasts
 CONTEXT = 512  # most recent grid steps given to the forecaster
-DEFAULT_THRESHOLD = 0.5
+DEFAULT_THRESHOLD = 0.5  # the cause-table gate's Chronos chance (today's gate, kept only as the comparison)
 LEVELS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
+STEPS = round(HORIZON_HOURS / STEP_HOURS)
+# The signal-only gate (owner Q7, review S1): its settings, the same as the benchmark's fair setup.
+BUDGET_PER_HOUR = 1 / 40  # false warnings per healthy hour: research note "Early-warning gate and model fairness",
+#                           recommendation 4 (an example budget; no standard sets one for maintenance warnings)
+OPEN_AFTER = 2  # checks in a row at or above the level before a warning opens (Q7)
+CHRONOS_MIN_POINTS = 16  # one Chronos input patch (3.2 h): no Chronos forecast before it (K2)
+PATHS = 200  # bootstrapped residual paths of the straight line
+VALIDATION_SEEDS = (401, 402, 403, 404, 405)  # held-out healthy seeds the level is tuned on (the fair setup's)
+GATES = ("signal-only", "cause-table")
 REPO = "amazon/chronos-bolt-tiny"
 REVISION = "a0e552de83495b5c28c14c71c374f3e33280b340"
 FILES = {"config.json": (1120, "278f0086733031635fb1c861cb01c1bad6477420c7fcb19381a2993e335785e0"),
@@ -110,7 +119,7 @@ class ChronosForecaster:
         self.torch = torch
         self.pipeline = BaseChronosPipeline.from_pretrained(str(directory), device_map="cpu")
         self.id, self.version = weights.repo, weights.version
-        self.title, self.size = f"Chronos-Bolt {size}", size
+        self.title, self.size, self.pinned = f"Chronos-Bolt {size}", size, True
 
     def forecast(self, context, steps):
         return self.forecast_batch([context], steps)[0]
@@ -140,6 +149,7 @@ class Chronos2Forecaster:
         self.torch = torch
         self.pipeline = BaseChronosPipeline.from_pretrained(str(directory), device_map="cpu")
         self.id, self.version, self.title, self.size = CHRONOS_2.repo, CHRONOS_2.version, "Chronos-2", "2"
+        self.pinned = True
 
     def forecast(self, context, steps, covariates=None):
         return self.forecast_batch([context], steps, [covariates])[0]
@@ -157,6 +167,22 @@ class Chronos2Forecaster:
             quantiles, _ = self.pipeline.predict_quantiles(inputs, prediction_length=steps,
                                                            quantile_levels=list(LEVELS))
         return [q[0].tolist() for q in quantiles]
+
+
+def check_levels(levels, forecaster):
+    """The signal-only gate's levels: {"trend": chance, "chronos": chance (with a forecaster)}, each from the
+    false-warning budget on held-out healthy runs (`tuned_levels`); a level above 1 opens nothing."""
+    needed = ("trend", "chronos") if forecaster is not None else ("trend",)
+    if not isinstance(levels, dict) or any(type(levels.get(m)) not in (int, float) for m in needed):
+        raise ValueError("The signal-only early-warning gate needs its levels {" + ", ".join(needed) + "}, each "
+                         "tuned to the false-warning budget on held-out healthy runs (early_warning.tuned_levels)")
+    return {m: float(levels[m]) for m in needed}
+
+
+def _rng(source, observation_id):
+    """The straight line's bootstrap draws for one assessment: the same every time it is assessed (repeatable)."""
+    import numpy as np
+    return np.random.default_rng(int(hashlib.sha256(f"{source}:{observation_id}".encode()).hexdigest()[:8], 16))
 
 
 def check_threshold(value):
@@ -194,28 +220,75 @@ def exceedance(quantiles, limit):
     return 1 - LEVELS[-1]
 
 
+def line_paths(t, v, limit, rng, paths=PATHS, steps=STEPS, step_hours=STEP_HOURS, window_hours=TREND_HOURS):
+    """The straight line with bootstrapped residuals: a Theil-Sen line through the last `window_hours` of (t, v)
+    (machine hours, values; numpy arrays, oldest first), carried `steps` ahead with its own residuals drawn at random
+    `paths` times. Returns (the share of paths that reach `limit` at ANY step: a true path probability under this
+    model, the deciles per step), or None with fewer than MIN_POINTS points in the window. The one implementation
+    the dashboard's gate and the benchmark's fair setup share."""
+    import numpy as np
+    recent = t >= t[-1] - window_hours - 1e-9
+    if recent.sum() < MIN_POINTS:
+        return None
+    rt, rv = t[recent], v[recent]
+    i, j = np.triu_indices(len(rt), 1)
+    ok = rt[j] > rt[i]
+    b = float(np.median((rv[j] - rv[i])[ok] / (rt[j] - rt[i])[ok]))
+    a = float(np.median(rv - b * rt))
+    line = a + b * (t[-1] + step_hours * np.arange(1, steps + 1))
+    drawn = line + rng.choice(rv - (a + b * rt), (paths, steps))
+    return float(np.mean((drawn >= limit).any(axis=1))), np.quantile(drawn, LEVELS, axis=0).T
+
+
+def step_chances(forecast, limit):
+    """Per forecast step, the chance it is above `limit`, read off its quantiles (clamped to 10-90 %)."""
+    return [exceedance(row, limit) for row in forecast]
+
+
+def path_bounds(chances):
+    """Bounds of the chance of reaching the limit at ANY step, from per-step chances alone (K1, review S2). Quantile
+    forecasts (Chronos-Bolt, Chronos-2) give each step's distribution, never how steps move together, so the path
+    chance is not computable from them: it lies between the largest single-step chance (steps move together) and
+    1 − Π(1 − p) (steps independent). Returns (lower, upper)."""
+    lower, stay = 0.0, 1.0
+    for p in chances:
+        lower, stay = max(lower, p), stay * (1 - p)
+    return lower, 1 - stay
+
+
 def _first(forecast, level, limit, step_hours):
     index = LEVELS.index(level)
     return next((round((k + 1) * step_hours, 6) for k, row in enumerate(forecast) if row[index] >= limit), None)
 
 
 def assess(points, limit=TIMEOUT_MS, forecaster=None, *, step_hours=STEP_HOURS, horizon_hours=HORIZON_HOURS,
-           threshold=DEFAULT_THRESHOLD):
-    """Both methods on one series of (machine hours, value) on the step grid, oldest first."""
+           threshold=DEFAULT_THRESHOLD, rng=None, chronos_min_points=MIN_POINTS):
+    """Both methods on one series of (machine hours, value) on the step grid, oldest first. `warn` is the
+    cause-table gate's (the straight line's estimate within the horizon; Chronos's largest single-step chance at
+    `threshold`). With `rng`, the straight line's path chance (`line_paths`) is given too ("chance"), which the
+    signal-only gate compares with its level. Chronos's chance has its bounds ("chance" lower, "chance_upper")."""
+    import numpy as np
     hours = trend_hours(points, limit)
     result = {"trend": {"hours": None if hours is None else round(hours, 3),
-                        "warn": hours is not None and hours <= horizon_hours},
+                        "warn": hours is not None and hours <= horizon_hours, "chance": None},
               "chronos": None}
-    if forecaster is None or len(points) < MIN_POINTS:
+    if rng is not None and points:
+        t, v = np.array([p[0] for p in points], dtype=float), np.array([p[1] for p in points], dtype=float)
+        paths = line_paths(t, v, limit, rng, steps=round(horizon_hours / step_hours), step_hours=step_hours)
+        result["trend"]["chance"] = None if paths is None else round(paths[0], 4)
+    if forecaster is None or len(points) < chronos_min_points:
         return result
     steps = round(horizon_hours / step_hours)
     forecast = forecaster.forecast([v for _, v in points[-CONTEXT:]], steps)
-    within = lambda h: max(exceedance(row, limit) for row in forecast[:max(1, round(h / step_hours))])
-    chance = {str(NEAR_HOURS): round(within(NEAR_HOURS), 4), str(horizon_hours): round(within(horizon_hours), 4)}
+    per_step = step_chances(forecast, limit)
+    within = lambda h: path_bounds(per_step[:max(1, round(h / step_hours))])  # noqa: E731
+    bounds = {str(h): within(h) for h in (NEAR_HOURS, horizon_hours)}
+    chance = {h: round(low, 4) for h, (low, _) in bounds.items()}
     result["chronos"] = {"median_hours": _first(forecast, 0.5, limit, step_hours),
                          "range_hours": [_first(forecast, 0.9, limit, step_hours),
                                          _first(forecast, 0.1, limit, step_hours)],
-                         "chance": chance, "warn": chance[str(horizon_hours)] >= threshold - 1e-9}
+                         "chance": chance, "chance_upper": {h: round(high, 4) for h, (_, high) in bounds.items()},
+                         "warn": chance[str(horizon_hours)] >= threshold - 1e-9}
     return result
 
 
@@ -275,16 +348,28 @@ class Watcher:
     One `step` runs the models over its batch with no lock held, then writes it in one transaction: warnings and
     the cursor move together.
 
-    `forecaster`: the Chronos seam, or None for the straight-line trend alone. `threshold`: the chance within the
-    horizon a Chronos warning needs. `likely_causes`: a likely-causes model (`name(history, source)`) to name the
-    likely cause of a warning; a warning whose named causes are all sudden or random, or whose pattern is unfamiliar,
-    is not shown. `sop`:
-    `sop(cause letter, station) -> {id, version, title} | None`, the approved SOP to plan for a likely cause."""
+    `forecaster`: the Chronos seam, or None for the straight-line trend alone. `gate` (owner Q7, review S1):
+    - "signal-only" (the dashboard's): a method warns when its chance of reaching the limit at ANY step within the
+      horizon reaches its level, `OPEN_AFTER` checks in a row. The straight line's chance is its bootstrapped
+      residual paths' (`line_paths`); Chronos's the lower bound from its quantiles (`path_bounds`), never before
+      `CHRONOS_MIN_POINTS`. `levels` {"trend", "chronos"}: each set from the false-warning budget on held-out
+      healthy runs (`tuned_levels`). Likely causes are named as context only: they never hide a warning.
+    - "cause-table" (today's gate before #62, kept only as the benchmark's comparison): the straight line's estimate
+      within the horizon, or Chronos's largest single-step chance at `threshold`, one check to open; a warning whose
+      named causes are all sudden or random, or whose pattern is unfamiliar, is not shown.
+    `likely_causes`: a likely-causes model (`name(history, source)`). `sop`: `sop(cause letter, station) -> {id,
+    version, title} | None`, the approved SOP to plan for a likely cause. `on_assess(source, method, chance,
+    received_at)`: called with every signal-only chance (the level tuning reads them)."""
 
     def __init__(self, evidence_path, inference_path, forecaster=None, threshold=DEFAULT_THRESHOLD,
-                 likely_causes=None, sop=None, series=None, trace=None):
+                 likely_causes=None, sop=None, series=None, trace=None, gate="signal-only", levels=None,
+                 on_assess=None):
         from .inferences import InferenceStore
         from .likely_causes import SOURCES
+        if gate not in GATES:
+            raise ValueError(f"Unknown early-warning gate {gate!r}; one of {', '.join(GATES)}")
+        self.gate, self.on_assess = gate, on_assess
+        self.levels = check_levels(levels, forecaster) if gate == "signal-only" else None
         self.evidence_path, self.forecaster, self.threshold = evidence_path, forecaster, check_threshold(threshold)
         self.series = series or Series()
         self.likely_causes, self.sop, self.db = likely_causes, sop, None
@@ -296,17 +381,23 @@ class Watcher:
         params = {"signal": self.series.signal, "limit": self.series.limit, "step_hours": STEP_HOURS,
                   "horizon_hours": HORIZON_HOURS, "near_hours": NEAR_HOURS, "min_points": MIN_POINTS,
                   "misses": MISSES} | self.series.extra()
-        trend = params | {"method": "Theil-Sen", "window_hours": TREND_HOURS}
+        if gate == "signal-only":  # the cause-table gate keeps its model versions as they were
+            params |= {"gate": gate, "open_after": OPEN_AFTER, "paths": PATHS, "budget_per_hour": BUDGET_PER_HOUR}
+        trend = params | {"method": "Theil-Sen", "window_hours": TREND_HOURS} | (
+            {"level": self.levels["trend"]} if self.levels else {})
         self.models = {"trend": (TREND_ID, _version(trend))}
         self.store = InferenceStore(inference_path)
         self.store.register_model(*self.models["trend"], KIND, TREND_TITLE, trend)
         if forecaster:
             chronos = params | {"forecaster": {"id": forecaster.id, "version": forecaster.version},
-                                "context": CONTEXT, "levels": list(LEVELS), "threshold": self.threshold}
+                                "context": CONTEXT, "levels": list(LEVELS)} | (
+                {"level": self.levels["chronos"], "min_points": CHRONOS_MIN_POINTS} if self.levels else
+                {"threshold": self.threshold})
             self.models["chronos"] = (forecaster.id, _version(chronos))
             self.store.register_model(*self.models["chronos"], KIND, f"{forecaster.title} · quantile forecast",
                                       chronos)
-        self.version = _version({"models": self.models, "named": likely_causes is not None})
+        self.version = _version({"models": self.models, "named": likely_causes is not None} | (
+            {"gate": gate} if gate != "cause-table" else {}))
 
     def close(self):
         self.store.close()
@@ -321,6 +412,7 @@ class Watcher:
         cursor, state = self.store.consumer(CONSUMER)
         if state.get("version") != self.version:
             cursor, state = 0, {"version": self.version, "machines": {}, "threshold": self.threshold,
+                                "gate": self.gate, "levels": self.levels,
                                 "forecaster": self.forecaster and {"id": self.forecaster.id,
                                                                    "title": self.forecaster.title}}
         with closing(connect_readonly(self.evidence_path)) as db:
@@ -437,43 +529,70 @@ class Watcher:
             return
         sign = -1 if spec.below else 1  # falling to the limit: the negated series rising to it
         series = [(p[0] - complete[0][0], sign * p[1]) for p in complete]
-        result = self._model(("assess", source, pending["last"][0]),
-                             lambda: assess(series, sign * spec.limit, self.forecaster, threshold=self.threshold))
-        warns = {"trend": result["trend"]["warn"], "chronos": bool(result["chronos"] and result["chronos"]["warn"])}
+        signal_only = self.gate == "signal-only"
+        result = self._model(("assess", source, pending["last"][0]), lambda: assess(
+            series, sign * spec.limit, self.forecaster, threshold=self.threshold,
+            rng=_rng(source, pending["last"][0]) if signal_only else None,
+            chronos_min_points=CHRONOS_MIN_POINTS if signal_only else MIN_POINTS))
+        if signal_only:
+            chances = {"trend": result["trend"]["chance"],
+                       "chronos": result["chronos"] and result["chronos"]["chance"][str(HORIZON_HOURS)]}
+            if self.on_assess and self.sink is self.store:
+                for method, chance in chances.items():
+                    if method in self.models:
+                        self.on_assess(source, method, chance, pending["first"][1])
+            warns = {m: c is not None and c >= self.levels[m] for m, c in chances.items() if m in self.levels}
+            warns.setdefault("chronos", False)
+        else:
+            warns = {"trend": result["trend"]["warn"],
+                     "chronos": bool(result["chronos"] and result["chronos"]["warn"])}
         tracks = machine["tracks"]
         if any(warns.values()) and self.likely_causes is not None:
             if not any(track["open"] is not None for track in tracks.values()):
                 machine["causes"], machine["unfamiliar"] = self._model(
                     ("causes", source, pending["last"][0]), self._likely_causes, source, pending["last"][0])
-            if machine.get("unfamiliar") or machine["causes"] and not any(gradual(c["cause"])
-                                                                          for c in machine["causes"]):
-                # Unfamiliar (no known cause fits) or a sudden or random cause: no gradual known cause, so no
-                # advance warning is possible.
+            if not signal_only and (machine.get("unfamiliar") or machine["causes"] and not any(
+                    gradual(c["cause"]) for c in machine["causes"])):
+                # The cause-table gate only: unfamiliar (no known cause fits) or a sudden or random cause, so no
+                # gradual known cause: it hides the warning. The signal-only gate shows the causes as context.
                 warns = dict.fromkeys(warns, False)
         causes = machine["causes"]
-        named = next((c for c in causes or () if gradual(c["cause"])), None)
+        named = next((c for c in causes or () if signal_only or gradual(c["cause"])), None)
         payload = {"signal": spec.signal, "unit": spec.unit, "limit": spec.limit, "value": machine["stroke"],
                    "line_speed": machine["speed"], "machine_at": pending["key"],
                    "horizon_hours": HORIZON_HOURS, "near_hours": NEAR_HOURS, "threshold": self.threshold,
+                   "gate": self.gate, "levels": self.levels, "trend_chance": result["trend"]["chance"],
                    "trend_hours": result["trend"]["hours"], "trend_window_hours": TREND_HOURS,
                    "chronos": result["chronos"] and {k: result["chronos"][k] for k in
-                                                     ("median_hours", "range_hours", "chance")},
+                                                     ("median_hours", "range_hours", "chance", "chance_upper")},
                    "forecaster": self.forecaster.title if self.forecaster else None,
                    "likely_causes": causes,
                    "sop": self.sop(named["cause"], named["station"]) if named and self.sop else None,
                    "last_observation_id": pending["last"][0]}
         window = [p for p in complete if p[0] >= t - TREND_HOURS - 1e-9] or complete[-1:]
+        need = OPEN_AFTER if signal_only else 1
         for method, model in self.models.items():
             track = tracks.setdefault(method, {"open": None, "misses": 0, "payload": None})
             if warns[method]:
                 track["misses"] = 0
                 if track["open"] is None:
+                    track.setdefault("streak", [])
+                    track["streak"].append([pending["key"], pending["first"][1]])
+                    if len(track["streak"]) < need:
+                        continue  # not yet `need` checks in a row at the level
+                    began = track.pop("streak")[0]
+                    # It starts at its first check at the level and counts (lead, scoring) from the `need`-th, when
+                    # it could first be shown (declared).
                     track["first_machine_at"] = pending["key"]
+                    track["declared_at"] = pending["first"][1] if need > 1 else None
                     track["open"] = self.sink.open(KIND, model, source, pending["endpoint"], spec.signal,
-                                                    pending["first"][1], window[0][2], payload)
-                track["payload"] = payload | {"method": method, "first_machine_at": track["first_machine_at"]}
+                                                    began[1], window[0][2], payload)
+                track["payload"] = payload | {"method": method, "first_machine_at": track["first_machine_at"]} | (
+                    {"declared_at": track["declared_at"]} if track.get("declared_at") else {})
                 self.sink.update(track["open"], pending["last"][0], track["payload"])
-            elif track["open"] is not None:
+            elif track["open"] is None:
+                track.pop("streak", None)  # the run of checks at the level broke
+            else:
                 track["misses"] += 1
                 if track["misses"] == 1:
                     track["first_miss"] = pending["first"][1]
@@ -490,6 +609,117 @@ class Watcher:
             return None, False
         named = self.likely_causes.name(history, source)
         return named["causes"], bool((named.get("unfamiliar") or {}).get("flag"))
+
+
+def check_budget(value):
+    """The false-warning budget the signal-only gate's levels are tuned to: warnings per healthy hour, above 0 and
+    at most 1 (default `BUDGET_PER_HOUR`, 1 per 40 h)."""
+    if type(value) not in (int, float) or not 0 < value <= 1:
+        raise ValueError("Early-warning budget must be false warnings per healthy hour, above 0 and at most 1, such "
+                         "as 0.025 (1 per 40 h)")
+    return float(value)
+
+
+def tune_levels(runs, forecaster=None, series=None, budget=BUDGET_PER_HOUR):
+    """The signal-only gate's levels from held-out healthy runs (owner Q7, review S1): per method, the smallest
+    chance whose warnings (`OPEN_AFTER` checks in a row at it, closed after `MISSES` below) stay within
+    `budget` (default `BUDGET_PER_HOUR`) × the runs' healthy hours, a warning held open counting again every horizon (the fair setup's
+    `tune`). `runs`: [(evidence path, machine hours, compression: machine seconds per replay second)], every report
+    healthy. Returns {method: level} and the tuning ("tuning": {method: what `tune` found})."""
+    from collections import defaultdict
+    import tempfile
+    import numpy as np
+    from . import fair_setup
+    from .store import instant
+    tracks, hours = defaultdict(list), 0.0
+    for evidence, machine_hours, compression in runs:
+        seen, segment = defaultdict(lambda: defaultdict(list)), defaultdict(int)
+
+        def note(source, method, chance, received):
+            seen[method][source].append((-np.inf if chance is None else chance, segment[source], received))
+
+        def restart(source, points, pending):
+            if points is None:
+                segment[source] += 1
+        with tempfile.TemporaryDirectory() as scratch:
+            watcher = Watcher(evidence, Path(scratch) / "inferences.sqlite", forecaster, series=series,
+                              levels={"trend": np.inf, "chronos": np.inf}, on_assess=note, trace=restart)
+            try:
+                while watcher.step(limit=5000):
+                    pass
+            finally:
+                watcher.close()
+        hours += machine_hours
+        for method, by_source in seen.items():
+            for items in by_source.values():
+                tracks[method].append({"score": np.array([c for c, _, _ in items], dtype=float),
+                                       "segment": np.array([s for _, s, _ in items], dtype=int),
+                                       "when": [instant(r) for _, _, r in items], "compression": compression})
+    tuning = {}
+    for method, found in tracks.items():
+        try:
+            tuning[method] = fair_setup.tune(found, lambda t: np.ones(len(t["score"]), dtype=bool), hours,
+                                             OPEN_AFTER, MISSES, rate=check_budget(budget))
+        except fair_setup.NotTuned as reason:  # no chance at all on healthy time: nothing to tune on, said so
+            raise ValueError(f"The early-warning level of {method} cannot be tuned: {reason}") from None
+    return {method: t["value"] for method, t in tuning.items()} | {"tuning": tuning}
+
+
+LEVELS_FILE = "early-warning-levels.json"
+LEVELS_DIR = ("EMBODIQ_EARLY_WARNING_DIR", "data/models/early-warning")
+
+
+def tuned_levels(cell, forecaster=None, seeds=VALIDATION_SEEDS, run_seconds=60, directory=None, log=None,
+                 budget=BUDGET_PER_HOUR):
+    """The signal-only gate's levels for the dashboard on simulator `cell`: tuned (`tune_levels`) on the healthy
+    scenario's held-out seeds `seeds` (the fair setup's validation seeds, disjoint from the fit, test and demo seeds),
+    replayed offline as collected. Cached by every input that changes them (the simulator, the forecaster's id and
+    version, seeds, run seconds, the gate's settings and the budget), like TSPulse's healthy limits; a forecaster
+    that is not a pinned model (a test fake) is tuned every time, never cached."""
+    from .fault_scenarios import load_scenario
+    from .model_files import default_dir
+    from .multi_seed import record
+    import tempfile
+    say = log or (lambda message: None)
+    key = _version({"cell": cell, "forecaster": forecaster and [forecaster.id, forecaster.version],
+                    "seeds": list(seeds), "run_seconds": run_seconds, "open_after": OPEN_AFTER, "misses": MISSES,
+                    "paths": PATHS, "budget": check_budget(budget), "min_points": [MIN_POINTS, CHRONOS_MIN_POINTS],
+                    "horizon": HORIZON_HOURS, "method": "tune-levels-1"})
+    path = Path(directory or default_dir(*LEVELS_DIR)) / LEVELS_FILE
+    cache = forecaster is None or getattr(forecaster, "pinned", False)
+    try:
+        cached = json.loads(path.read_text()) if cache else {}
+    except (OSError, ValueError):
+        cached = {}
+    if cached.get(key):
+        return cached[key]
+    healthy = load_scenario("healthy")
+    say(f"Early warning: tuning the signal-only levels to {budget:g} false warnings per healthy hour on {cell} "
+        f"healthy seeds {', '.join(map(str, seeds))}" + (f" (once; cached in {path})..." if cache else "..."))
+    with tempfile.TemporaryDirectory() as scratch:
+        runs = []
+        for seed in seeds:
+            paths = record(Path(scratch) / str(seed), healthy, seed, run_seconds, cell=cell)
+            runs.append((paths["evidence"], healthy["machine_hours"], healthy["machine_hours"] * 3600 / run_seconds))
+        levels = tune_levels(runs, forecaster, budget=budget)
+    levels["tuned_on"] = {"simulator": cell, "scenario": "healthy", "seeds": list(seeds), "run_seconds": run_seconds,
+                          "budget_per_healthy_hour": budget,
+                          "label": f"simulated ({cell} cell) healthy runs; a setting derived from the budget, not a "
+                                   "calibrated chance"}
+    if cache:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(cached | {key: levels}, indent=1, default=float))
+    return levels
+
+
+def levels_text(levels):
+    """The signal-only gate's levels as the demo says them: each a setting derived from the budget."""
+    shown = ", ".join(f"{m} {levels[m]:.3g}" for m in ("trend", "chronos") if m in levels)
+    on = levels["tuned_on"]
+    return (f"signal-only gate, levels {shown} (chance of a timeout at any point within {HORIZON_HOURS} h, "
+            f"{OPEN_AFTER} checks in a row), tuned to {on['budget_per_healthy_hour']:g} false warnings per healthy "
+            f"hour on {on['simulator']} healthy seeds {', '.join(map(str, on['seeds']))} (simulated; a setting, not a "
+            "calibrated chance)")
 
 
 def monitor(evidence_path, inference_path, options, interval=0.25):
@@ -521,11 +751,19 @@ def chance_text(chance):
 
 
 def _chances(chronos, horizon, near):
-    """What the Chronos chance is (K1, #73): the largest single-step chance of a timeout up to each horizon, read off
-    the quantiles, not the chance of one at any point within it (that is at least as large)."""
-    chance = chronos["chance"]
-    return (f"largest single-step chance within {near} h: {chance_text(chance[str(near)])}, within {horizon} h: "
-            f"{chance_text(chance[str(horizon)])} {NOT_CALIBRATED}")
+    """What the Chronos chance is (K1, #73, review S2). The cause-table gate's payloads hold the largest single-step
+    chance, shown as that. The signal-only gate's hold the bounds of the chance of a timeout at ANY point within
+    each horizon: its quantiles give each step's spread, never how the steps move together, so the path chance is
+    not computable from them, only bounded (`path_bounds`)."""
+    chance, upper = chronos["chance"], chronos.get("chance_upper")
+    if upper is None:
+        return (f"largest single-step chance within {near} h: {chance_text(chance[str(near)])}, within {horizon} h: "
+                f"{chance_text(chance[str(horizon)])} {NOT_CALIBRATED}")
+    def span(h):
+        low, high = chance_text(chance[str(h)]), chance_text(upper[str(h)])
+        return high if low == high else f"{low.removesuffix('%')}–{high}"
+    return (f"chance of a timeout at any point (bounds from its quantiles) within {near} h: {span(near)}, within "
+            f"{horizon} h: {span(horizon)} {NOT_CALIBRATED}")
 
 
 def _chronos_text(chronos, horizon, near):
@@ -538,11 +776,20 @@ def _chronos_text(chronos, horizon, near):
     return f"Chronos median {median_text} (10–90%: {low} to {high}), {_chances(chronos, horizon, near)}"
 
 
+def _line_chance(p):
+    """The straight line's path chance as shown (signal-only gate): its bootstrapped residual paths' share."""
+    chance = p.get("trend_chance")
+    return "" if chance is None else (f", chance of a timeout at any point within {p['horizon_hours']} h: "
+                                      f"{round(chance * 100)}% (bootstrapped residuals, not calibrated)")
+
+
 def method_label(warning):
     """One method's warning as shown on its own (an incident episode lists each): the straight line's estimate, or
     Chronos's, named a comparison and marked not calibrated."""
     p = warning["payload"]
     if warning["model"]["id"] == TREND_ID:
+        if p["trend_hours"] is None:  # the signal-only gate: the paths reach the limit, the line itself not yet
+            return f"Early warning · timeouts likely within {p['horizon_hours']} h on the straight-line trend"
         return f"Early warning · timeouts in ~{_h(p['trend_hours'])} h on the straight-line trend"
     chronos, horizon, near = p["chronos"], p["horizon_hours"], p["near_hours"]
     when = f"in ~{_h(chronos['median_hours'])} h" if chronos["median_hours"] is not None else f"within {horizon} h"
@@ -565,15 +812,18 @@ def warning_view(warnings):
     else:
         label = (f"Early warning · straight-line trend: {trend_text} (no warning) · Chronos forecast warns "
                  "(comparison, not calibrated)")
-    detail = (f"Straight-line trend over the last {p['trend_window_hours']} h: {trend_text} · beside it, for "
-              f"comparison: {_chronos_text(chronos, horizon, near)}")
+    detail = (f"Straight-line trend over the last {p['trend_window_hours']} h: {trend_text}{_line_chance(p)} · "
+              f"beside it, for comparison: {_chronos_text(chronos, horizon, near)}")
     cause = None
     if p["likely_causes"] is not None:
-        gradual_causes = [c for c in p["likely_causes"] if gradual(c["cause"])]
-        named = " or ".join(c["name"] for c in gradual_causes) or "not named"
         sop = p["sop"]
-        cause = (f"Likely cause: {named} · SOP to plan: " +
-                 (f"{sop['title']} v{sop['version']}" if sop else "none tagged for this cause yet"))
+        plan = " · SOP to plan: " + (f"{sop['title']} v{sop['version']}" if sop else "none tagged for this cause yet")
+        if p.get("gate") == "signal-only":  # context only: the causes never decided whether it warns (Q7)
+            named = " or ".join(c["name"] for c in p["likely_causes"]) or "none named (unfamiliar pattern)"
+            cause = f"Likely causes (context, not a confirmed cause): {named}" + plan
+        else:
+            named = " or ".join(c["name"] for c in p["likely_causes"] if gradual(c["cause"])) or "not named"
+            cause = f"Likely cause: {named}" + plan
     methods = [_method(w) for w in warnings]
     titles = " and ".join(w["model"].get("title") or w["model"]["id"] for w in warnings)
     return {"source": first["source"], "signal": p["signal"], "label": label, "detail": detail, "cause": cause,

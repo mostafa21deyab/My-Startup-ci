@@ -18,7 +18,7 @@ recorded fault, with its grades by cycle.
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .datasets import Channel, DatasetMissing, Download, Sample, setup_command
+from .datasets import Adapter, Channel, DatasetMissing, Download, Sample, setup_command
 
 NAME = "uci-hydraulic"
 CYCLE_SECONDS = 60
@@ -51,7 +51,7 @@ def at(cycle, second=0):
     return START + timedelta(seconds=(cycle - 1) * CYCLE_SECONDS + second)
 
 
-class UCIHydraulic:
+class UCIHydraulic(Adapter):
     name = NAME
     title = "UCI Hydraulic · condition monitoring of hydraulic systems (ZeMA test rig)"
     licence = DOWNLOAD.licence
@@ -76,6 +76,7 @@ class UCIHydraulic:
                      "more than any other channel (measured 2026-11-23)"}
 
     methods = ("healthy-bands", "tspulse")
+    bands_title = "Healthy bands · median ± 3·MAD per second of the cycle"
     system = "a hydraulic test rig (not a pneumatic cell)"
 
     def measured_rate(self):

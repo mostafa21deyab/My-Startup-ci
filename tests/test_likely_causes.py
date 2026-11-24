@@ -349,7 +349,7 @@ def test_the_scorecard_counts_listed_single_two_or_fewer_misses_and_unfamiliar_c
 
 
 def test_the_train_command_writes_a_model(tmp_path):
-    result = subprocess.run([sys.executable, "-m", "embodiq", "train-likely-causes", "--incidents", "300",
+    result = subprocess.run([sys.executable, "-m", "embodiq", "train-likely-causes", "--simulator", "legacy", "--incidents", "300",
                              "--out", str(tmp_path / "model")], capture_output=True, text=True, timeout=300)
     assert result.returncode == 0, result.stderr
     assert "confidence level" in result.stdout

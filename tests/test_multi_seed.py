@@ -38,7 +38,7 @@ def test_the_report_has_every_seed_and_the_median_and_spread_of_each_comparison(
             if fault["lead_hours"] is not None:
                 assert fault["first_report_lead_hours"] >= fault["lead_hours"]
         summary = streams["summary"]["deviations"][method]
-        assert summary["false_alarms_healthy"]["values"] == [healthy[method]["deviations"]]  # all false: no fault
+        assert summary["false_positives_healthy"]["values"] == [healthy[method]["deviations"]]  # all false: no fault
         assert summary["lead_hours"]["A1"]["values"] == [faults["A1"]["lead_hours"]]
     warnings = streams["summary"]["early_warning"]
     assert set(warnings) == {"trend", "chronos"} and set(warnings["trend"]["lead_hours"]) <= {"A1", "C1", "D1"}
@@ -57,3 +57,16 @@ def test_evaluate_seeds_is_a_command():
     result = subprocess.run([sys.executable, "-m", "embodiq", "evaluate-seeds", "--help"], capture_output=True,
                             text=True, timeout=60)
     assert result.returncode == 0 and "--story-seeds" in result.stdout and "--out" in result.stdout
+
+
+def test_a_stream_method_without_its_baseline_fails_the_benchmark_on_either_cell(tmp_path):
+    # Owner rule (always a baseline), review S6: the simulated streams enforce it as the dataset sections do.
+    import pytest
+    from embodiq.multi_seed import MissingBaseline, evaluate_streams
+    for cell in ("legacy", "physics"):
+        with pytest.raises(MissingBaseline, match="tspulse.*bands"):
+            evaluate_streams((47,), (45,), health=HEALTH, workdir=tmp_path / cell, cell=cell, methods=("tspulse",))
+        with pytest.raises(MissingBaseline, match="chronos.*trend"):
+            evaluate_streams((47,), (45,), forecaster=FakeForecaster(), workdir=tmp_path / cell, cell=cell,
+                             methods=("bands", "chronos"))
+        assert not (tmp_path / cell).exists()  # refused before any run was played

@@ -26,6 +26,7 @@ from statistics import median
 from . import inferences
 from .inferences import evaluated_up_to, read_inferences
 from .packaging import PALLETIZER, PNEUMATIC, STATIONS
+from .simulators import LABEL
 from .truth import read_run
 
 # Incident kinds that count as Embodiq showing a machine condition. Coverage episodes are about collection.
@@ -206,20 +207,20 @@ def baseline_section(model_id, section_id, title):
 
 def recorded_fault_section(truth, deviations, kind, section_id="recorded-faults", title=None, noun="deviation",
                            covered=None, early_hours=None):
-    """One alarm method (deviations, or early warnings with `noun` "early warning") against the recorded faults of
+    """One method (deviations, or early warnings with `noun` "early warning") against the recorded faults of
     one kind in a replayed public dataset (#66, #67), read after the run ended (`truth.read_run`). Times are the
-    replay clock's. An alarm counts from when it could be shown: a deviation when declared, a warning when opened.
+    replay clock's. A deviation or warning counts from when it could be shown: a deviation when declared, a warning when opened.
     - A fault's scored window runs from when it was out of spec (else when it began) to when it stopped the machine
       (else until it was repaired, or the run's end).
-    - Hit: an alarm inside the window; the delay is seconds from the window's start to the first one, the lead
+    - Hit: a deviation or warning inside the window; the delay is seconds from the window's start to the first one, the lead
       seconds from it to the stop (when the source states one).
     - Miss: none inside it. Not scored: a fault the time split cut (it began before this part, or went on after it),
       or, with `covered`, one with no observations in its window (the source was silent throughout).
-    - False alarm: outside every window. With `early_hours`, one in the hours before a window's start is also
-      counted on its own line (real wear may have been seen early); it stays a false alarm.
+    - False positive: outside every window. With `early_hours`, one in the hours before a window's start is also
+      counted on its own line (real wear may have been seen early); it stays a false positive.
     - Healthy hours: time with observations (`covered` (start, end) spans; default the whole run) outside every
       recorded fault of this kind (began to repaired or stop).
-    Recorded faults of other kinds (other components) are context: an alarm they cause counts as false here."""
+    Recorded faults of other kinds (other components) are context: a deviation or warning they cause counts as false here."""
     start = at(truth["machine_start"])
     end = start + timedelta(seconds=truth["run_seconds"])
     faults = [f for f in truth["recorded_faults"] if f["kind"] == kind]
@@ -235,10 +236,10 @@ def recorded_fault_section(truth, deviations, kind, section_id="recorded-faults"
         unseen = covered is not None and not any(a < ended and b > began for a, b in covered)
         scored = not (cut or unseen)
         stop = at(fault["stop_at"]) if fault.get("stop_at") else None
+        outcome = "not_scored_cut" if cut else "not_scored_unseen" if unseen else "hit" if first else "miss"
         rows.append({"fault": fault["id"], "where": fault["where"], "began_at": fault["began_at"],
-                     "repaired_at": fault["repaired_at"], "scored": scored,
-                     "result": "Not scored (cut by the split)" if cut else "Not scored (no observations in it)"
-                     if unseen else "Hit" if first else "Miss",
+                     "repaired_at": fault["repaired_at"], "scored": scored, "outcome": outcome,
+                     "result": RECORDED_RESULTS[outcome],
                      "deviation_at": first[0].isoformat() if first else None,
                      "deviation_signal": first[1]["subject"] if first else None,
                      "delay_seconds": round((first[0] - began).total_seconds(), 3) if first and scored else None})
@@ -251,20 +252,25 @@ def recorded_fault_section(truth, deviations, kind, section_id="recorded-faults"
                     for f_began, f_end in acted for a, b in spans)
     healthy_hours = round((observed - in_faults) / 3600, 4)
     plural = f"{noun}s"
-    measures = [measure("Recorded faults", len(rows)),
-                measure("Hits", sum(r["result"] == "Hit" for r in rows)),
-                measure("Misses", sum(r["result"] == "Miss" for r in rows)),
-                measure("Not scored (cut by the split)", sum(bool(f["params"].get("clipped")) for f in faults)),
-                measure(f"False {plural}", len(false)), measure("Healthy hours", healthy_hours, "h"),
-                measure(f"{noun.capitalize()} channels", sorted({d["subject"] for d in deviations}))]
+    early = None if early_hours is None else len(
+        [when for when, _ in false if any(began - timedelta(hours=early_hours) <= when < began
+                                          for _, began, _ in windows)])
+    # The same numbers as structured fields (review T7): callers pool these, never the display labels.
+    counts = {"recorded": len(rows), "hits": sum(r["outcome"] == "hit" for r in rows),
+              "misses": sum(r["outcome"] == "miss" for r in rows),
+              "not_scored_cut": sum(r["outcome"] == "not_scored_cut" for r in rows),
+              "not_scored_unseen": sum(r["outcome"] == "not_scored_unseen" for r in rows), "false": len(false),
+              "healthy_hours": healthy_hours, "false_before_out_of_spec": early,
+              "channels": sorted({d["subject"] for d in deviations})}
+    measures = [measure("Recorded faults", counts["recorded"]), measure("Hits", counts["hits"]),
+                measure("Misses", counts["misses"]), measure("Not scored (cut by the split)", counts["not_scored_cut"]),
+                measure(f"False {plural}", counts["false"]), measure("Healthy hours", healthy_hours, "h"),
+                measure(f"{noun.capitalize()} channels", counts["channels"])]
     if covered is not None:
-        measures.append(measure("Not scored (no observations in it)",
-                                sum(r["result"] == "Not scored (no observations in it)" for r in rows)))
+        measures.append(measure("Not scored (no observations in it)", counts["not_scored_unseen"]))
     if early_hours is not None:
-        early = [when for when, _ in false
-                 if any(began - timedelta(hours=early_hours) <= when < began for _, began, _ in windows)]
         measures.append(measure(f"False {plural} in the {early_hours:g} h before out of spec (real wear may have "
-                                "been seen early)", len(early)))
+                                "been seen early)", early))
     columns = [column("fault", "Recorded fault"), column("where", "Component"),
                column("began_at", "Began at", "time"), column("result", "Result"),
                column("deviation_signal", "Signal"), column("deviation_at", f"{noun.capitalize()} at", "time"),
@@ -275,7 +281,40 @@ def recorded_fault_section(truth, deviations, kind, section_id="recorded-faults"
             "note": f"Real analogue (a public dataset replayed from files), not a simulated cell and not a factory. "
                     f"A {noun} counts from when it could first be shown. Recorded faults of other kinds are context "
                     "only.",
-            "measures": measures, "columns": columns, "rows": rows}
+            "measures": measures, "columns": columns, "rows": rows, "counts": counts}
+
+
+def pool_recorded(sections):
+    """The measured part of one method's report row pooled over `recorded_fault_section`s (one per run), from their
+    structured counts: one rule for the dataset benchmark and the fair setup (review T6). Times in seconds; false
+    positives here are openings (the fair setup adds its renewal count beside them)."""
+    from .multi_seed import spread
+    from .unfamiliar import wilson
+    counts = [s["counts"] for s in sections]
+    scored = [r for s in sections for r in s["rows"] if r["scored"]]
+    hits, false = sum(c["hits"] for c in counts), sum(c["false"] for c in counts)
+    healthy = round(sum(c["healthy_hours"] for c in counts), 4)
+    row = {"time_unit": "s", "episodes": len(scored), "hits": hits, "misses": sum(c["misses"] for c in counts),
+           "hit_share_ci_95": wilson(hits, len(scored)),
+           "not_scored": sum(c["not_scored_cut"] + c["not_scored_unseen"] for c in counts),
+           "detection_delay": spread([r["delay_seconds"] for r in scored]),
+           "false_positives": false, "healthy_hours": healthy,
+           "false_positives_per_healthy_hour": round(false / healthy, 4) if healthy else None,
+           "channels_shown": sorted({c for x in counts for c in x["channels"]})}
+    if any("lead_seconds" in r for r in scored):
+        row["lead_to_stop"] = spread([r.get("lead_seconds") for r in scored])
+    early = [c["false_before_out_of_spec"] for c in counts if c["false_before_out_of_spec"] is not None]
+    if early:
+        row["false_positives_before_out_of_spec"] = sum(early)
+    return row
+
+
+RECORDED_RESULTS = {"hit": "Hit", "miss": "Miss", "not_scored_cut": "Not scored (cut by the split)",
+                    "not_scored_unseen": "Not scored (no observations in it)"}
+STOP_RESULTS = {"hit": "Hit", "miss": "Miss", "miss_sudden": "Miss (sudden: ② = ③, no window)",
+                "not_detectable": "Not detectable", "not_out_of_spec": "Not out of spec in the run",
+                "out_of_spec_no_stop": "Out of spec, no stop in the run"}
+SCORED_STOPS = ("hit", "miss", "miss_sudden")
 
 
 SPEED_BANDS = ("sudden (② = ③)", "under 8 h", "8 to 24 h", "over 24 h")
@@ -338,22 +377,22 @@ def stop_episode_section(truth, shown, kind, section_id="stop-episodes", title=N
         spec_h, stop_h = hours(fault["out_of_spec_at"]), hours(fault["stop_at"])
         row = {"fault": fault["id"], "kind": fault["kind"], "listed": params.get("listed"), "where": fault["where"],
                "onset": onset_type(fault), "speed_band": speed_band(spec_h, stop_h), "out_of_spec_hours": spec_h,
-               "stop_hours": stop_h, "result": None, "first_hours": None, "delay_hours": None, "lead_hours": None,
+               "stop_hours": stop_h, "outcome": None, "result": None, "first_hours": None, "delay_hours": None, "lead_hours": None,
                "shared": None, "would_show": params.get("would_show") if f["hidden"] else None}
         if f["hidden"]:
-            row["result"] = "Not detectable"
+            row["outcome"] = "not_detectable"
         elif f["spec"] is None:
-            row["result"] = "Not out of spec in the run"
+            row["outcome"] = "not_out_of_spec"
         elif f["stop"] is None:
-            row["result"] = "Out of spec, no stop in the run"
+            row["outcome"] = "out_of_spec_no_stop"
         else:
             mine = [item for item in when if inside(item, f, f["spec"], f["stop"])]
             credited.update(id(item[1]) for item in mine)
             if not mine:
-                row["result"] = "Miss (sudden: ② = ③, no window)" if f["spec"] >= f["stop"] else "Miss"
+                row["outcome"] = "miss_sudden" if f["spec"] >= f["stop"] else "miss"
             else:
                 first = mine[0]
-                row.update(result="Hit", first_hours=hours(first[1]["payload"].get("declared_at")
+                row.update(outcome="hit", first_hours=hours(first[1]["payload"].get("declared_at")
                                                            or first[1]["started_at"]),
                            delay_hours=round((first[0] - f["spec"]).total_seconds() * truth["compression"] / 3600,
                                              2),
@@ -361,50 +400,55 @@ def stop_episode_section(truth, shown, kind, section_id="stop-episodes", title=N
                                             2),
                            shared=any(inside(first, o, o["spec"], o["until"]) for o in faults
                                       if o is not f and o["spec"] and not o["hidden"]))
+        row["result"] = STOP_RESULTS[row["outcome"]]
         rows.append(row)
     false = [item for item in when if id(item[1]) not in credited]
     early = [item for item in false if any(inside(item, f, f["began"], f["spec"] or f["until"]) for f in faults
                                            if not f["hidden"])]
     lingering = [item for item in false if any(inside(item, f, f["spec"], f["until"]) for f in faults
                                                if f["spec"] and not f["stop"] and not f["hidden"])]
-    scored = [r for r in rows if r["result"] == "Hit" or (r["result"] or "").startswith("Miss")]
+    scored = [r for r in rows if r["outcome"] in SCORED_STOPS]
     groups = {}
     for key, order in (("speed_band", SPEED_BANDS), ("onset", ("wear from a starting age", "event at a set hour"))):
         groups[key] = {name: {"stops": sum(r[key] == name for r in scored),
-                              "hits": sum(r[key] == name and r["result"] == "Hit" for r in scored),
-                              "misses": sum(r[key] == name and r["result"] != "Hit" for r in scored)}
+                              "hits": sum(r[key] == name and r["outcome"] == "hit" for r in scored),
+                              "misses": sum(r[key] == name and r["outcome"] != "hit" for r in scored)}
                        for name in order if any(r[key] == name for r in scored)}
     leads = [r["lead_hours"] for r in scored if r["lead_hours"] is not None]
     plural = f"{noun}s"
+    counts = {"recorded": len(rows), "scored": len(scored), "hits": sum(r["outcome"] == "hit" for r in scored),
+              "misses": sum(r["outcome"] != "hit" for r in scored),
+              "misses_sudden": sum(r["outcome"] == "miss_sudden" for r in scored),
+              "hits_shared": sum(bool(r["shared"]) for r in scored), "shown": len(when), "false": len(false),
+              "false_before_out_of_spec": len(early), "false_while_out_of_spec_no_stop": len(lingering),
+              "out_of_spec_no_stop": sum(r["outcome"] == "out_of_spec_no_stop" for r in rows),
+              "not_detectable": sum(r["outcome"] == "not_detectable" for r in rows)}
     return {"id": section_id, "title": title or f"Recorded faults vs {plural} (② out of spec → ③ stop)",
             "note": f"Simulated physics cell, not a real machine. A {noun} counts from when it could first be shown, "
                     "on the sources the recorded fault acts on. Hit: inside ② out of spec → ③ stop (lead to ③). "
                     "Miss: a stop with none inside; a sudden fault (② = ③) is a miss with no lead possible. Every "
                     f"{noun} in no stop window is false, also one before a part's ② (real wear seen early). Not "
                     "detectable and out-of-spec-without-a-stop faults are counted apart, never scored.",
-            "measures": [measure("Recorded faults", len(rows)),
-                         measure("Stops scored (② out of spec → ③ stop)", len(scored)),
-                         measure("Hits", sum(r["result"] == "Hit" for r in scored)),
-                         measure("Misses", sum(r["result"] != "Hit" for r in scored)),
-                         measure("Misses · sudden (② = ③, no lead possible)",
-                                 sum(r["result"].startswith("Miss (sudden") for r in scored)),
-                         measure("Hits another recorded fault's time also holds",
-                                 sum(bool(r["shared"]) for r in scored)),
+            "measures": [measure("Recorded faults", counts["recorded"]),
+                         measure("Stops scored (② out of spec → ③ stop)", counts["scored"]),
+                         measure("Hits", counts["hits"]), measure("Misses", counts["misses"]),
+                         measure("Misses · sudden (② = ③, no lead possible)", counts["misses_sudden"]),
+                         measure("Hits another recorded fault's time also holds", counts["hits_shared"]),
                          measure("Median lead to the stop", round(median(leads), 2) if leads else None, "h"),
-                         measure(f"{plural.capitalize()}", len(when)), measure(f"False {plural}", len(false)),
-                         measure(f"False {plural} before ② out of spec (real wear seen early)", len(early)),
-                         measure(f"False {plural} while a part was out of spec, no stop following", len(lingering)),
-                         measure("Out of spec, no stop in the run",
-                                 sum(r["result"] == "Out of spec, no stop in the run" for r in rows)),
-                         measure("Not detectable with these sensors", sum(r["result"] == "Not detectable"
-                                                                          for r in rows))],
+                         measure(f"{plural.capitalize()}", counts["shown"]), measure(f"False {plural}", counts["false"]),
+                         measure(f"False {plural} before ② out of spec (real wear seen early)",
+                                 counts["false_before_out_of_spec"]),
+                         measure(f"False {plural} while a part was out of spec, no stop following",
+                                 counts["false_while_out_of_spec_no_stop"]),
+                         measure("Out of spec, no stop in the run", counts["out_of_spec_no_stop"]),
+                         measure("Not detectable with these sensors", counts["not_detectable"])],
             "columns": [column("fault", "Recorded fault"), column("kind", "Kind"), column("where", "Component"),
                         column("onset", "Onset"), column("speed_band", "② → ③ band"),
                         column("out_of_spec_hours", "② out of spec", "h"), column("stop_hours", "③ stop", "h"),
                         column("result", "Result"), column("first_hours", f"First {noun}", "h"),
                         column("lead_hours", "Lead to the stop", "h"), column("shared", "Shared credit"),
                         column("would_show", "Would show it")],
-            "rows": rows, "groups": groups}
+            "rows": rows, "groups": groups, "counts": counts}
 
 
 def likely_causes_section(run):
@@ -931,8 +975,8 @@ def render(card):
                  f"{' · ' + escape(run['title']) if run['title'] else ''}<br>Seed {run['seed']} · "
                  f"{run['machine_hours']:g} h of machine time in {run['run_seconds']:g} s · ended "
                  f"{escape(shown(run['ended_at'], 'time'))} · times in UTC</p>"
-                 "<p class=\"note\">Measured values only. Simulated packaging cell: experimental input, "
-                 "not evidence about a real machine.</p>"]
+                 f"<p class=\"note\">Measured values only. Simulated packaging cell ({escape(LABEL)}): "
+                 "experimental input, not evidence about a real machine.</p>"]
     for section in card["sections"]:
         parts.append(f"<section aria-labelledby=\"{escape(section['id'])}\">"
                      f"<h2 id=\"{escape(section['id'])}\">{escape(section['title'])}</h2><dl>")

@@ -439,6 +439,28 @@ events; not transferred).
 follow from each system's own consumption and storage volume. The cell's come from its physics, its 5.7 l/s
 compressor and its 270 L receiver (K1).
 
+**Why duty and unloaded decay are not transferred** (code review of #62, finding S8, 2026-11-24; the spec asked the
+MetroPT-3 training split to set them; owner decides):
+
+1. Duty (loaded share) = air the system uses ÷ what its compressor delivers. Both sides belong to the machine, not
+   to the air supply's character: the train's brakes, doors and suspension draw on a compressor sized for them; the
+   cell's two cylinders draw on a 5.7 l/s SX 3. The cell's duty (15.8-16.7 %) follows from its physics (strokes ×
+   air per stroke + leaks). To make it read 11.8 % we would have to change the cell's consumption or its compressor
+   to match a train: tuning the simulator to a number, not transferring a property. The only demand-free part of the
+   duty, the leak share at no demand (DOE load/unload test), is transferred (`network_leak` 4.7 %).
+2. Unloaded decay (bar/min) = (leak flow + use) × p_atm ÷ the system's air volume (ideal gas, DOE decay test). The
+   train's volume is not published, so its −0.075 bar/min cannot be turned into a flow, nor into a cell value,
+   without a guessed volume. The cell's own decay at no demand (whole-cell test, 0.059 bar/min) already follows
+   from its 270 L receiver, pipe volume and the transferred 4.7 % leak share. The sampled stream also cannot show it:
+   unloaded runs last 2-4 min, under one 0.2 h sample.
+3. A transfer rule that would be honest: none found. A dimensionless form (decay × volume ÷ delivery, or the
+   loaded/unloaded time ratio) needs the train's volume or reduces to the duty again.
+
+Options for the owner: (a) keep as is (recommended: values follow from the cell's physics, labelled "not
+transferred" beside the train's); (b) set the cell's demand so its duty reads 11.8 %, labelled "tuned to the train,
+not physical"; (c) assume a train volume (e.g. its reservoirs) and transfer the decay as a leak flow, labelled
+"assumed volume".
+
 **Not calibrated** (stay as the parameter table says, with why): unload pressure 7.5 bar (assumed, the SX 3 rating;
 the train's is its own compressor's), compressor delivery and receiver (claims, K1: the cell's parts), pipe volume,
 header set point, regulator droop, headroom and ripple (assumed: no regulator or strokes in the train data), station

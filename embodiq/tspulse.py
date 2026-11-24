@@ -169,6 +169,66 @@ class TSPulseScorer:
         return out
 
 
+# ---- The vendor anomaly pipeline's scores, run causally (the benchmark's fair setup, #72; review T5) -------------
+# Behind this interface: which heads TSPulse scores with, how they are smoothed, scaled and combined. Callers name
+# a variant only as an opaque key from AD_VARIANTS.
+AD_HEADS = MODES  # what `ad_scores` gives per window
+AD_VARIANTS = ("ensemble", *AD_HEADS)  # in the order a caller tries them (the vendor default first)
+
+
+def ad_head_scores(scorer, history, context, first, aggregation_length=64, smoothing_length=8, timed=None,
+                   chunk=2048):
+    """Per head, the score of each window ending at `history[i]` for i from `first` (window: the `context` rows
+    before it and itself, oldest first): the vendor pipeline's `compute_score` at the `ad_scores` seam, made causal
+    (each score at its window's newest point; the time and fft heads smoothed over the last `smoothing_length`
+    scores, never later ones). `timed(call, count)` wraps each batch (a cost meter). Returns {head: numpy array}."""
+    import numpy as np
+    array = np.asarray(history, dtype=np.float32)
+    raw = {head: [] for head in AD_HEADS}
+    run = timed or (lambda call, count: call())
+    for start in range(first, len(array), chunk):
+        stop = min(start + chunk, len(array))
+        windows = [array[i - context:i + 1].tolist() for i in range(start, stop)]
+        for score in run(lambda: scorer.ad_scores(windows, aggregation_length), len(windows)):
+            for head in raw:
+                raw[head].append(score[head])
+    out = {}
+    for head, values in raw.items():
+        values = np.asarray(values, dtype=float)
+        if head != "forecast" and smoothing_length > 1:
+            cumulative = np.concatenate([[0.0], np.cumsum(values)])
+            idx = np.arange(len(values))
+            values = (cumulative[idx + 1] - cumulative[np.maximum(0, idx + 1 - smoothing_length)]) / np.minimum(
+                idx + 1, smoothing_length)
+        out[head] = values
+    return out
+
+
+def ad_variants(heads, validation_heads, healthy):
+    """Each head scaled 0-1 by its min and max over validation healthy scores, and their max ("ensemble"); a head
+    with no validation healthy score is left out. `heads` / `validation_heads`: lists of {head: track with a numpy
+    "score"}; `healthy(track)`: its validation healthy mask. Returns (variants per item, the scales used)."""
+    import numpy as np
+    scale = {}
+    for head in AD_HEADS:
+        values = np.concatenate([t[head]["score"][healthy(t[head])] for t in validation_heads
+                                 if len(t[head]["score"])] or [np.array([])])
+        if len(values):
+            low, high = float(values.min()), float(values.max())
+            scale[head] = (low, high - low if high > low else 1.0)
+    out = []
+    for tracks in heads:
+        variants = {}
+        for head, track in tracks.items():
+            if head in scale:
+                variants[head] = dict(track, score=(track["score"] - scale[head][0]) / scale[head][1])
+        if variants:
+            first = next(iter(variants.values()))
+            variants["ensemble"] = dict(first, score=np.max([v["score"] for v in variants.values()], axis=0))
+        out.append(variants)
+    return out, {head: [round(x, 6) for x in v] for head, v in scale.items()}
+
+
 def _z(source, report, speed, index, signals):
     """The sample's signals in healthy spreads at this line speed, or None when one has no value or band."""
     out = []
