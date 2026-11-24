@@ -389,7 +389,7 @@ and the code equal):
 No pneumatics engineer is available (K14). Each signature below comes from the physics: the largest change against
 the no-fault twin, seed 21, 24 h (`recorded_faults`, `shown_by`); the tests in `tests/test_physics_signatures.py`
 hold them to the vendor entries. It is compared with the vendor's own troubleshooting text (research note Q1 and
-its sources). Mismatches are open problems in the register (P29-P33).
+its sources). Mismatches are open problems in the register (P31-P34).
 
 | Fault | Physics (simulated) | Vendor / research | Match |
 |---|---|---|---|
@@ -398,11 +398,11 @@ its sources). Mismatches are open problems in the register (P29-P33).
 | U2 filter at 1.6 (0.17 MPa) | inlet −2.7 bar at a moment during a stroke, static and header normal; extend +43, retract +18 ms | SAF "Clog of the element", 0.1 MPa limit; Q1: sag under flow only | ✅ (the sag shows only on samples taken during a stroke) |
 | U5 at its 12 dm³/h limit | leak-down +1.4 / +1.5 bar/min both holds; flow +0.2 l/min; strokes ±3 ms | SMC b02/b03 "always leakage from the silencer" → piston seal; Q1: flow at both ends | ✅ station test only (A6) |
 | U5 at 1.5 (176 dm³/h) | flow +2.9 l/min, both holds +2.5-3.0 bar/min, whole cell +0.01 bar/min | same | ✅ |
-| A cap-line fitting at 1.5 (354 dm³/h) | extended hold +2.6 bar/min, retracted hold unchanged; flow +2.1 l/min; **retract 19 ms faster**; no stop | SMC b03 external leakage; Q1 reasoning: "flow at standstill", legacy: slows to a stop | ❌ P29 (leak only shows while its line holds air; never stops the cell) |
-| C guide at 1.6 (11.5× friction) | extend +264, retract +239 ms, smooth, pressure normal; stall ≈ 24× | Festo FD §9 "irregular / jerky motion" | ❌ P30 (no stick-slip: smooth slowing) |
-| D compressor at 12 % | header −3.7 bar, both stations slower (+24 / +40 ms extend), no stop | SMC b01 insufficient supply; Q1: header falls, both slow | ✅ ⚠️ P31 (looks sudden at 0.2 h samples; no stop) |
+| A cap-line fitting at 1.5 (354 dm³/h) | extended hold +2.6 bar/min, retracted hold unchanged; flow +2.1 l/min; **retract 19 ms faster**; no stop | SMC b03 external leakage; Q1 reasoning: "flow at standstill", legacy: slows to a stop | ❌ P31 (it shows only while its line holds air; at 354 dm³/h the cell keeps running) |
+| C guide at 1.6 (11.5× friction) | extend +264, retract +239 ms, smooth, pressure normal; stall ≈ 24× | Festo FD §9 "irregular / jerky motion" | ❌ P32 (no stick-slip: smooth slowing) |
+| D compressor at 12 % | header −3.7 bar, both stations slower (+24 / +40 ms extend), no stop | SMC b01 insufficient supply; Q1: header falls, both slow | ✅ ⚠️ P33 (looks sudden at 0.2 h samples; no stop) |
 | D 6 mm header leak | header < 1 bar, stop within 0.2 h | same | ✅ |
-| E valve at 2.0 | running strokes unchanged; stuck on the first stroke after the 4.0-4.5 h break, rod still retracted | ISO 19973-2 Amd 1: off-time after a 24 h rest; SMC: switch once per 30 days | ⚠️ P32 (delays the on-switch after a rest off; ISO tests the off-switch after a rest on) |
+| E valve at 2.0 | running strokes unchanged; stuck on the first stroke after the 4.0-4.5 h break, rod still retracted | ISO 19973-2 Amd 1: off-time after a 24 h rest; SMC: switch once per 30 days | ⚠️ P34 (delays the on-switch after a rest off; ISO tests the off-switch after a rest on) |
 | E valve at 1.2 | nothing on any signal or test before a stop: **not detectable** | ISO off-time test would show it | ✅ (K12) |
 | B reed dead | fault 104 on the next extend, `ExtendedSensor` never true, nothing before: ② = ③ | SMC b01 / Q1 | ✅ |
 | B slipped 1 mm / 5 mm | extend reads +8 ms / never switches → 104 | SSW "loose set bracket"; Q1: shows as B | ✅ (legacy's +800 ms shift is not physical) |
@@ -413,7 +413,7 @@ its sources). Mismatches are open problems in the register (P29-P33).
 - MetroPT-3 bridge for the air supply: #71. Leak-down readings are not banded or judged by any detector yet (#72).
 - Every wear life and curve shape is a single-paper or vendor figure, or assumed (table above; K7). The Kang law
   is from one conference paper (stage 1); Miner's rule is not validated for seals; the D 2 points are assumed.
-- No stick-slip (P30), no cushion mis-set (U3), no clogged silencer (U4), no coil faults (`CoilFault` stays false).
+- No stick-slip (P32), no cushion mis-set (U3), no clogged silencer (U4), no coil faults (`CoilFault` stays false).
 - The filter element is in the supply path only when a U2 fault is played; the healthy cell has none.
 - The air balance uses the commissioned air per cycle (scaled by pressure, plus leaks), not each sample's
   integrated air: `AirUsed` and the receiver can differ by a few percent.

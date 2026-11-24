@@ -4,6 +4,10 @@ ones listed apart. Short runs and the bands baseline only (no real models) keep 
 
 import inspect
 import json
+import subprocess
+import sys
+
+import pytest
 
 from embodiq import baseline, physics_cell, tspulse
 from embodiq.known_causes import KNOWN_CAUSES
@@ -72,3 +76,19 @@ def test_unlisted_faults_never_enter_a_training_set_and_recorded_faults_keep_out
     assert summary["out_of_spec_and_stop"]["101"]["U1"] == [3.0, 3.0]
     assert summary["not_detectable"]["101"] == [{"id": "E1", "would_show": e1["would_show"]}]
     assert set(summary["methods"]) == {"bands", "trend"}  # the baselines; no learned model ran here
+
+
+@pytest.mark.slow
+def test_evaluate_seeds_on_the_physics_cell_is_a_command_that_scores_its_story_against_recorded_faults(tmp_path):
+    story = tmp_path / "bench.json"
+    story.write_text(json.dumps(STORY))
+    out = tmp_path / "report.json"
+    result = subprocess.run([sys.executable, "-m", "embodiq", "evaluate-seeds", "--simulator", "physics",
+                             "--story-scenario", str(story), "--story-seeds", "101", "--healthy-seeds", "",
+                             "--case-seeds", "", "--cause-seeds", "", "--no-tspulse", "--no-chronos", "--out",
+                             str(out)], capture_output=True, text=True, timeout=900)
+    assert result.returncode == 0, result.stderr
+    assert "scored against recorded faults" in result.stdout
+    streams = json.loads(out.read_text())["streams"]
+    assert streams["simulator"] == "physics" and streams["story_seeds"] == [101]
+    assert streams["recorded_faults"]["out_of_spec_and_stop"]["101"]["U1"] == [3.0, 3.0]
