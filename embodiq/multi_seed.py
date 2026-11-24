@@ -205,11 +205,19 @@ PHYSICS_STORY = "physics-story"  # the physics cell's story: worn parts at start
 
 def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, health=None, forecaster=None,
                      likely_causes=None, threshold=0.5, run_seconds=60, workdir=None, log=None, cell="legacy",
-                     story_scenario=None):
+                     story_scenario=None, methods=None):
     """Bands vs TSPulse and trend vs Chronos over the story and healthy seeds, on the named simulated cell. On the
     legacy cell the story is `full-story`, scored against its injected faults; on the physics cell (#70) it is
-    `physics-story` (or `story_scenario`), scored against its recorded faults (`physics_story_result`)."""
+    `physics-story` (or `story_scenario`), scored against its recorded faults (`physics_story_result`). `methods`
+    limits the reported methods (keys of STREAM_BASELINES); a learned one without its baseline fails before any run
+    (MissingBaseline, owner rule: always a baseline)."""
     from .fault_scenarios import load_scenario
+    methods = tuple(methods or STREAM_BASELINES)
+    require_stream_baselines(methods)
+    if health is None or "tspulse" not in methods:
+        health = None
+    if forecaster is None or "chronos" not in methods:
+        forecaster = None
     say = log or (lambda message: None)
     workdir = Path(workdir or tempfile.mkdtemp(prefix="embodiq-seeds-"))
     story, healthy = [], []
@@ -247,6 +255,7 @@ def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, healt
             "false_warnings_story": spread([s["warnings"][method]["false_warnings"] for s in runs]),
             "false_warnings_healthy": spread([s["warnings"][method]["false_warnings"] for s in healthy
                                               if s["warnings"]])}
+    require_stream_baselines((*summary["deviations"], *summary["early_warning"]))
     report = {"simulator": cell, "story_scenario": story_name, "story_seeds": list(story_seeds),
               "healthy_seeds": list(healthy_seeds),
               "tspulse": health.model["title"] if health is not None else None,
@@ -260,6 +269,19 @@ def evaluate_streams(story_seeds=STORY_SEEDS, healthy_seeds=HEALTHY_SEEDS, healt
         report["recorded_faults"] = physics_story_summary(story)
         report["baseline_wins"] += physics_baseline_wins(report["recorded_faults"])
     return report
+
+
+# The simulated streams' methods and each learned one's simple baseline (None: it is a baseline).
+STREAM_BASELINES = {"bands": None, "tspulse": "bands", "trend": None, "chronos": "trend"}
+
+
+def require_stream_baselines(methods):
+    """Raise MissingBaseline when a learned stream method is chosen without its simple baseline."""
+    for method in methods:
+        baseline = STREAM_BASELINES[method]
+        if baseline and baseline not in methods:
+            raise MissingBaseline(f"{method} is chosen without its baseline {baseline}; every learned model is "
+                                  "reported beside its simple baseline on the same runs")
 
 
 # Each method on a physics story run: (report key, model id or None for the Chronos forecaster, inference kind, its
@@ -305,6 +327,7 @@ def physics_story_result(run, seed, tspulse_on, forecaster):
         raised = [a for a in read_inferences(run.inference_path, kind=kind, limit=10 ** 7)
                   if a["model"]["id"] == wanted]
         entry["methods"][key] = {"model_id": wanted, "baseline": baseline} | physics_method(truth, raised, kind)
+    require_stream_baselines(tuple(entry["methods"]))
     return entry
 
 

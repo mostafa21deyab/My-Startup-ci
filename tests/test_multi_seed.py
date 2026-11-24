@@ -57,3 +57,16 @@ def test_evaluate_seeds_is_a_command():
     result = subprocess.run([sys.executable, "-m", "embodiq", "evaluate-seeds", "--help"], capture_output=True,
                             text=True, timeout=60)
     assert result.returncode == 0 and "--story-seeds" in result.stdout and "--out" in result.stdout
+
+
+def test_a_stream_method_without_its_baseline_fails_the_benchmark_on_either_cell(tmp_path):
+    # Owner rule (always a baseline), review S6: the simulated streams enforce it as the dataset sections do.
+    import pytest
+    from embodiq.multi_seed import MissingBaseline, evaluate_streams
+    for cell in ("legacy", "physics"):
+        with pytest.raises(MissingBaseline, match="tspulse.*bands"):
+            evaluate_streams((47,), (45,), health=HEALTH, workdir=tmp_path / cell, cell=cell, methods=("tspulse",))
+        with pytest.raises(MissingBaseline, match="chronos.*trend"):
+            evaluate_streams((47,), (45,), forecaster=FakeForecaster(), workdir=tmp_path / cell, cell=cell,
+                             methods=("bands", "chronos"))
+        assert not (tmp_path / cell).exists()  # refused before any run was played
