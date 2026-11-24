@@ -25,9 +25,10 @@ from .broker import accepting, find_mosquitto, free_port, mosquitto
 from .collector import collect
 from .dashboard import make_server
 from .demo import DemoStopped, request
-from .fault_scenarios import DEFAULT_SCENARIO, load_scenario
+from .fault_scenarios import load_scenario
 from .mqtt_recorder import HOST_ID
 from .packaging import NAMESPACE, PALLETIZER, PERIOD, STATIONS, TRANSFER_TIMEOUT
+from . import simulators
 from .simulators import DEFAULT as DEFAULT_SIMULATOR, simulator as select_simulator
 from .robot import SimulatedRobot
 from .robot_demo import ROBOT_LOGIN, Recorder, _until
@@ -40,11 +41,12 @@ LABELS = {"infeed": "Conveyor · OPC UA", "pusher": "Pneumatic station · OPC UA
 
 
 def areas():
-    """The static area config: one area, one line, every station in cell order."""
-    machines = [{"id": spec["source"], "name": spec["name"], "source_label": LABELS[station]}
+    """The static area config: one area, one line, every station in cell order. Each machine's label says the cell
+    is simulated, physics simplified (Q17)."""
+    machines = [{"id": spec["source"], "name": spec["name"], "source_label": f"{LABELS[station]} · {simulators.LABEL}"}
                 for station, spec in STATIONS.items()]
     machines.insert(3, {"id": PALLETIZER["source"], "name": PALLETIZER["name"],
-                        "source_label": "Robot · Sparkplug B over MQTT"})
+                        "source_label": f"Robot · Sparkplug B over MQTT · {simulators.LABEL}"})
     return [{"name": "Packaging", "lines": [{"name": "Cell 1", "machines": machines}]}]
 
 
@@ -301,11 +303,24 @@ def health_model(simulator=None):
     return health
 
 
-def case_memory_model(health):
-    """Case memory calibrated on generated incidents: on the TSPulse fingerprint when TSPulse loaded, else on the
-    evidence-features fallback. Says which backend runs, its setting and what was measured."""
-    from .case_memory import backend, measured_text, remember
-    memory = remember(backend(health))
+def case_memory_model(health, simulator=None):
+    """Case memory calibrated on generated incidents of the selected simulator: on the TSPulse fingerprint when
+    TSPulse loaded, else on the evidence-features fallback. Says which backend runs, its setting and what was
+    measured. The legacy cell's incidents are generated at start (seconds); the physics cell's are played once by
+    `calibrate-case-memory` and read from its cache (without one, case memory is off and the log says so)."""
+    from .case_memory import FeatureBackend, backend, cached, measured_text, remember
+    simulator = simulator or "legacy"
+    if simulator == "legacy":
+        memory = remember(backend(health))
+    else:
+        from .model_files import case_memory_dir
+        chosen = backend(health) if health is not None else FeatureBackend(simulator=simulator)
+        memory = cached(chosen, simulator, case_memory_dir())
+        if memory is None:
+            print(f"Case memory off: not calibrated on the {simulator} cell's generated incidents yet (for this "
+                  f"backend and code); run once: python -m embodiq calibrate-case-memory (CPU, minutes; kept in "
+                  f"{case_memory_dir()})", flush=True)
+            return None
     card = memory.card
     if card.get("failed"):
         print(f"Case memory: {card['failed']['text']} → evidence-feature fallback. TSPulse held-out (measured, "
@@ -398,7 +413,29 @@ async def report_writers(url, until):
               f"longest wait for a model slot {max(t['queued'] for t in timings):.0f} s.", flush=True)
 
 
-async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60,
+def calibrate_case_memory(incidents, out=None, say=print):
+    """`calibrate-case-memory`: play the physics cell's generated incidents (known causes A-E) once, calibrate case
+    memory on them with the backend the demo would use (TSPulse when set up, else evidence features) and keep them
+    in `out` (default data/models/case-memory), so the physics demo starts with case memory on."""
+    import time as clock
+    from .case_memory import FeatureBackend, backend, measured_text, remember
+    from .model_files import case_memory_dir
+    health = health_model("physics")
+    chosen = backend(health) if health is not None else FeatureBackend(simulator="physics")
+    began = clock.monotonic()
+    memory = remember(chosen, incidents, simulator="physics", cache_dir=out or case_memory_dir())
+    card = memory.card
+    generated = card.get("generated") or {}
+    say(f"Case memory calibrated on {card['incidents']} generated physics incidents ({generated.get('played')} runs "
+        f"played, {generated.get('cpu_seconds')} s CPU, {clock.monotonic() - began:.0f} s wall): backend "
+        f"{card['backend']['title']}, threshold {card['threshold']:g}. {measured_text(card['measured'])}"
+        + (f" {card['fallback_reason']} → evidence-feature fallback." if card.get("fallback_reason") else "")
+        + (f" {card['below_level']['text']}" if card.get("below_level") else ""))
+    say(f"Kept in {out or case_memory_dir()}")
+    return memory
+
+
+async def packaging_demo(duration, exit_event, scenario_name=None, seed=None, run_seconds=60,
                          likely_causes=None, warning_threshold=0.5, live_explanation=False, language=None,
                          simulator=DEFAULT_SIMULATOR):
     """`likely_causes`: {"model": trained model directory, "confidence_level": 0.9}. Without a trained model the
@@ -406,9 +443,11 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
     needs. `live_explanation`: the local model (EMBODIQ_MODEL_URL, EMBODIQ_MODEL) words each fault episode's
     evidence pack through the automatic investigation flow, one attempt per episode; else the template writes.
     `simulator`: which simulated cell plays (`embodiq.simulators`); the same servers, collectors, dashboard and
-    evaluators run either way, with that cell's signals, healthy bands and TSPulse limits."""
+    evaluators run either way, with that cell's signals, healthy bands, TSPulse limits, likely-causes model and case
+    memory (each learnt from that cell's own generated incidents). `scenario_name` defaults to the cell's own
+    default scenario. A physics run's recorded faults (② out of spec, ③ stop) go to the truth store only."""
     cell = select_simulator(simulator)
-    scenario = load_scenario(scenario_name)  # fail before starting anything
+    scenario = load_scenario(scenario_name or simulators.default_scenario(simulator))  # fail before anything starts
     if live_explanation:
         from .demo import local_model_ready
         local_model_ready()  # fails before anything starts when the runtime or model is missing; loads it
@@ -416,7 +455,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
     if likely_causes:
         from .likely_causes import LikelyCauses, ModelMissing
         try:  # loaded once here; the server takes the model object (the likely-causes model interface)
-            named = LikelyCauses(likely_causes["model"], likely_causes.get("confidence_level", 0.9))
+            named = LikelyCauses(likely_causes["model"], likely_causes.get("confidence_level", 0.9),
+                                 simulator=simulator)
         except ModelMissing as error:
             print(f"Likely causes off: {error}", flush=True)
     find_mosquitto()
@@ -425,6 +465,13 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
     # The whole run is fixed here, before anything starts: nothing can inject a fault while it plays.
     samples = list(cell.play(scenario, seed, run_seconds))
     events = stops(samples)
+    # A physics run's recorded faults (ages, drawn lives, signatures: the truth store only) take a no-fault twin
+    # play per fault (P36), so they are worked out while the servers start; playback waits for them.
+    recorded = {}
+    preparing = Thread(target=lambda: recorded.update(
+        faults=simulators.recorded_faults(simulator, scenario, seed, run_seconds)), daemon=True,
+        name="embodiq-packaging-demo-recorded-faults")
+    preparing.start()
     directory = Path(tempfile.mkdtemp(prefix="embodiq-packaging-demo-"))
     evidence, workflow = directory / "evidence.sqlite", directory / "workflow.sqlite"
     broker_port = free_port()
@@ -443,13 +490,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                 for station, endpoint in endpoints.items()}
             await _until(lambda: accepting(broker_port), exit_event, "Mosquitto did not start; see mosquitto.log",
                          checks=[lambda: broker_process.poll() is None or "Mosquitto exited; see mosquitto.log"])
-            health = health_model() if simulator == DEFAULT_SIMULATOR else health_model(simulator)
-            memory = None
-            if simulator == DEFAULT_SIMULATOR:
-                memory = case_memory_model(health)
-            else:  # its generated incidents come from the legacy cell; the physics cell has no faults yet (#70)
-                print(f"Case memory off: it learns from incidents generated on the legacy cell, and simulator "
-                      f"{simulator} plays healthy runs only.", flush=True)
+            health = health_model(simulator)
+            memory = case_memory_model(health, simulator)
             server = make_server(evidence, 0, workflow_path=workflow, workspace_config=workspace(endpoints),
                                  investigation_config=None if live_explanation else {}, live_areas=areas(),
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(simulator),
@@ -476,7 +518,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                     delay = began + sample["index"] * PERIOD - asyncio.get_running_loop().time()
                     if delay > 0:
                         await asyncio.sleep(delay)
-                    truth.write_sample(run, sample)
+                    truth.write_sample(run, sample, recorded["faults"])
                     source_time = start + timedelta(hours=sample["machine_hours"])
                     now = datetime.now(timezone.utc)
                     for station in sorted(STATIONS, key=lambda name: not sample["stations"][name]["FaultCode"]):
@@ -504,8 +546,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
             try:
                 await recorder.start()
                 palletizer.start()
-                print(f"\nSimulated packaging cell (experimental input, not machine evidence), simulator "
-                      f"{simulator}\n"
+                print(f"\nSimulated packaging cell ({simulators.LABEL}; experimental input, not machine "
+                      f"evidence), simulator {simulator}\n"
                       f"Live board: {url}/live\nOwned demo data/config: {directory}\n"
                       f"{timing['machine_hours']:g} h of machine time in about {timing['run_seconds']:g} s",
                       flush=True)
@@ -516,8 +558,9 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                 # With the local model on, automatic mode spends one attempt per incident episode (ADR 0003).
                 await asyncio.to_thread(request, url, "/api/watch", {"enabled": True, "automatic": live_explanation,
                                                                     "limit": 20 if live_explanation else 1})
+                await asyncio.to_thread(preparing.join)
                 start = datetime.now(timezone.utc)
-                played = scenario if simulator == DEFAULT_SIMULATOR else dict(scenario, simulator=simulator)
+                played = simulators.run_scenario(simulator, scenario)
                 run = truth.start_run(played, seed, run_seconds, machine_start=start)
                 playback = asyncio.create_task(play_back(run, start))
                 print("Step 1: the infeed, pusher, sealer, palletizer and air line appear Running on the live board, "
@@ -529,7 +572,8 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                 truth.end_run(run)
                 if live_explanation:
                     await report_writers(url, until)
-                print(f"Run ended: {timing['machine_hours']:g} h of machine time played. The injected faults are "
+                print(f"Run ended: {timing['machine_hours']:g} h of machine time played. The "
+                      f"{'injected' if simulators.TRUTH[simulator] == 'injected' else 'recorded'} faults are "
                       f"now shown against what Embodiq showed.\nFault scenario: {scenario['name']} (seed {seed})\n"
                       f"Scorecard: {url}/scorecard", flush=True)
                 print("Ctrl-C stops this demo; its evidence remains available.", flush=True)

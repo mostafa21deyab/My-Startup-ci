@@ -115,7 +115,7 @@ def readiness(likely_causes_dir, tspulse_dir=None, chronos_dir=None, environ=os.
         check("Likely-causes model", True, str(likely_causes_dir))
     except (ModelMissing, OSError, ValueError) as error:
         check("Likely-causes model", False, str(error).split(";")[0],
-              f"uv run python -m embodiq train-likely-causes --out {likely_causes_dir} (no download; about a minute "
+              f"uv run python -m embodiq train-likely-causes --simulator legacy --out {likely_causes_dir} (no download; about a minute "
               "of CPU, 2 MB)")
     return checks
 
@@ -643,7 +643,10 @@ class Driver:
     # -- the run --
 
     def run(self):
-        command = [sys.executable, "-m", "embodiq", "demo", "--packaging", "--live-investigation",
+        # The rehearsal is the legacy cell's full story (#60: its 6 stops and checks), named explicitly now that
+        # the demo's default simulator is the physics cell.
+        command = [sys.executable, "-m", "embodiq", "demo", "--packaging", "--simulator", "legacy", "--fault-scenario",
+                   STORY, "--live-investigation",
                    "--language", self.language, "--run-seconds", f"{self.run_seconds:g}", "--duration", "3600",
                    "--likely-causes-model", str(self.likely_causes_dir)]
         if self.seed is not None:

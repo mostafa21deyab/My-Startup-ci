@@ -38,7 +38,7 @@ For the conveyor plus a fictional MQTT/Sparkplug B robot, run `uv run python -m 
 
 ### Packaging cell demo (spec #43)
 
-`uv run python -m embodiq demo --packaging` plays the simulated packaging cell (infeed, pusher, case sealer, palletizer robot, shared air line; needs `mosquitto`). The default fault scenario is `full-story`: about 48 h of machine time in about 60 s, six stops on the pusher and the sealer, each its own fault 104 incident episode, covering all five causes (A fitting leak, B end sensor, C guide friction, D compressor drop, E valve sticking twice; E is never trained, so it shows as an unfamiliar pattern). Every model runs on this machine, with no internet (ADR 0005), and every model output is labelled an inference:
+`uv run python -m embodiq demo --packaging` plays the simulated packaging cell (infeed, pusher, case sealer, palletizer robot, shared air line; needs `mosquitto`), labelled "simulated, physics simplified". The default simulator is the physics cell (`--simulator physics`, docs/physics-cell.md) and its default fault scenario `physics-story`: worn parts at their starting ages, a mis-set flow control after maintenance and a weak compressor, about 48 h of machine time in about 60 s; its recorded faults (② out of spec, ③ stop) go to the truth store only. `--simulator legacy` plays the first, fictional cell and its own scenarios unchanged; its default `full-story` has six stops on the pusher and the sealer, each its own fault 104 incident episode, covering all five causes (A fitting leak, B end sensor, C guide friction, D compressor drop, E valve sticking twice; E is never trained, so it shows as an unfamiliar pattern). Likely causes and case memory learn from the selected cell's own generated incidents (known causes only; the unlisted faults never). Every model runs on this machine, with no internet (ADR 0005), and every model output is labelled an inference:
 
 - deviations from the healthy bands, with the TSPulse health score beside them;
 - an early warning: the straight-line trend is the headline, the Chronos forecast beside it as a comparison;
@@ -47,7 +47,7 @@ For the conveyor plus a fictional MQTT/Sparkplug B robot, run `uv run python -m 
 - the incident explanation and follow-up answers, by the template, or by the local model with `--live-investigation`;
 - the scorecard, after the run ends, scoring each injected fault against what was shown and against each simple baseline.
 
-Injected faults go only to `truth.sqlite` in the printed demo directory; nothing shows them while the run is live. A model that is not set up is switched off visibly and the run says which path ran. Options: `--fault-scenario` (built in: `full-story`, `air-leak`, `healthy`; or a JSON file), `--seed`, `--run-seconds`, `--likely-causes-model`, `--confidence-level`, `--warning-threshold`, `--language en|de`, `--live-investigation`.
+Injected faults go only to `truth.sqlite` in the printed demo directory; nothing shows them while the run is live. A model that is not set up is switched off visibly and the run says which path ran. Options: `--simulator physics|legacy`, `--fault-scenario` (built in: `physics-story`, `healthy` on the physics cell; `full-story`, `air-leak`, `healthy` on the legacy cell; or a JSON file), `--seed`, `--run-seconds`, `--likely-causes-model`, `--confidence-level`, `--warning-threshold`, `--language en|de`, `--live-investigation`.
 
 One-time setup with the network on (sizes and the Ollama step in [docs/REHEARSAL.md](docs/REHEARSAL.md)):
 
@@ -55,10 +55,11 @@ One-time setup with the network on (sizes and the Ollama step in [docs/REHEARSAL
 2. Run `uv run python -m embodiq setup-model` (5.2 GB) and serve the model from Ollama.
 3. Run `uv run --group tspulse python -m embodiq setup-tspulse`.
 4. Run `uv run --group chronos python -m embodiq setup-chronos`.
-5. Run `uv run python -m embodiq train-likely-causes`.
-6. Run `uv run python -m embodiq rehearse --check-only`.
+5. Run `uv run python -m embodiq train-likely-causes` (physics cell, 1500 generated incidents, about 25 min on 9 cores) and `uv run python -m embodiq train-likely-causes --simulator legacy` (about a minute; the rehearsal plays the legacy full story).
+6. Run `uv run --group tspulse python -m embodiq calibrate-case-memory` (the physics cell's case memory; minutes). Without it the physics demo runs with case memory off and says so.
+7. Run `uv run python -m embodiq rehearse --check-only`.
 
-Model files live under `data/models/`. A git worktree without them reads the main checkout's copy. `EMBODIQ_TSPULSE_DIR`, `EMBODIQ_CHRONOS_DIR` and `EMBODIQ_LIKELY_CAUSES_DIR` move them.
+Model files live under `data/models/`. A git worktree without them reads the main checkout's copy. `EMBODIQ_TSPULSE_DIR`, `EMBODIQ_CHRONOS_DIR`, `EMBODIQ_LIKELY_CAUSES_DIR` (legacy), `EMBODIQ_LIKELY_CAUSES_PHYSICS_DIR` and `EMBODIQ_CASE_MEMORY_DIR` move them.
 
 Before presenting offline, run `uv run python -m embodiq rehearse`: it blocks outbound network at OS level, plays the full story with the real local models and writes a pass/fail checklist. The presenter checklist is in [docs/REHEARSAL.md](docs/REHEARSAL.md).
 
