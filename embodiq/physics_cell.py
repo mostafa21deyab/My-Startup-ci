@@ -603,6 +603,7 @@ LARGE_LEAK, LARGE_BYPASS = (wear.hole_conductance(wear.v(k)) * DM3 for k in ("fi
 NEW_LEAK = dict(zip(PNEUMATIC, (wear.leak_conductance(value) * DM3 for value in wear.v("leak_new"))))
 SUPPLY_VOLUME = wear.v("leak_test_supply_volume") * 1e-3
 HEADROOM = _v("regulator_headroom")
+COMMISSIONED = P_ATM + _v("header_set_point") * BAR  # supply pressure at commissioning (Pa abs)
 
 
 def _filter_conductance(drop_mpa):
@@ -642,7 +643,8 @@ def _in_hold(h):
 
 def _leak_flow(p1, conductance):
     """Mass flow (kg/s) out of a volume at p1 through a leak of this conductance to atmosphere."""
-    return float(_vflow(np.asarray(p1, float), np.asarray(P_ATM, float), conductance, LEAK_B, LEAK_M)[0])
+    return max(0.0, float(_vflow(np.asarray(p1, float), np.asarray(P_ATM, float), conductance, LEAK_B,
+                                 LEAK_M)[0]))
 
 
 def _decay(volume, conductance, p0):
@@ -832,26 +834,18 @@ class _Run:
         """Lay out and integrate the samples from `start` (the cell running) up to BLOCK samples on. Returns per
         sample: the slow state's marks and quantities, the header, the receiver and the integrated cycles."""
         end = min(self.n, start + BLOCK)
-        header = np.array([self.idle_regulated[i] if _in_break(self.hours[i]) else self.regulated[i]
-                           for i in range(start, end)])
-        for _ in range(3):
-            plan_state = {fid: dict(part) for fid, part in state.items()}
-            rows, estimate = [], dict(air_nl)
-            for i in range(start, end):
-                marks = []
-                self._step(i, plan_state, True, float(header[i - start]), estimate, marks)
-                rows.append({"marks": marks, "state": {fid: dict(p) for fid, p in plan_state.items()},
-                             "break": _in_break(self.hours[i]),
-                             "rested": i > 0 and _breaks(self.hours[i - 1], self.hours[i])[3]})
-            results = self.integrate(start, rows, header)
-            air = self.receiver(start, rows, header, supply, results, air_nl)
-            limited = np.array([min(self.regulated[i], air[i - start]["gauge"] - HEADROOM) if not rows[
-                i - start]["break"] else min(self.idle_regulated[i], air[i - start]["gauge"] - HEADROOM)
-                for i in range(start, end)])
-            if np.max(np.abs(limited - header)) <= 0.02:
-                break
-            header = limited
-        return {"start": start, "end": end, "rows": rows, "header": header, "air": air, "results": results}
+        rows = []
+        for i in range(start, end):
+            marks = []
+            regulated = self.idle_regulated[i] if _in_break(self.hours[i]) else self.regulated[i]
+            self._step(i, state, True, float(regulated), air_nl, marks)
+            rows.append({"marks": marks, "state": {fid: dict(p) for fid, p in state.items()},
+                         "break": _in_break(self.hours[i]),
+                         "rested": i > 0 and _breaks(self.hours[i - 1], self.hours[i])[3]})
+        air = self.receiver(start, rows, supply)
+        header = np.array([row["header"] for row in air])
+        return {"start": start, "end": end, "rows": rows, "header": header, "air": air,
+                "results": self.integrate(start, rows, header)}
 
     def integrate(self, start, rows, header):
         """Every running sample's cycle for both stations (and the first stroke after a rest), in one lockstep."""
@@ -899,28 +893,63 @@ class _Run:
                 results["air"].setdefault(i, {})[name] = (float(row["used"]), float(row["used"]) / REFERENCE_LITRE)
         return results
 
-    def receiver(self, start, rows, header, supply, results, air_nl):
-        """The air supply over the block's steps with the cell's actual air use, breaks and tests."""
-        supply, per_cycle = supply.copy(), dict(air_nl)
+    def demand(self, state, header_bar, running, speed):
+        """The cell's air demand (kg/s) at a header pressure: each station's commissioned air per cycle, scaled
+        with the supply pressure (ideal gas: a chamber filled to p holds air ∝ p; derived), at the line speed, plus
+        its leaks (each line holds air half the cycle, the piston bypass all of it); at rest only the standing
+        leaks; and any header leak (D)."""
+        p = P_ATM + max(header_bar, 0.0) * BAR
+        total = 0.0
+        for name in PNEUMATIC:
+            unit, physical = self.units[name], self.physical(name, state)
+            if running:
+                total += unit["air_per_cycle_nl"] * REFERENCE_LITRE * p / COMMISSIONED * speed / 60 + _leak_flow(
+                    p, (physical["leakA"] + physical["leakB"]) / 2 + physical["bypass"])
+            else:
+                total += self.idle_flow(name, physical, header_bar)
+        return total + _leak_flow(p, self.air(state)[1])
+
+    def receiver(self, start, rows, supply):
+        """The air supply over the block's steps, with breaks and the whole-cell test hold. While the compressor
+        keeps up, the regulator holds the header; once the receiver has fallen to the set point plus the
+        regulator's headroom, the header settles where the cell's demand meets what the compressor still delivers
+        (the receiver just above it)."""
+        supply = supply.copy()
         out = []
         for offset, row in enumerate(rows):
             i = start + offset
-            capacity, leak = self.air(row["state"])
+            capacity, _ = self.air(row["state"])
             supply.capacity = capacity
+            regulated = float(self.idle_regulated[i] if row["break"] else self.regulated[i])
+            header = regulated
             if i:
                 idle, held, _, _ = _breaks(self.hours[i - 1], self.hours[i])
                 step = self.steps["step_hours"] * 3600
-                idle_kg = sum(self.idle_flow(name, self.physical(name, row["state"]), header[offset])
-                              for name in PNEUMATIC) + _leak_flow(P_ATM + header[offset] * BAR, leak)
-                for name, (_, litres) in results["air"].get(i, {}).items():
-                    per_cycle[name] = litres
-                running_kg = sum(per_cycle[name] * REFERENCE_LITRE * self.speed[i] / 60
-                                 for name in PNEUMATIC) + _leak_flow(P_ATM + header[offset] * BAR, leak)
-                supply.advance(step - idle, running_kg)
+                running_kg = self.demand(row["state"], regulated, True, self.speed[i])
+                idle_kg = self.demand(row["state"], regulated, False, self.speed[i])
+                supply.advance(max(step - idle, 0.0), running_kg)
                 supply.advance(held, idle_kg, stopped=True)
-                supply.advance(idle - held, idle_kg)
-            out.append({"gauge": _bar_g(supply.p + P_ATM), "supply": supply.copy()})
+                supply.advance(max(idle - held, 0.0), idle_kg)
+                if _bar_g(supply.p + P_ATM) - HEADROOM < regulated:
+                    header = self.balance(row["state"], not row["break"], self.speed[i], supply, regulated)
+                    supply.p, supply.loaded = max(supply.p, (header + HEADROOM) * BAR), True
+            out.append({"gauge": _bar_g(supply.p + P_ATM), "supply": supply.copy(), "header": header})
         return out
+
+    def balance(self, state, running, speed, supply, regulated):
+        """The header (bar g) at which the compressor's remaining delivery meets the cell's demand and the network
+        leak; at most the regulated pressure, at least 0 (no air left)."""
+        spare = lambda bar: supply.delivery * supply.capacity - supply.leak - self.demand(  # noqa: E731
+            state, bar, running, speed)
+        if spare(regulated) >= 0:
+            return regulated
+        if spare(0.0) <= 0:
+            return 0.0
+        low, high = 0.0, regulated
+        for _ in range(30):
+            mid = (low + high) / 2
+            low, high = (mid, high) if spare(mid) >= 0 else (low, mid)
+        return low
 
     # Leak-down tests ----------------------------------------------------------------------------------------------
     def leak_down(self, i, state, header_bar):
@@ -1006,15 +1035,17 @@ class _Run:
         return tests
 
     def _stopped_header(self, i, state, supply):
-        capacity, leak = self.air(state)
-        supply.capacity = capacity
-        header = min(self.idle_regulated[i], _bar_g(supply.p + P_ATM) - HEADROOM)
-        step = self.steps["step_hours"] * 3600
+        """Advance the air supply over a step with the cell stopped; the header as in `receiver`."""
+        supply.capacity = self.air(state)[0]
+        regulated = float(self.idle_regulated[i])
         _, held, _, _ = _breaks(self.hours[i - 1], self.hours[i])
-        idle_kg = sum(self.idle_flow(n, self.physical(n, state), header) for n in PNEUMATIC) + _leak_flow(
-            P_ATM + header * BAR, leak)
+        idle_kg = self.demand(state, regulated, False, self.speed[i])
         supply.advance(held, idle_kg, stopped=True)
-        supply.advance(step - held, idle_kg)
+        supply.advance(self.steps["step_hours"] * 3600 - held, idle_kg)
+        if _bar_g(supply.p + P_ATM) - HEADROOM >= regulated:
+            return regulated
+        header = self.balance(state, False, self.speed[i], supply, regulated)
+        supply.p, supply.loaded = max(supply.p, (header + HEADROOM) * BAR), True
         return header
 
     def _air_report(self, i, header, supply, tests):
@@ -1082,6 +1113,8 @@ class _Run:
                 extend, retract = (TIMEOUT_MS + 1.0 if math.isnan(t) else t for t in times)
                 if max(extend, retract) > TIMEOUT_MS:
                     timed_out[name] = (extend > TIMEOUT_MS, out, physical)
+                    if extend <= TIMEOUT_MS and "StrokeTime" in last[name]:
+                        extend = last[name]["StrokeTime"]  # it never got back to extend again: the last extend
                 flow = float(out["mean_flow"]) / REFERENCE_LITRE * 60 * (1 + draw["flow"][i])
                 inlet = _bar_g(_inlet(P_ATM + header * BAR, float(out["flow"]), supply_path))
                 report.update(Running=True, PackMLState=PACKML["Execute"], ValveCommand=bool(out["command"]),
@@ -1175,7 +1208,7 @@ class _Run:
         if f["kind"] == "C":
             out["friction_factor"] = round(physical["friction"], 3)
         elif f["kind"] in ("A", "U5"):
-            key = {"A": "leakA" if f["spec"]["line"] == "cap" else "leakB", "U5": "bypass"}[f["kind"]]
+            key = "bypass" if f["kind"] == "U5" else "leakA" if f["spec"]["line"] == "cap" else "leakB"
             out["leak_dm3_h_anr"] = round(physical[key] / DM3 * 3600 * (wear.v("leak_test_pressure") + 1.01325), 2)
         elif f["kind"] == "E":
             out["off_time_after_24h_rest"] = wear.valve_delay_factor(D, 24 * 3600)

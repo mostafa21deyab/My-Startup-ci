@@ -49,3 +49,36 @@ def test_the_same_wear_fault_under_heavier_use_wears_faster_no_typed_in_speed():
     assert stroke_rise(heavy, until) > stroke_rise(light, until) + 20
     assert stroke_rise(hot, until) > stroke_rise(light, until) + 10
     assert max(s["stations"]["pusher"]["StrokeTime"] for s in heavy if s["machine_hours"] < stop_heavy) < 1000
+
+
+def leak_tests(samples, station):
+    """The leak-down readings a run published (one per test: at the start and at each break)."""
+    seen = []
+    for sample in samples:
+        reading = (sample["stations"][station]["LeakDownExtended"], sample["stations"][station]["LeakDownRetracted"],
+                   sample["stations"]["air-line"]["LeakDownRate"])
+        if not seen or reading != seen[-1]:
+            seen.append(reading)
+    return seen
+
+
+def test_a_cylinder_at_its_leak_limit_shows_in_the_station_leak_down_test_and_not_in_the_whole_cell_decay():
+    at_limit = [{"id": "U5", "kind": "U5", "station": "pusher", "component": "piston seal P1-K1",
+                 "starting_age": 1.0}]  # 12 dm³/h across the piston: the ISO 19973-3 leak limit
+    healthy = {seed: leak_tests(list(PHYSICS.play(physics([], hours=24, seed=seed), run_seconds=15)), "pusher")
+               for seed in range(11, 16)}
+    leaking = {seed: leak_tests(list(PHYSICS.play(physics(at_limit, hours=24, seed=seed), run_seconds=15)),
+                                "pusher") for seed in range(11, 16)}
+    for seed in healthy:
+        assert len(healthy[seed]) == 4  # tested at the start and at each of the three breaks in 24 h
+        for new, worn in zip(healthy[seed], leaking[seed]):
+            # Station hold (≈ 0.11 L): a new cylinder decays ≈ 0.18 bar/min, one at the limit ≈ 1.8 (research A6).
+            assert max(new[:2]) < 0.6
+            assert 1.0 < min(worn[:2]) < 2.6 and min(worn[:2]) > 4 * max(new[:2])
+            # Whole cell (270 L receiver + pipe, compressor stopped): the leak adds ≈ 0.00075 bar/min to ≈ 0.06,
+            # less than the decay moves from run to run (temperature drift during the hold), so it does not show.
+            assert 0.04 < new[2] < 0.09
+            assert 0 < worn[2] - new[2] < 0.002
+    cell = [reading[2] for tests in healthy.values() for reading in tests]
+    added = [worn[2] - new[2] for seed in healthy for new, worn in zip(healthy[seed], leaking[seed])]
+    assert max(added) < (max(cell) - min(cell)) / 2
