@@ -79,9 +79,11 @@ class TSPulseScorer:
     """The real model at the seam, from local files only. `revision` "main" (hybrid all-head, the card's pick for
     anomaly detection) or "dualhead" (the card's pick for similarity search, #72); `embedding` "backbone" (the
     register tokens of the backbone, as #58 built case memory) or "decoder" (the vendor helper's default,
-    `get_embeddings(component="decoder", mode="register")`)."""
+    `get_embeddings(component="decoder", mode="register")`); `mask_type` None keeps the checkpoint's own ("var_hybrid":
+    in eval it still hides a random 70 % of every window and ignores the mask given, so scores vary call to call), or
+    "user", as the vendor's notebooks load it: only the points the caller marks unobserved are hidden (#72)."""
 
-    def __init__(self, directory=None, revision="main", embedding="backbone"):
+    def __init__(self, directory=None, revision="main", embedding="backbone", mask_type=None):
         weights = REVISIONS[revision]
         directory = weights.check(directory)
         try:
@@ -90,11 +92,13 @@ class TSPulseScorer:
         except ImportError as error:
             raise weights.missing_runtime(error, "granite-tsfm") from None
         self.torch = torch
-        self.model = TSPulseForReconstruction.from_pretrained(str(directory), local_files_only=True).eval()
-        self.id, self.version = REPO, weights.version
-        self.revision, self.embedding = revision, embedding
+        extra = {"mask_type": mask_type} if mask_type else {}
+        self.model = TSPulseForReconstruction.from_pretrained(str(directory), local_files_only=True, **extra).eval()
+        self.id, self.version = REPO, weights.version + (f"-{mask_type}-mask" if mask_type else "")
+        self.revision, self.embedding, self.mask_type = revision, embedding, mask_type
         self.title = "IBM granite TSPulse r1" + ("" if revision == "main" else f" ({revision})") + \
-            ("" if embedding == "backbone" else f", {embedding} embeddings")
+            ("" if embedding == "backbone" else f", {embedding} embeddings") + \
+            (f", {mask_type} mask" if mask_type else "")
         self.registers = self.model.config.patch_register_tokens
         self.width = self.model.config.d_model
 
@@ -151,9 +155,14 @@ class TSPulseScorer:
         torch, out = self.torch, []
         for i in range(0, len(windows), batch):
             x = torch.tensor(windows[i:i + batch], dtype=torch.float32)
+            b, length, channels = x.shape
+            # Channel-independent (the checkpoint's "common_channel" mode, one input channel): each channel is its own
+            # series; the mean over channels is the pipeline's mean over the channel axis.
+            x = x.permute(0, 2, 1).reshape(b * channels, length, 1)
             with torch.no_grad():
                 scores = utility.compute_score({"past_values": x[:, :-1, :], "future_values": x[:, -1:, :]})
-            out += [{mode: float(scores[mode][k]) for mode in MODES} for k in range(len(x))]
+            means = {mode: scores[mode].reshape(b, channels).mean(1) for mode in MODES}
+            out += [{mode: float(means[mode][k]) for mode in MODES} for k in range(b)]
         return out
 
 

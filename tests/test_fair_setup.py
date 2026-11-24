@@ -151,12 +151,12 @@ def test_recorded_faults_stay_unreadable_while_the_models_score(tmp_path):
 DECLINE = datetime(2020, 7, 15, 14, 40)  # inside failure report 4 (14:30-19:00): TP3 falls 1 bar/h from here
 
 
-def metropt(directory):
-    """Training rows 2020-03-29 to 04-01 and held-out rows 2020-07-15 00:00-19:00, every 10 s; panel pressure
-    9.00/9.02 bar (the lowest per 0.2 h step is 9.00), falling 1 bar/h from 14:40 on the failure day."""
+def metropt(directory, train_days=3):
+    """Training rows for `train_days` up to 2020-04-01 and held-out rows 2020-07-15 00:00-19:00, every 10 s; panel
+    pressure 9.00/9.02 bar (the lowest per 0.2 h step is 9.00), falling 1 bar/h from 14:40 on the failure day."""
     directory.mkdir(parents=True, exist_ok=True)
     lines, index = [HEADER], 0
-    for first, last in ((datetime(2020, 3, 29), datetime(2020, 4, 1)),
+    for first, last in ((datetime(2020, 4, 1) - timedelta(days=train_days), datetime(2020, 4, 1)),
                         (datetime(2020, 7, 15), datetime(2020, 7, 15, 19))):
         when = first
         while when < last:
@@ -238,6 +238,29 @@ def test_chronos_2_gets_the_compressor_state_as_a_past_covariate_beside_each_con
                                    workdir=tmp_path / "run")
     assert model.given and all(set(cov) == {"COMP"} and cov["COMP"] == n for n, cov in model.given)
     assert {f"chronos-2-ctx{c}" for c in fair_setup.SETTINGS["forecast"]["contexts"]} <= set(rows(report))
+
+
+class HalfChance(Band):
+    """A fake whose every forecast puts the median exactly on the limit (TP3 falling to 7 bar): a 50 % chance at
+    every step of every assessment, healthy or not."""
+
+    def forecast(self, context, steps):
+        self.lengths.append(len(context))
+        return [[-7.0 + (level - 0.5) for level in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)]] * steps
+
+
+def test_an_alarm_held_open_all_day_is_not_one_false_alarm(tmp_path):
+    # Warning on every check opens one alarm on the unbroken validation series and holds it: counted on openings
+    # alone that is 1 false alarm, within the budget of 1 for 48 validation healthy h (10 training days, last 20 %).
+    # Counted again every 8 h it stays open it is 6, so the threshold goes above 50 % and the constant chance never
+    # warns on the test day.
+    report = evaluate_dataset_fair("metropt-3", metropt(tmp_path / "data", train_days=10),
+                                   forecasters=[HalfChance("half", 0)], workdir=tmp_path / "run")
+    row = rows(report)["chronos-half-ctx16"]
+    assert row["threshold"]["validation_healthy_hours"] == pytest.approx(48, abs=0.3)
+    assert row["threshold"]["value"] > 0.5 and row["threshold"]["budget"] == 1
+    assert row["hits"] == 0 and row["false_alarms"] == 0
+    assert row["false_alarms_counted_as_tuned"]["count"] == 0
 
 
 def test_evaluate_seeds_fair_writes_the_fair_section(tmp_path):
