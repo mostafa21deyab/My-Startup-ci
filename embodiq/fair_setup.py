@@ -55,8 +55,8 @@ SETTINGS = {
     "changes": ["2026-11-24, after the first UCI Hydraulic and MetroPT-3 runs, found by checks (not chosen on their "
                 "numbers), every run repeated: TSPulse loaded with mask_type 'user' (the checkpoint's own masking "
                 "hid a random 70 % of each window in eval); SKAB's 8 channels scored one by one (the scorer crashed "
-                "on them); an alarm held open on healthy time counts again every renew_hours when tuning (an "
-                "always-on warning had passed as one false alarm)."],
+                "on them); a deviation or early warning held open on healthy time counts again every renew_hours when "
+                "tuning (an always-on warning had passed as a single false opening)."],
     # Research note "Early-warning gate and model fairness", recommendation 4: an example budget of at most one
     # false warning per 40 healthy hours. One rate for every method, family, track and dataset (the owner may change
     # it; no standard sets a rate for maintenance warnings).
@@ -897,7 +897,7 @@ def _as_tuned(tracks, mask, theta, method):
 
 def _rate(count, hours):
     return {"count": count, "per_healthy_hour": round(count / hours, 4) if hours else None,
-            "rule": "as the threshold tuning counts them: one per alarm on healthy time and one more per "
+            "rule": "as the threshold tuning counts them: one per opening on healthy time and one more per "
                     f"{SETTINGS['renew_hours']:g} h it stays open"}
 
 
