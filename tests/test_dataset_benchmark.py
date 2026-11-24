@@ -299,3 +299,17 @@ def test_the_real_dataset_gives_the_documented_valve_conditions_as_recorded_faul
             cycles[grade] += last - first + 1
     assert cycles == {73: 360, 80: 360, 90: 360}
     assert not any(f["params"]["clipped"] for f in faults)  # the split falls between two valve-lag runs
+
+
+def test_every_adapter_follows_one_stated_contract_and_names_what_it_is():
+    # Review T10/T4: one adapter base with stated defaults, no hasattr/getattr guesses; `system` is required, so no
+    # dataset is ever labelled "a hydraulic test rig" by default.
+    import pytest
+    from embodiq.datasets import Adapter, datasets
+    from embodiq.skab import Experiment
+    for adapter, _ in datasets().values():
+        assert issubclass(adapter, Adapter) and "not a" in adapter.system
+    assert issubclass(Experiment, Adapter) and "water" in Experiment.system
+    with pytest.raises(TypeError, match="system"):
+        type("Unlabelled", (Adapter,), {"name": "x"})
+    assert Adapter.methods == ("healthy-bands", "tspulse") and Adapter.period_seconds == 1

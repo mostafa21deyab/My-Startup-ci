@@ -36,7 +36,6 @@ real factory.
 """
 
 import json
-import math
 from pathlib import Path
 import tempfile
 
@@ -326,9 +325,9 @@ def compare(row):
         return {"hits": row["hits"], "of": row["stops"], "false_rate": row["false_per_healthy_hour"],
                 "lead": row["lead_to_stop"]["median"], "delay": row["delay"]["median"],
                 "early": row["false_before_out_of_spec"]}
-    counted = row.get("false_positives_counted_as_tuned") or {}
+    # Every dataset row counts false positives as the tuning does (renewals included); no fallback (review T4).
     return {"hits": row["hits"], "of": row["episodes"],
-            "false_rate": counted.get("per_healthy_hour", row.get("false_positives_per_healthy_hour")),
+            "false_rate": row["false_positives_counted_as_tuned"]["per_healthy_hour"],
             "lead": (row.get("lead_to_stop") or {}).get("median"), "delay": row["detection_delay"]["median"],
             "early": row.get("false_positives_before_out_of_spec")}
 
@@ -338,8 +337,9 @@ def decided_by(mine, other):
     false warnings per healthy hour, and better on one of hits, false rate or timing (a longer median lead to the stop
     where both have one, else a shorter median delay), checked in that order."""
     a, b = compare(mine), compare(other)
-    fa, fb = a["false_rate"] if a["false_rate"] is not None else math.inf, \
-        b["false_rate"] if b["false_rate"] is not None else math.inf
+    if a["false_rate"] is None or b["false_rate"] is None:
+        return None  # no healthy test time on one side: no rate to compare (`decision` says so)
+    fa, fb = a["false_rate"], b["false_rate"]
     if a["hits"] < b["hits"] or fa > fb:
         return None
     if a["hits"] > b["hits"]:
@@ -423,6 +423,9 @@ def decision(tracks):
             dominated = any(beats(b, row) for b in bases)
             if not row["threshold"]["tuned"]:
                 entry.update(kept=None, undecided=row["threshold"]["rate_note"])
+            elif entry["false_rate"] is None or any(compare(b)["false_rate"] is None for b in bases):
+                entry.update(kept=None, undecided="no healthy test time on the same runs, so no false-positive rate "
+                                                  "to compare")
             elif beaten_by and unmatched and not dominated:
                 entry.update(kept=None, undecided="a trade-off against " + ", ".join(beaten_by) + " with the false-"
                              "positive rate not matched on validation, so neither verdict is fair; " + unmatched[0])

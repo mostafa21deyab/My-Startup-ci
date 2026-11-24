@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
 
-from .datasets import Channel, DatasetMissing, Download, Sample, setup_command
+from .datasets import Adapter, Channel, DatasetMissing, Download, Sample, setup_command
 
 NAME = "metropt-3"
 FILE = "MetroPT3(AirCompressor).csv"
@@ -62,7 +62,7 @@ def _time(text):
     return datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
 
 
-class MetroPT3:
+class MetroPT3(Adapter):
     name = NAME
     title = "MetroPT-3 · air production unit of a metro train (Porto, 2020)"
     licence = DOWNLOAD.licence

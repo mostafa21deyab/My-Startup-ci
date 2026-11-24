@@ -20,7 +20,7 @@ evidence store. `summarise` reports the results per onset profile and on the lea
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .datasets import Channel, DatasetMissing, Download, Sample, setup_command
+from .datasets import Adapter, Channel, DatasetMissing, Download, Sample, setup_command
 
 NAME = "skab"
 TITLE = "SKAB · Skoltech Anomaly Benchmark v0.9 (water circulation loop test rig)"
@@ -90,18 +90,17 @@ def _time(text):
     return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
 
 
-class Experiment:
+class Experiment(Adapter):
     """One SKAB file as one run of the data contract: its own split, samples and recorded faults."""
     name, title = NAME, TITLE  # the evidence source: the same rig in every experiment
     channels = CHANNELS
     condition, gate = "line_speed", None  # no operating condition or running state: one band per channel
-    rig = "a water-loop test rig"
+    system = "a water-loop test rig (not a pneumatic cell)"
     bands_title = "Healthy bands · median ± 3·MAD, one band per channel"
 
     def __init__(self, experiment, path):
         self.experiment, self.path = experiment, Path(path)
-        self.slug = experiment.replace("/", "-")
-        self.run_label = f"{NAME} {experiment}"
+        self._slug, self._run_label = experiment.replace("/", "-"), f"{NAME} {experiment}"
         self.kind, self.where, self.onset, self.stated = EXPERIMENTS[experiment]
         lines = self.path.read_text().splitlines()
         header = lines[0].split(";")
@@ -122,6 +121,14 @@ class Experiment:
             raise ValueError(f"SKAB file {self.path} has {len(self.times)} rows; the split needs more than "
                              f"{TRAIN_ROWS}")
         self.scored = {"kind": self.kind, "channels": list(CHANNELS)}
+
+    @property
+    def slug(self):
+        return self._slug
+
+    @property
+    def run_label(self):
+        return self._run_label
 
     def _rows(self, part):
         return range(0, TRAIN_ROWS) if part == "train" else range(TRAIN_ROWS, len(self.times))
@@ -185,14 +192,15 @@ class Experiment:
         return sorted(faults, key=lambda f: (f["began_at"], f["id"]))
 
 
-class SKAB:
+class SKAB(Adapter):
     name = NAME
     title = TITLE
     licence = DOWNLOAD.licence
     citation = ("I. D. Katser, V. O. Kozitsin, \"Skoltech Anomaly Benchmark (SKAB)\", Kaggle 2020, "
                 f"doi:10.34740/KAGGLE/DSV/1693952; data from {REPOSITORY} at commit {COMMIT}")
     channels = CHANNELS
-    rig = Experiment.rig
+    system = Experiment.system
+    bands_title = Experiment.bands_title
     assumed = (
         "The files state no time zone; their datetimes are read as UTC.",
         "Rows are replayed as the files state them, about one a second (measured from the timestamps; 1-247 s "

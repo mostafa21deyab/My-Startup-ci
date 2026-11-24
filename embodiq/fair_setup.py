@@ -135,7 +135,7 @@ class Tail:
         self.base, self.share = base, share
         first, end = (_iso(t) for t in base.split()["train"])
         cut = first + (end - first) * (1 - share)
-        if getattr(base, "condition", None) == "cycle_second":
+        if base.condition == "cycle_second":
             cut = next((s.time for s in base.samples("train", ["CycleCount"])
                         if s.time >= cut and "CycleCount" in s.values), end)
         self.first, self.cut, self.end = first, cut, end
@@ -856,7 +856,7 @@ def dataset_row(method, sections, threshold, runs, label, channels, cost):
 # ---- One dataset ---------------------------------------------------------------------------------------------
 
 def _numeric(adapter, channels):
-    return [c for c in channels if getattr(adapter.channels[c], "kind", "Double") == "Double"]
+    return [c for c in channels if adapter.channels[c].kind == "Double"]
 
 
 def _clip(covered, begin, end):
@@ -872,11 +872,11 @@ def _replay(where, part, channels, scales, numeric, scorer, forecasters, cost, c
     from .truth import read_run
     paths, truth, run_id, observations, covered = record_source(where, part, "held-out", channels)
     try:
-        condition = {"condition": getattr(part, "condition", "line_speed"), "gate": getattr(part, "gate", None)}
+        condition = {"condition": part.condition, "gate": part.gate}
         samples = read_samples(paths["evidence"], {part.name: numeric}, condition)
         detection, heads = detection_traces(samples, scales, {part.name: numeric}, run, cost, scorer, score_from)
         forecast = {}
-        series = part.series() if hasattr(part, "series") else None
+        series = part.series()
         if series is not None:
             segments = read_series(paths["evidence"], paths["inferences"], series, covariates)
             forecast = forecast_traces(segments, series.limit, series.below, run, forecasters, cost, calibration,
@@ -1014,7 +1014,7 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
     several = len(parts) > 1
     channels = adapter.scored["channels"]
     numeric = _numeric(adapter, channels)
-    use_tspulse = scorer is not None and "tspulse" in getattr(adapter, "methods", ("tspulse",))
+    use_tspulse = scorer is not None and "tspulse" in adapter.methods
     tests, validations, fitted = [], [], {}
     for part in parts:
         where = workdir / (part.slug if several else ".")
@@ -1038,7 +1038,7 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
                       score_from=warm.score_from if use_tspulse else None, covariates=covariates)
         run["healthy_hours"] = _healthy_hours(run)
         tests.append(run)
-    early_hours = getattr(adapter, "early_hours", None)
+    early_hours = adapter.early_hours
     # Validation for each test run: the dataset's own validation split, or the other experiments (leave one out).
     val_of = (lambda i: [r for j, r in enumerate(tests) if j != i]) if several else (lambda i: validations)
     runs_label = f"{name} held-out {tests[0]['label']}" if not several else \
@@ -1146,7 +1146,8 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
 
 
 def _series_signal(adapter):
-    return adapter.series().signal if hasattr(adapter, "series") else None
+    series = adapter.series()
+    return series.signal if series is not None else None
 
 
 def _cost_of(method, cost):

@@ -530,7 +530,7 @@ def healthy_rows(adapter, channels, kind):
     from .baseline import Condition
     windows = _windows_of(adapter.recorded_faults("train"), kind)
     # A source with no operating condition or running state (MetroPT-3): one group per signal, every report judged.
-    condition = Condition({"condition": getattr(adapter, "condition", "line_speed"), "gate": getattr(adapter, "gate", None)})
+    condition = Condition({"condition": adapter.condition, "gate": adapter.gate})
     machine, rows, stretches, stretch = {}, [], [], []
     for sample in adapter.samples("train", channels):
         for signal, value in sample.values.items():
@@ -583,7 +583,7 @@ def record_source(directory, adapter, part, channels):
     seconds = (finish - begin).total_seconds()
     clock = {"now": begin}
     truth = TruthStore(paths["truth"], clock=lambda: clock["now"].isoformat())
-    run = truth.start_run({"name": f"{getattr(adapter, 'run_label', adapter.name)} {part}", "source": adapter.name, "part": part,
+    run = truth.start_run({"name": f"{adapter.run_label} {part}", "source": adapter.name, "part": part,
                            "machine_hours": seconds / 3600, "faults": []}, 0, seconds, machine_start=begin)
     for fault in adapter.recorded_faults(part):
         truth.record_fault(run, fault)
@@ -591,8 +591,8 @@ def record_source(directory, adapter, part, channels):
     collected = Collected(store)
     endpoint, namespace = _endpoint(adapter.name), _namespace(adapter.name)
     types = _types(adapter, channels)
-    gap = getattr(adapter, "gap_seconds", None)
-    period = timedelta(seconds=getattr(adapter, "period_seconds", 1))
+    gap = adapter.gap_seconds
+    period = timedelta(seconds=adapter.period_seconds)
     covered = [] if gap else None
     for sample in adapter.samples(part, channels):
         clock["now"] = sample.time
@@ -622,16 +622,12 @@ def _types(adapter, channels):
 
 
 def _bands_title(adapter):
-    return getattr(adapter, "bands_title", METHODS["healthy-bands"]["title"])
-
-
-def _rig(adapter):
-    return getattr(adapter, "rig", "a hydraulic test rig")
+    return adapter.bands_title
 
 
 def _system(adapter):
     """What the source is, as the report's labels say it."""
-    return getattr(adapter, "system", None) or f"{_rig(adapter)} (not a pneumatic cell)"
+    return adapter.system
 
 
 def _noun(method, spec=None):
@@ -701,7 +697,7 @@ def _runs(adapter):
     """The independent runs of a dataset: one for a continuous recording (UCI Hydraulic, MetroPT-3), one per
     experiment when its files are separate sessions of the rig (SKAB: `runs()`), each with its own split, fit and
     replay."""
-    return adapter.runs() if hasattr(adapter, "runs") else [adapter]
+    return adapter.runs()
 
 
 def _fitted(result, methods, forecaster):
@@ -769,7 +765,7 @@ def _replay_run(part, name, methods, channels, where, scorer, forecaster, say, o
         mine[method] = [a for a in raised[spec["kind"]] if a["model"]["id"] == ids[method]]
         sections[method] = recorded_fault_section(recorded, mine[method], kind, f"{name}-{method}",
                                                   f"{spec['title']} · {kind}", noun=_noun(method), covered=covered,
-                                                  early_hours=getattr(part, "early_hours", None))
+                                                  early_hours=part.early_hours)
     unbanded = [c for c in channels if not any(b["signal"] == c for b in bands["bands"])] if bands else []
     return {"run": part, "label": label, "kind": kind, "bands": bands, "health": health, "rules": rules,
             "series": series, "recorded": recorded, "deviations": mine, "sections": sections, "ids": ids,
@@ -787,14 +783,14 @@ def evaluate_dataset(name, directory=None, scorer=None, methods=None, workdir=No
     from .datasets import load
     say = log or (lambda message: None)
     adapter = load(name, directory)
-    methods = tuple(methods or getattr(adapter, "methods", ("healthy-bands", "tspulse")))
+    methods = tuple(methods or adapter.methods)
     for method in methods:
         baseline = METHODS[method]["baseline"]
         if baseline and baseline not in methods:
             raise MissingBaseline(f"{method} is selected without its baseline {baseline}; every learned model is "
                                   "reported beside its simple baseline on the same runs")
     channels = adapter.scored["channels"]
-    used = getattr(adapter, "method_channels", {})
+    used = adapter.method_channels
     off = []
     if "tspulse" in methods and scorer is None:
         off.append(f"TSPulse off (healthy bands only): {scorer_off or 'no TSPulse scorer given'}")
@@ -818,7 +814,7 @@ def evaluate_dataset(name, directory=None, scorer=None, methods=None, workdir=No
                "scored": adapter.scored, "assumed": list(adapter.assumed),
                "channels": {c: adapter.channels[c].describe() for c in ("CycleCount", *channels)
                             if c in adapter.channels}}
-    if hasattr(adapter, "measured_rate"):
+    if adapter.measured_rate() is not None:
         dataset["measured_rate"] = adapter.measured_rate()
     covered = [span for r in results if r["covered"] is not None for span in r["covered"]]
     report = {"note": f"Real analogue: a public dataset ({_system(adapter)}) replayed from files through the data "
@@ -836,8 +832,7 @@ def evaluate_dataset(name, directory=None, scorer=None, methods=None, workdir=No
               {r["label"]: _fitted(r, methods, forecaster) for r in results},
               "rows": rows, "baseline_wins": dataset_baseline_wins(rows), "off": off,
               "sections": results[0]["sections"] if one else {r["label"]: r["sections"] for r in results}}
-    if hasattr(adapter, "summarise"):  # a dataset's own views of the same runs (SKAB: per onset, its leaderboard)
-        report |= adapter.summarise(results, scored)
+    report |= adapter.summarise(results, scored)  # a dataset's own views (SKAB: per onset, its leaderboard)
     return report
 
 

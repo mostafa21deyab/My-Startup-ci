@@ -230,6 +230,9 @@ def test_the_decision_does_not_count_an_unmatched_rate_or_an_untuned_method_as_a
     rows = [base, dataset_row("ewma", "baseline", 0, None, tuned=False), dataset_row("tspulse", "learned", 6, 0.1)]
     [entry] = decision({"t": {"label": "real analogue", "rows": rows}})["entries"]
     assert entry["kept"] is True and entry["baselines"] == ["bands"] and entry["not_tuned_baselines"] == ["ewma"]
+    # Review T4: no healthy test time means no false-positive rate; it is said, never read as infinitely many.
+    kept, why = verdict([base, dataset_row("tspulse", "learned", 9, None)])
+    assert kept is None and "no healthy test time" in why
 
 
 def test_a_dataset_whose_validation_is_too_short_for_one_false_positive_says_its_rate_is_not_matched(tmp_path):
