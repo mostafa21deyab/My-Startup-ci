@@ -17,23 +17,39 @@ from test_early_warning import FakeForecaster, Named, slowing
 from test_tspulse import BANDS, Cell, FakeScorer
 
 SLOW = 0.05  # seconds per model call: a batch of them holds any surrounding lock well past 0.1 s
+OTHER_WRITES = []  # the other worker's writes in the running test (run_beside_a_writer clears it)
+WRITER_RUNS = Event()  # set while the other worker writes: calibration calls before it only sleep
+WRITES_DURING_CALLS = []  # per slow model call: how many times the other worker wrote while it ran
+
+
+def slow_call():
+    """Run a model call that lasts at least SLOW and until the other worker has written twice more (at most 5 s).
+    Waiting on the writes, not on a fixed time, keeps the check sound on a loaded machine (P63: one 0.05 s call
+    left room for only about 5 writes). If the call held the write lock, those writes would fail and be logged."""
+    start, deadline = len(OTHER_WRITES), time.monotonic() + 5
+    time.sleep(SLOW)
+    if not WRITER_RUNS.is_set():
+        return
+    while len(OTHER_WRITES) < start + 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    WRITES_DURING_CALLS.append(len(OTHER_WRITES) - start)
 
 
 class SlowScorer(FakeScorer):
     def errors(self, windows):
-        time.sleep(SLOW)
+        slow_call()
         return super().errors(windows)
 
 
 class SlowForecaster(FakeForecaster):
     def forecast(self, context, steps):
-        time.sleep(SLOW)
+        slow_call()
         return super().forecast(context, steps)
 
 
 class SlowNamed(Named):
     def name(self, history, source):
-        time.sleep(SLOW)
+        slow_call()
         return super().name(history, source)
 
 
@@ -50,7 +66,8 @@ def run_beside_a_writer(evidence, inferences, evaluator, consumer, caplog):
     10 ms with a 0.1 s lock wait. Returns (the other worker's writes, both loops)."""
     other = InferenceStore(inferences)
     other.db.execute("PRAGMA busy_timeout=100")
-    writes = []
+    writes = OTHER_WRITES
+    writes.clear(), WRITES_DURING_CALLS.clear()
 
     def write():
         with other.transaction():
@@ -61,12 +78,14 @@ def run_beside_a_writer(evidence, inferences, evaluator, consumer, caplog):
     writer = Loop("Other writer", "other-writer", write, 0.01)
     done, last = Event(), last_observation(evidence)
     with caplog.at_level(logging.ERROR, logger="embodiq.workers"):
+        WRITER_RUNS.set()
         writer.thread.start()
         worker.thread.start()
         deadline = time.monotonic() + 30
         while evaluated_up_to(inferences, consumer) < last and time.monotonic() < deadline:
             done.wait(0.05)
         worker.stop(), writer.stop()
+        WRITER_RUNS.clear()
     evaluator.close(), other.close()
     assert evaluated_up_to(inferences, consumer) == last, "the slow worker judged every observation"
     return writes, (worker, writer)
@@ -77,7 +96,8 @@ def assert_no_lock_errors(writes, loops, caplog):
     assert errors == [], errors
     assert not any("locked" in r.getMessage() for r in caplog.records)
     assert all(loop.errors == 0 for loop in loops), [loop.status() for loop in loops]
-    assert len(writes) > 5  # the other worker kept writing while the model ran
+    # The other worker kept writing while each model call ran.
+    assert WRITES_DURING_CALLS and min(WRITES_DURING_CALLS) >= 2, WRITES_DURING_CALLS
 
 
 def test_tspulse_scores_outside_its_write_transaction(tmp_path, caplog):
