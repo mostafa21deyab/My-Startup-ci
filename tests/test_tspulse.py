@@ -8,7 +8,7 @@ These tests use a fake scorer at the model seam (`errors`/`embed`), so they need
 marked `real` load the downloaded TSPulse weights from local files only and skip with the reason when absent.
 """
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -23,7 +23,7 @@ from embodiq.baseline import healthy_bands
 from embodiq.fault_scenarios import load_scenario
 from embodiq.inferences import read_inferences
 from embodiq.packaging import NAMESPACE, STATIONS, play
-from embodiq.store import Store
+from embodiq.store import Store, connect_readonly
 from embodiq.truth import TruthStore
 from embodiq import tspulse
 from embodiq.setup_model import setup_tspulse
@@ -329,6 +329,24 @@ def test_real_tspulse_runs_from_local_files_with_no_network_and_flags_the_air_le
                          if s["stations"]["pusher"]["FaultCode"])
             assert hours and hours[0][0] == PUSHER and 10 < hours[0][1] < fault, (hours, fault)
     assert read_inferences(inferences, kind="health_score", source=PUSHER)
+
+
+def test_real_tspulse_in_the_demo_scores_the_same_window_identically_twice(tmp_path):
+    # P56 (owner, 2026-11-24): the demo's health model is loaded the vendor's way (mask_type "user"), so nothing is
+    # hidden at random when it scores: a window's health score and its fingerprint repeat exactly.
+    health = real_health()
+    evidence = tmp_path / "evidence.sqlite"
+    record(evidence, load_scenario("healthy"), 45, datetime(2026, 11, 20, 8, tzinfo=timezone.utc))
+    sampler = tspulse.Sampler(health, PUSHER, {})
+    with closing(connect_readonly(evidence)) as db:
+        for row in db.execute("SELECT * FROM observations WHERE source=? ORDER BY id", (PUSHER,)):
+            sampler.feed(row)
+    windows = tspulse._windows(sampler.state["history"])
+    assert windows and len(windows[0]) > 200  # a demo run is shorter than CONTEXT: left-padded, masked
+    assert health.score(PUSHER, windows) == health.score(PUSHER, windows)
+    assert health.scorer.errors(windows) == health.scorer.errors(windows)
+    first, again = (tspulse.fingerprint(evidence, PUSHER, 4000, health) for _ in range(2))
+    assert first["vector"] == again["vector"]
 
 
 def test_real_tspulse_fingerprint_is_its_register_token_embedding(tmp_path):
