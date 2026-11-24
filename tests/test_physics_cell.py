@@ -49,7 +49,7 @@ def test_both_simulators_are_selectable_by_name_and_the_legacy_one_still_plays_o
 def test_the_physics_cell_is_the_default_and_each_simulator_says_how_its_runs_reach_the_truth_store():
     from embodiq import simulators
     assert simulators.DEFAULT == "physics"  # review S3, stories 7-9; the legacy cell stays selectable by name
-    assert simulators.default_scenario("physics") == "physics-story"
+    assert simulators.default_scenario("physics") == "physics-demo"  # the benchmark keeps physics-story
     assert simulators.default_scenario("legacy") == "full-story"
     legacy, physics = load_scenario("full-story"), load_scenario("physics-story")
     assert simulators.run_scenario("legacy", legacy) == legacy  # old runs keep their scenario record unchanged

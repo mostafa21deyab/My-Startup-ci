@@ -128,7 +128,7 @@ def physics_models(tmp_path_factory):
 def test_the_physics_demo_plays_its_default_fault_story_with_models_learnt_on_the_physics_cell(tmp_path,
                                                                                               physics_models):
     output = tmp_path / "demo.log"
-    played = load_scenario("physics-story")
+    played = load_scenario("physics-demo")
     with output.open("w") as out:
         process = subprocess.Popen([sys.executable, "-m", "embodiq", "demo", "--packaging", "--run-seconds", "30",
                                     "--duration", "8", "--likely-causes-model",
@@ -153,7 +153,7 @@ def test_the_physics_demo_plays_its_default_fault_story_with_models_learnt_on_th
     assert process.returncode == 0, errors
     assert "Traceback" not in errors, errors
     # The physics cell is the default, with its own default story, labelled simulated, physics simplified (Q17).
-    assert "simulator physics" in log and "Fault scenario: physics-story (seed 47)" in log
+    assert "simulator physics" in log and "Fault scenario: physics-demo (seed 47)" in log
     assert f"Simulated packaging cell ({LABEL};" in log and LABEL in page
     assert all(LABEL in m["source_label"] for m in board["machines"])
     # Each stop the physics gives (seed 47: sealer, pusher, sealer, pusher) is narrated and opens its episode.

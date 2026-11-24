@@ -23,7 +23,7 @@ DEFAULT = "physics"
 TRUTH = {"legacy": "injected", "physics": "recorded"}
 # The scenario format each plays with faults (a healthy scenario, with no faults, plays on both).
 FORMATS = {"legacy": None, "physics": "physics"}
-DEFAULT_SCENARIOS = {"legacy": "full-story", "physics": "physics-story"}
+DEFAULT_SCENARIOS = {"legacy": "full-story", "physics": "physics-demo"}  # the benchmark keeps physics-story
 # Q17 (owner): every simulated run is labelled so, on the demo output, the live board and the scorecard.
 LABEL = "simulated, physics simplified"
 

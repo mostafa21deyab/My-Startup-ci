@@ -464,8 +464,8 @@ def test_the_presenter_picks_the_scenario_at_start_and_no_option_injects_a_fault
     result = subprocess.run([sys.executable, "-m", "embodiq", "demo", "--help"], capture_output=True, text=True,
                             timeout=60)
     text = " ".join(result.stdout.split()).replace("- ", "-")
-    assert ("default physics-story on the physics cell, full-story on the legacy cell; built in: air-leak, "
-            "full-story, healthy, physics-story") in text
+    assert ("default physics-demo on the physics cell, full-story on the legacy cell; built in: air-leak, "
+            "full-story, healthy, physics-demo, physics-story") in text
     assert "inject" not in text.lower()
 
 
