@@ -155,8 +155,8 @@ def main():
                             "path into the collector and compare with the replay from files (600 = 10 minutes)")
     seeds.add_argument("--fair", action="store_true",
                        help="Only the fair setup (#72): each model as its docs say it works best (Chronos history "
-                            "sweep at every size set up, TSPulse with 512 points and the vendor anomaly pipeline) "
-                            "beside every simple baseline, every threshold tuned to one false-alarm rate on held-out "
+                            "sweep at every size set up, TSPulse with 512 points and the vendor AD pipeline) "
+                            "beside every simple baseline, every threshold tuned to one rate of false alarms on held-out "
                             "healthy time; on the --dataset sections and, with --simulator physics, the physics cell")
     bridge =commands.add_parser("calibrate-air-supply", help="The bridge (#71): measure MetroPT-3's training split, "
                                  "transfer what it can to the physics cell's air supply and check healthy simulated "
@@ -178,7 +178,7 @@ def main():
     tspulse_setup.add_argument("--models-dir", help="Where the TSPulse files are kept "
                                "(default: EMBODIQ_TSPULSE_DIR or data/models/tspulse-r1)")
     tspulse_setup.add_argument("--revision", choices=("main", "dualhead"), default="main",
-                               help="main (anomaly detection, default) or dualhead (the model card's similarity-search "
+                               help="main (the health score, default) or dualhead (the model card's similarity-search "
                                     "revision, 4.3 MB; fair setup #72)")
     chronos_setup = commands.add_parser("setup-chronos", help="Download the Chronos-Bolt tiny forecast weights once "
                                         "(35 MB, pinned revision; needs the chronos dependency group)")

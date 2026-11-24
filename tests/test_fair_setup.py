@@ -204,11 +204,11 @@ def test_chronos_runs_its_history_sweep_and_its_calibration_is_measured_per_hori
     # The wide band holds every realised step (coverage 1 at each of the 40 steps); its PIT sits in the middle:
     # the realised value equals the median (healthy) or moves by less than 0.4 × width (the 1 bar/h fall).
     wide_cal = calibration["chronos-wide-ctx16"]
-    assert wide_cal["horizon_steps"] == 40 and set(wide_cal["coverage_10_90_per_step"]) == {1.0}
+    assert wide_cal["horizon_steps"] == 40 and set(wide_cal["share_inside_10_90_per_step"]) == {1.0}
     assert sum(wide_cal["pit_all_steps"][4:6]) == sum(wide_cal["pit_all_steps"]) > 0
     # 10 bar above the series every time: never covered, every realised step below all nine deciles (PIT bin 0).
     high_cal = calibration["chronos-high-ctx40"]
-    assert set(high_cal["coverage_10_90_per_step"]) == {0.0}
+    assert set(high_cal["share_inside_10_90_per_step"]) == {0.0}
     assert high_cal["pit_all_steps"][0] == sum(high_cal["pit_all_steps"]) > 0
     # Baselines with bootstrapped paths are calibrated the same way; the plain straight line has no quantiles.
     assert {"last-value", "drift", "straight-line-bootstrap"} <= set(calibration)

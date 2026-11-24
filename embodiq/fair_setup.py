@@ -75,7 +75,7 @@ SETTINGS = {
                                "holds scored recorded faults (the paper's triangulation); else the ensemble",
                 "causal": "every score is assigned to its window's newest point and smoothed over the scores before "
                           "it (the vendor centres and smooths both ways, which reads future points)",
-                "revision": "main (hybrid all-head, the model card's pick for anomaly detection)"},
+                "revision": "main (hybrid all-head, the model card's pick for AD)"},
     "covariates": {"physics": ["InletPressure"], "metropt-3": ["COMP"]},
     "random_seed": 72,
 }
@@ -86,7 +86,7 @@ TITLES = {"bands": "Healthy bands · |z| against median ± MAD per condition",
           "ewma": "EWMA chart · λ 0.2, in units of its own spread",
           "cusum": "CUSUM · two-sided, k 0.5 σ",
           "random-score": "Random score (uniform)",
-          "tspulse": "TSPulse r1 · vendor anomaly pipeline scoring, 512-point context",
+          "tspulse": "TSPulse r1 · vendor AD pipeline scoring, 512-point context",
           "last-value": "Last value · bootstrapped one-step changes (random walk paths)",
           "drift": "Drift · first-to-last line with bootstrapped residuals",
           "straight-line-bootstrap": "Straight line · Theil-Sen over the last 4 h with bootstrapped residuals",
@@ -625,11 +625,11 @@ class Calibration:
             coverage = [round(c / m, 4) if m else None for c, m in zip(self.covered[method], n)]
             out[method] = {"label": "measured on the test runs; outcomes overlap (one assessment per step, 8 h "
                                     "ahead), so they are not independent",
-                           "nominal_coverage": 0.8, "horizon_steps": STEPS, "step_hours": STEP_HOURS,
-                           "n_per_step": n.tolist(), "coverage_10_90_per_step": coverage,
+                           "nominal_share_inside_10_90": 0.8, "horizon_steps": STEPS, "step_hours": STEP_HOURS,
+                           "n_per_step": n.tolist(), "share_inside_10_90_per_step": coverage,
                            "pit_per_step": self.pit[method].tolist(),
                            "pit_all_steps": self.pit[method].sum(axis=0).tolist(),
-                           "mean_coverage": round(float(np.mean([c for c in coverage if c is not None])), 4)
+                           "mean_share_inside_10_90": round(float(np.mean([c for c in coverage if c is not None])), 4)
                            if any(c is not None for c in coverage) else None}
         return out
 
@@ -1004,7 +1004,7 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
     require_all_baselines(rows)
     val_hours = round(sum(r["healthy_hours"] for r in validations), 4) if validations else \
         round(sum(r["healthy_hours"] for r in tests), 4)
-    return {"note": "Fair setup (#72): every method's threshold tuned to one false-alarm rate on validation healthy "
+    return {"note": "Fair setup (#72): every method's threshold tuned to one rate of false alarms on validation healthy "
                     "time only, then scored once on the test runs. Real analogue, not a pneumatic cell and not a "
                     "factory.",
             "settings": SETTINGS, "dataset": name, "system": system,
@@ -1140,7 +1140,7 @@ def evaluate_physics_fair(forecasters=(), scorer=None, run_seconds=60, workdir=N
     notes.append(f"TSPulse not run on the physics cell: a run has {run_seconds * 4} samples, fewer than the "
                  f"{SETTINGS['tspulse']['context']} points of history its documented setup needs (K4); denser "
                  "sampling or longer runs would be an owner choice")
-    return {"note": "Fair setup (#72) on the simulated physics cell: thresholds tuned to one false-alarm rate on the "
+    return {"note": "Fair setup (#72) on the simulated physics cell: thresholds tuned to one rate of false alarms on the "
                     "validation healthy seeds only, then scored once on the test seeds. Simulated, not a real cell.",
             "settings": SETTINGS, "story_scenario": story["name"], "seeds": seeds, "run_seconds": run_seconds,
             "fitted": scales.describe(), "rows": rows, "baseline_wins": fair_wins(rows),
