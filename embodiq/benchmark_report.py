@@ -402,19 +402,31 @@ def gate_section(track, rows, today, table_active, forecaster):
 
 def decision(tracks):
     """Per learned row and track: kept only where it beats every simple baseline of its family on the same runs.
-    Real data decides; a disagreement with the physics cell is listed."""
+    Real data decides; a disagreement with the physics cell is listed. Review T2/S5: a baseline never tuned is left
+    out (named in `not_tuned_baselines`); a learned row never tuned is undecided; a trade-off (neither side dominates)
+    is "not kept" only when every rate in it was matched on validation, else undecided (P53)."""
     entries = []
     for name, track in tracks.items():
         rows = track["rows"]
         for row in (r for r in rows if r["role"] == "learned"):
-            bases = [b for b in rows if b["role"] == "baseline" and b["family"] == row["family"]
-                     and b["runs"] == row["runs"]]
+            same = [b for b in rows if b["role"] == "baseline" and b["family"] == row["family"]
+                    and b["runs"] == row["runs"]]
+            bases = [b for b in same if b["threshold"]["tuned"]]
             beaten_by = [b["method"] for b in bases if not beats(row, b)]
-            entries.append({"model": row["method"], "track": name, "label": track["label"],
-                            "kept": not beaten_by and bool(bases), "not_beaten": beaten_by,
-                            "baselines": [b["method"] for b in bases],
-                            "beats_on": {b["method"]: decided_by(row, b) for b in bases if beats(row, b)},
-                            **compare(row), **thin(row)})
+            entry = {"model": row["method"], "track": name, "label": track["label"],
+                     "kept": not beaten_by and bool(bases), "not_beaten": beaten_by,
+                     "baselines": [b["method"] for b in bases],
+                     "not_tuned_baselines": [b["method"] for b in same if not b["threshold"]["tuned"]],
+                     "beats_on": {b["method"]: decided_by(row, b) for b in bases if beats(row, b)},
+                     **compare(row), **thin(row)}
+            unmatched = [r["threshold"]["rate_note"] for r in (row, *bases) if not r["threshold"]["rate_matched"]]
+            dominated = any(beats(b, row) for b in bases)
+            if not row["threshold"]["tuned"]:
+                entry.update(kept=None, undecided=row["threshold"]["rate_note"])
+            elif beaten_by and unmatched and not dominated:
+                entry.update(kept=None, undecided="a trade-off against " + ", ".join(beaten_by) + " with the false-"
+                             "positive rate not matched on validation, so neither verdict is fair; " + unmatched[0])
+            entries.append(entry)
     real = [e for e in entries if e["label"] == "real analogue"]
     simulated = {e["model"]: e for e in entries if e["label"] == "simulated"}
     kept_real = sorted({e["model"] + (" (thin evidence)" if e["thin"] else "") for e in real if e["kept"]})
@@ -422,9 +434,9 @@ def decision(tracks):
     for model, sim in simulated.items():
         for e in (r for r in real if r["model"] == model):
             if e["kept"] != sim["kept"]:
-                disagreements.append(f"{model}: {'kept' if sim['kept'] else 'not kept'} on the physics cell, "
-                                     f"{'kept' if e['kept'] else 'not kept'} on {e['track']}; real data decides: "
-                                     f"{'keep' if e['kept'] else 'the simple rule ships'}")
+                decides = {True: "keep", False: "the simple rule ships", None: "undecided"}[e["kept"]]
+                disagreements.append(f"{model}: {verdict_text(sim)} on the physics cell, {verdict_text(e)} on "
+                                     f"{e['track']}; real data decides: {decides}")
     untested = sorted(m for m in simulated if not any(e["model"] == m for e in real))
     return {"rule": "kept on a track only where it beats every simple baseline of its family on the same runs: at "
                     "least as many hits, no more false warnings per healthy hour, and better on hits, false rate or "
@@ -433,6 +445,13 @@ def decision(tracks):
             "only_simulated": untested,
             "note": "Several Chronos contexts are tried on the same test runs; keeping the best one of them would be a "
                     "choice made on test data, so each context stands alone."}
+
+
+def verdict_text(entry):
+    """A decision entry's verdict as shown: kept, not kept, or undecided and why."""
+    if entry["kept"] is None:
+        return f"undecided ({entry['undecided']})"
+    return ("kept" if entry["kept"] else "not kept") + (" (thin evidence)" if entry["thin"] else "")
 
 
 def baseline_wins(tracks):
@@ -483,7 +502,7 @@ def card(report):
                     column("hits", "Hits"), column("of", "Of"), column("false_rate", "False per healthy h"),
                     column("lead", "Median lead"), column("delay", "Median delay"), column("verdict", "Kept"),
                     column("beaten", "Not beaten: baselines")],
-        "rows": [e | {"verdict": ("kept" if e["kept"] else "not kept") + (" (thin evidence)" if e["thin"] else ""),
+        "rows": [e | {"verdict": verdict_text(e),
                       "beaten": ", ".join(e["not_beaten"]) or "–"}
                  for e in d["entries"]]})
     for name, track in report["tracks"].items():
@@ -531,6 +550,13 @@ def card(report):
                           "tracks": list(report["tracks"]), "note": NOTE}, "sections": sections}
 
 
+def threshold_status(threshold):
+    """How a row's threshold came about, as shown (review T2/S5): matched, rate not matched, or not tuned."""
+    if not threshold["tuned"]:
+        return "not tuned (opens nothing; not compared)"
+    return "rate matched on validation" if threshold["rate_matched"] else threshold["rate_note"]
+
+
 def _track_section(name, track):
     from .scorecard import column, measure
     physics = track["track"] == "physics"
@@ -548,13 +574,14 @@ def _track_section(name, track):
                      "not_detectable": r.get("not_detectable"),
                      "strict": (r.get("strict_healthy") or {}).get("false_per_healthy_hour"),
                      "bands": "; ".join(f"{k} {g['hits']}/{g['stops']}" for k, g in r["groups"]["speed_band"].items()),
-                     "onsets": "; ".join(f"{k} {g['hits']}/{g['stops']}" for k, g in r["groups"]["onset"].items())})
+                     "onsets": "; ".join(f"{k} {g['hits']}/{g['stops']}" for k, g in r["groups"]["onset"].items()),
+                     "tuning": threshold_status(r["threshold"])})
     columns = [column("method", "Method"), column("role", "Role"), column("label", "Label"), column("hits", "Hits"),
                column("of", "Of"), column("misses", "Misses"), column("n", "N"),
                column("median", "Median delay", unit), column("low", "Low", unit), column("high", "High", unit),
                column("lead", "Median lead", unit), column("false_rate", "False per healthy h"),
                column("early", "Before ② (early line)"), column("bands", "Hits per ② → ③ band"),
-               column("onsets", "Hits per onset")]
+               column("onsets", "Hits per onset"), column("tuning", "Threshold")]
     if physics:
         columns[6:6] = [column("sudden", "Misses · sudden"), column("shared", "Hits with shared credit"),
                         column("not_detectable", "Not detectable")]

@@ -803,8 +803,9 @@ def require_all_baselines(rows):
 def fair_wins(rows):
     """Plain statements of where a simple baseline beats a learned model on the same runs, at the matched rate."""
     wins = []
-    for row in (r for r in rows if r["role"] == "learned"):
-        for base in (r for r in rows if r["role"] == "baseline" and r["runs"] == row["runs"]):
+    for row in (r for r in rows if r["role"] == "learned" and r["threshold"]["tuned"]):
+        for base in (r for r in rows if r["role"] == "baseline" and r["runs"] == row["runs"]
+                     and r["threshold"]["tuned"]):
             unit = row["time_unit"]
             if base["hits"] > row["hits"]:
                 wins.append(f"hits: {base['method']} {base['hits']} vs {row['method']} {row['hits']} of "
@@ -937,10 +938,37 @@ def _tuned(method, validation, tracks_of):
         hours += run["healthy_hours"]
     lookup = {id(t): m for t, m in zip(tracks, masks)}
     try:
-        return tune(tracks, lambda t: lookup[id(t)], hours, *_rules(method))
+        return matching(tune(tracks, lambda t: lookup[id(t)], hours, *_rules(method)))
     except NotTuned as reason:
-        return {"value": math.inf, "not_tuned": str(reason), "validation_healthy_hours": round(hours, 4),
-                "target_rate": SETTINGS["target_false_positives_per_healthy_hour"]}
+        return matching({"value": math.inf, "not_tuned": str(reason), "validation_healthy_hours": round(hours, 4),
+                         "target_rate": SETTINGS["target_false_positives_per_healthy_hour"]})
+
+
+def matching(threshold):
+    """A tuned threshold with what the decision must know (review T2, S5): `tuned` (False: no validation healthy
+    score existed, so it sits at infinity and opens nothing; it is no 0-hit rival), `rate_matched` (the validation
+    budget allowed at least one false positive; with less healthy time than one per target rate, 1/40 h needs 40 h,
+    the threshold only sits above every validation score and the test rate is not matched, P53) and `rate_note`."""
+    rate = SETTINGS["target_false_positives_per_healthy_hour"]
+    hours = threshold["validation_healthy_hours"]
+    tuned = "not_tuned" not in threshold
+    matched = tuned and threshold["budget"] >= 1
+    note = None if matched else (
+        f"not tuned: {threshold['not_tuned']}" if not tuned else
+        f"rate not matched: validation {hours:g} healthy h gives a budget of 0 false positives at {rate:g}/h; one "
+        f"needs {1 / rate:g} h")
+    return threshold | {"tuned": tuned, "rate_matched": matched, "rate_note": note}
+
+
+def pooled_matching(per_run):
+    """`matching` over the per-run thresholds of a dataset of separate runs (SKAB, leave one out)."""
+    marks = [matching(t) if "rate_matched" not in t else t for t in per_run]
+    tuned = any(t["tuned"] for t in marks)
+    matched = tuned and all(t["rate_matched"] for t in marks)
+    notes = sorted({t["rate_note"] for t in marks if t["rate_note"]})
+    return {"tuned": tuned, "rate_matched": matched,
+            "rate_note": None if matched else f"{sum(not t['rate_matched'] for t in marks)} of {len(marks)} runs: "
+                                              + "; ".join(notes[:2])}
 
 
 def _validation_hits(method, validation, tracks_of, theta, early_hours):
@@ -1074,7 +1102,8 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
             "per_experiment": values, "values": _spread(list(values.values())),
             "target_rate": SETTINGS["target_false_positives_per_healthy_hour"],
             "validation": "held-out rows of the other experiments (leave one out)",
-            "not_tuned": {tests[i]["label"]: why for i, why in skipped[method].items() if why.startswith("not tuned")}}
+            "not_tuned": {tests[i]["label"]: why for i, why in skipped[method].items() if why.startswith("not tuned")},
+            **pooled_matching(list(per_run.values()))}
         used = numeric if family_of(method) == "detection" else [_series_signal(adapter)]
         row = dataset_row(method, [scored[method][i][0] for i in indices], threshold, runs_of(indices), label, used,
                           _cost_of(method, cost))
@@ -1348,7 +1377,8 @@ def main(args, say=print):
             unit, delay = row["time_unit"], row["detection_delay"]
             say(f"{name} · {row['method']} ({row['role']}): {row['hits']} of {row['episodes']} hit, median delay "
                 f"{delay['median']} {unit}, {row['false_positives']} false positives in {row['healthy_hours']} healthy test "
-                f"h; threshold matched to {rate:g}/h on validation healthy time")
+                f"h; threshold tuned to {rate:g}/h on validation healthy time: "
+                f"{row['threshold'].get('rate_note') or 'rate matched'}")
         for line in section["baseline_wins"]:
             say(f"Baseline wins ({name}, matched rate): {line}")
     return report
