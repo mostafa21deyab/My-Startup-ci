@@ -397,3 +397,32 @@ def test_setup_with_the_weights_present_downloads_nothing_and_fits_the_healthy_l
     limits = json.loads((tmp_path / tspulse.LIMITS_FILE).read_text())["limits"]
     assert set(limits) == {"pusher-sim", "sealer-sim", "air-line-sim"}
     assert tspulse.load(tmp_path, calibrate_if_missing=False).limits == limits
+
+
+def test_the_health_evaluator_asks_the_model_once_per_batch_not_once_per_sample(tmp_path):
+    # P5 (#66): one model call per sample made real TSPulse slow on a long replay. The same scores either way.
+    from embodiq.multi_seed import record
+
+    class Counting(FakeScorer):
+        calls = 0
+
+        def errors(self, windows):
+            Counting.calls += 1
+            return super().errors(windows)
+
+    evidence = record(tmp_path / "run", load_scenario("healthy"), 7)["evidence"]
+    batched = tspulse.HealthEvaluator(evidence, tmp_path / "batched.sqlite", tspulse.Health(Counting(), BANDS,
+                                                                                           HEALTH.limits))
+    assert batched.step(limit=10 ** 6) > 0
+    batched.close()
+    assert Counting.calls == 1
+    # Reading one observation per step scores at most one sample per call: the scores must be the same.
+    single = tspulse.HealthEvaluator(evidence, tmp_path / "single.sqlite", HEALTH)
+    while single.step(limit=1):
+        pass
+    single.close()
+    batched_scores, single_scores = (
+        [(s["source"], s["started_at"], s["payload"]["score"], s["payload"]["mode"])
+         for s in read_inferences(tmp_path / name, kind="health_score", limit=10 ** 6)]
+        for name in ("batched.sqlite", "single.sqlite"))
+    assert len(batched_scores) > 100 and batched_scores == single_scores

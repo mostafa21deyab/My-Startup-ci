@@ -218,6 +218,28 @@ def test_chronos_runs_its_history_sweep_and_its_calibration_is_measured_per_hori
         assert report["cost"]["methods"][name]["scores"] > 0
 
 
+class WithCovariate(Band):
+    """A fake at the Chronos-2 seam: it takes past covariates beside the context and records them."""
+
+    covariates = True
+
+    def __init__(self):
+        super().__init__("2", width=1000.0)
+        self.given = []
+
+    def forecast_batch(self, contexts, steps, covariates=None):
+        self.given += [(len(c), {k: len(v) for k, v in cov.items()}) for c, cov in zip(contexts, covariates)]
+        return [self.forecast(c, steps) for c in contexts]
+
+
+def test_chronos_2_gets_the_compressor_state_as_a_past_covariate_beside_each_context(tmp_path):
+    model = WithCovariate()
+    report = evaluate_dataset_fair("metropt-3", metropt(tmp_path / "data"), forecasters=[model],
+                                   workdir=tmp_path / "run")
+    assert model.given and all(set(cov) == {"COMP"} and cov["COMP"] == n for n, cov in model.given)
+    assert {f"chronos-2-ctx{c}" for c in fair_setup.SETTINGS["forecast"]["contexts"]} <= set(rows(report))
+
+
 def test_evaluate_seeds_fair_writes_the_fair_section(tmp_path):
     out = tmp_path / "report.json"
     result = subprocess.run([sys.executable, "-m", "embodiq", "evaluate-seeds", "--fair", "--dataset", "uci-hydraulic",
