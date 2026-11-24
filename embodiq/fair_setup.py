@@ -91,6 +91,9 @@ SETTINGS = {
 }
 
 DETECTION_BASELINES = ("bands", "ewma", "cusum", "random-score")
+# Rules beside the baselines on one track only, not demanded of every learned row: the station leak-down test's
+# reading against a level (P37, #73; the physics cell publishes the test, the datasets do not).
+RULES = ("leak-down-test",)
 FORECAST_BASELINES = ("last-value", "drift", "straight-line-bootstrap", "straight-line-trend", "random-chance")
 TITLES = {"bands": "Healthy bands · |z| against median ± MAD per condition",
           "ewma": "EWMA chart · λ 0.2, in units of its own spread",
@@ -101,7 +104,8 @@ TITLES = {"bands": "Healthy bands · |z| against median ± MAD per condition",
           "drift": "Drift · first-to-last line with bootstrapped residuals",
           "straight-line-bootstrap": "Straight line · Theil-Sen over the last 4 h with bootstrapped residuals",
           "straight-line-trend": "Straight line · Theil-Sen over the last 4 h, hours to the limit (dashboard's)",
-          "random-chance": "Random chance (uniform)"}
+          "random-chance": "Random chance (uniform)",
+          "leak-down-test": "Leak-down test rule · a station's latest test reading (bar/min) against a level"}
 STEPS = round(HORIZON_HOURS / STEP_HOURS)
 
 
@@ -775,11 +779,11 @@ def _spread(values):
 
 
 def family_of(method):
-    return "detection" if method in DETECTION_BASELINES or method.startswith("tspulse") else "forecast"
+    return "detection" if method in DETECTION_BASELINES + RULES or method.startswith("tspulse") else "forecast"
 
 
 def role_of(method):
-    return "baseline" if method in DETECTION_BASELINES + FORECAST_BASELINES else "learned"
+    return "baseline" if method in DETECTION_BASELINES + FORECAST_BASELINES + RULES else "learned"
 
 
 def require_all_baselines(rows):
@@ -887,7 +891,7 @@ def _replay(where, part, channels, scales, numeric, scorer, forecasters, cost, c
     return {"label": part.split()["held_out_label"], "truth": recorded, "covered": covered, "kind": kind,
             "tracks": {m: list(t.values()) for m, t in {**detection, **forecast}.items()},
             "heads": list(heads.values()), "score_from": score_from, "observations": observations,
-            "series": series is not None}
+            "series": series is not None, "evidence": paths["evidence"], "part": part}
 
 
 def _as_tuned(tracks, mask, theta, method):
@@ -915,7 +919,9 @@ def _section(run, method, found, early_hours):
 
 
 def _rules(method):
-    spec = SETTINGS["detection"] if family_of(method) == "detection" else SETTINGS["forecast"]
+    if method in RULES:  # one test is one reading: it opens at the reading above the level, closes at the next below
+        return 1, 1
+    spec =SETTINGS["detection"] if family_of(method) == "detection" else SETTINGS["forecast"]
     return (spec["persist"], spec["persist"]) if family_of(method) == "detection" else \
         (spec["open_after"], spec["close_after"])
 
@@ -961,10 +967,12 @@ def _tspulse_variants(runs, validation):
 
 
 def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), workdir=None, log=None, off=None,
-                          methods=None):
+                          methods=None, keep=None):
     """The fair setup on one public dataset (module docstring). `scorer`: TSPulse at its `ad_scores` seam;
     `forecasters`: Chronos models at the forecaster seam. `methods` limits the rows (a learned row without every
-    baseline of its family fails the benchmark: MissingBaseline)."""
+    baseline of its family fails the benchmark: MissingBaseline). `keep`: a dict the one report (#73) reads back:
+    the test runs ("tests", each with its evidence path and truth) and per method its test sections, thresholds and
+    test tracks ("methods")."""
     from .datasets import load
     from .multi_seed import _runs, _system, healthy_rows
     say = log or (lambda message: None)
@@ -1035,6 +1043,9 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
                 test_tracks = run["tracks"].get(method, [])
             found = alarms(test_tracks, threshold["value"], method, *_rules(method))
             sections.append(_section(run, method, found, early_hours))
+            if keep is not None:
+                keep.setdefault("methods", {}).setdefault(method, []).append(
+                    {"run": i, "threshold": threshold, "shown": found, "section": sections[-1]})
             per_run[run["label"]] = threshold
             counted += _as_tuned(test_tracks, healthy_mask(run["truth"], run["kind"], run["score_from"]),
                                  threshold["value"], method)
@@ -1050,6 +1061,8 @@ def evaluate_dataset_fair(name, directory=None, scorer=None, forecasters=(), wor
         rows.append(dataset_row(method, sections, threshold, runs_label, label, used, _cost_of(method, cost)))
         rows[-1]["false_alarms_counted_as_tuned"] = _rate(counted, rows[-1]["healthy_hours"])
     require_all_baselines(rows)
+    if keep is not None:
+        keep.update(tests=tests, early_hours=early_hours, system=_system(adapter), adapter=adapter)
     val_hours = round(sum(r["healthy_hours"] for r in validations), 4) if validations else \
         round(sum(r["healthy_hours"] for r in tests), 4)
     return {"note": "Fair setup (#72): every method's threshold tuned to one rate of false alarms on validation healthy "
@@ -1114,7 +1127,9 @@ def physics_row(method, story, healthy, healthy_hours, threshold, cost):
     false = sum(healthy)
     label = "simulated (physics cell) · test seeds only; threshold tuned on the validation healthy seeds"
     return _row_common(method, threshold, "physics test seeds", label,
-                       ["StrokeTime"] if family_of(method) == "forecast" else "banded signals", cost) | {
+                       ["StrokeTime"] if family_of(method) == "forecast" else
+                       ["LeakDownExtended", "LeakDownRetracted", "LeakDownRate"] if method in RULES else
+                       "banded signals", cost) | {
         "time_unit": "h", "episodes": len(scored), "hits": hits, "misses": misses,
         "sudden": sum(r["result"] == SUDDEN for r in results), "hit_share_ci_95": wilson(hits, len(scored)),
         "detection_delay": _spread([r["delay_hours"] for r in scored if r["result"] == "Hit"]),
@@ -1129,6 +1144,30 @@ def physics_row(method, story, healthy, healthy_hours, threshold, cost):
         "false_alarms_per_healthy_hour": round(false / healthy_hours, 4) if healthy_hours else None}
 
 
+def leak_down_traces(evidence, cost):
+    """source -> track of the leak-down test rule: at every sample, the source's latest leak-down readings (a
+    station's held extended and retracted, the air line's whole-cell decay), the larger one as its score. A reading
+    stands until the next test (the cell publishes it so), so its score does too."""
+    from .physics_cell import LEAK_TESTS, STATIONS
+    channels = {spec["source"]: [s for s in spec["signals"] if s in (*LEAK_TESTS, "LeakDownRate")]
+                for spec in STATIONS.values()}
+    samples = read_samples(evidence, {source: signals for source, signals in channels.items() if signals},
+                           {"gate": None})
+    out = {}
+
+    def compute():
+        for source, rows in samples.items():
+            track = _track(source)
+            for first, last, _, values in rows:
+                readings = {s: v for s, v in values.items() if _number(v)}
+                if readings:
+                    top = max(readings, key=readings.get)
+                    _add(track, first, last, float(readings[top]), 0, top)
+            out[source] = _finish(track)
+    cost.timed("leak-down-test", compute, sum(len(r) for r in samples.values()))
+    return out
+
+
 def _physics_run(where, scenario, seed, run_seconds, scales, numeric, forecasters, cost, calibration, contexts):
     from .early_warning import Series
     from .multi_seed import record
@@ -1136,6 +1175,7 @@ def _physics_run(where, scenario, seed, run_seconds, scales, numeric, forecaster
     paths = record(where, scenario, seed, run_seconds, cell="physics")
     samples = read_samples(paths["evidence"], numeric, {})
     detection, _ = detection_traces(samples, scales, numeric, f"physics-{scenario['name']}-{seed}", cost)
+    detection["leak-down-test"] = leak_down_traces(paths["evidence"], cost)
     segments = read_series(paths["evidence"], paths["inferences"], Series(),
                            SETTINGS["covariates"]["physics"])
     forecast = forecast_traces(segments, Series().limit, False, f"physics-{scenario['name']}-{seed}", forecasters,
@@ -1143,13 +1183,15 @@ def _physics_run(where, scenario, seed, run_seconds, scales, numeric, forecaster
     truth = read_run(paths["truth"])
     return {"label": f"{scenario['name']} seed {seed}", "truth": truth, "kind": None, "covered": None,
             "score_from": None, "healthy_hours": truth["run_seconds"] * truth["compression"] / 3600,
-            "tracks": {m: list(t.values()) for m, t in {**detection, **forecast}.items()}, "heads": []}
+            "tracks": {m: list(t.values()) for m, t in {**detection, **forecast}.items()}, "heads": [],
+            "evidence": paths["evidence"]}
 
 
 def evaluate_physics_fair(forecasters=(), scorer=None, run_seconds=60, workdir=None, log=None, off=None,
-                          story_scenario=None, seeds=None, methods=None):
+                          story_scenario=None, seeds=None, methods=None, keep=None):
     """The fair setup on the physics cell: fit on its fit seeds, tune on its validation healthy seeds, score the
-    story seeds against their recorded faults and count false alarms on the healthy test seeds."""
+    story seeds against their recorded faults and count false alarms on the healthy test seeds. `keep`: a dict the
+    one report (#73) reads back: the runs by group ("runs") and each method's threshold ("thresholds")."""
     from .baseline import simulated_healthy
     from .fault_scenarios import load_scenario
     from .multi_seed import PHYSICS_STORY, physics_method
@@ -1176,6 +1218,8 @@ def evaluate_physics_fair(forecasters=(), scorer=None, run_seconds=60, workdir=N
     rows = []
     for method in names:
         threshold = _tuned(method, runs["validation"], lambda r: r["tracks"].get(method, []))
+        if keep is not None:
+            keep.setdefault("thresholds", {})[method] = threshold
         kind = "deviation" if family_of(method) == "detection" else "early_warning"
         results = [physics_method(r["truth"], alarms(r["tracks"][method], threshold["value"], method,
                                                      *_rules(method)), kind) for r in runs["story"]]
@@ -1187,6 +1231,8 @@ def evaluate_physics_fair(forecasters=(), scorer=None, run_seconds=60, workdir=N
                       for r in runs["healthy"])
         rows[-1]["false_alarms_counted_as_tuned"] = _rate(counted, hours)
     require_all_baselines(rows)
+    if keep is not None:
+        keep["runs"] = runs
     notes = list(off or [])
     notes.append(f"TSPulse not run on the physics cell: a run has {run_seconds * 4} samples, fewer than the "
                  f"{SETTINGS['tspulse']['context']} points of history its documented setup needs (K4); denser "

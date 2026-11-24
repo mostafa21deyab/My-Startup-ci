@@ -289,7 +289,7 @@ def test_the_tile_and_the_overview_show_the_early_warning_with_both_estimates_as
     assert re.fullmatch(r"Early warning · timeouts in ~[\d.]+ h on the straight-line trend", warning["label"])
     assert warning["detail"].startswith("Straight-line trend over the last 4 h: ~")
     assert " · beside it, for comparison: Chronos median ~" in warning["detail"] and "(10–90%: " in warning["detail"]
-    assert "chance within 4 h: " in warning["detail"] and "%, within 8 h: " in warning["detail"]
+    assert "largest single-step chance within 4 h: " in warning["detail"] and "%, within 8 h: " in warning["detail"]
     # Code owns the note beside every Chronos chance: its quantiles are not calibrated.
     assert warning["detail"].endswith("% (Chronos forecast, not calibrated)")
     assert warning["methods"] == ["straight-line trend", "fake forecaster"]
@@ -300,11 +300,37 @@ def test_the_tile_and_the_overview_show_the_early_warning_with_both_estimates_as
                                                "label": "1 early warning · straight-line trend and Chronos"}
 
 
+class LateStep:
+    """A forecaster whose quantiles all sit below the timeout for the first 4 h and all above it after: its chance
+    is at the 10% floor within 4 h and at the 90% cap within 8 h."""
+
+    id, version, title = "late-step", "1", "late step"
+
+    def forecast(self, context, steps):
+        return [[500.0 if k < 20 else 1500.0] * len(LEVELS) for k in range(steps)]
+
+
+def test_the_dashboard_labels_the_chronos_chance_as_what_it_computes_and_shows_the_floor(tmp_path):
+    """K1 (#73): the chance shown is the largest single-step chance read off the quantiles, not the chance of a
+    timeout at any point within the window, so it is labelled so; at the 10% floor it shows "<10%" (K11), at the
+    90% cap "≥90%"."""
+    evidence, workflow, inferences = (tmp_path / f"{n}.sqlite" for n in ("evidence", "workflow", "inferences"))
+    slowing(evidence, faulted=False)
+    with application(evidence, workflow, inference_path=inferences,
+                     early_warning={"forecaster": LateStep()}) as url:
+        warning = wait_for(lambda: (m := tile(url)).get("early_warning") and m)["early_warning"]
+    assert warning["detail"].endswith("largest single-step chance within 4 h: <10%, within 8 h: ≥90% "
+                                      "(Chronos forecast, not calibrated)"), warning["detail"]
+    assert "chance within 4 h: 10%" not in warning["detail"]
+
+
 def test_the_chronos_not_calibrated_note_is_kept_in_german():
     from embodiq.language import phrase
-    german, done = phrase("Chronos forecast (comparison) · timeouts likely in ~2.4 h, chance within 4 h: 62%, "
-                          "within 8 h: 81% (Chronos forecast, not calibrated)", "de")
-    assert done and german.endswith("innerhalb von 8 h: 81 % (Chronos-Prognose, nicht kalibriert)"), german
+    german, done = phrase("Chronos forecast (comparison) · timeouts likely in ~2.4 h, largest single-step chance "
+                          "within 4 h: <10%, within 8 h: 81% (Chronos forecast, not calibrated)", "de")
+    assert done and german.endswith("innerhalb von 4 h: <10 %, innerhalb von 8 h: 81 % (Chronos-Prognose, nicht "
+                                    "kalibriert)"), german
+    assert "größte Einzelschritt-Wahrscheinlichkeit" in german
 
 
 def test_without_the_early_warning_the_forecast_stays_unavailable(tmp_path):
@@ -360,8 +386,9 @@ def test_a_chronos_only_warning_still_heads_with_the_straight_line_estimate():
     assert view["label"] == ("Early warning · straight-line trend: not rising (no warning) · Chronos forecast warns "
                              "(comparison, not calibrated)")
     assert view["detail"] == ("Straight-line trend over the last 4 h: not rising · beside it, for comparison: "
-                              "Chronos median ~2.4 h (10–90%: 1.2 h to 3.6 h), chance within 4 h: 62%, within 8 h: "
-                              "81% (Chronos forecast, not calibrated)")
+                              "Chronos median ~2.4 h (10–90%: 1.2 h to 3.6 h), largest single-step chance within "
+                              "4 h: 62%, "
+                              "within 8 h: 81% (Chronos forecast, not calibrated)")
     both = early_warning.warning_view([warning("chronos-bolt-tiny", 3.0), warning(early_warning.TREND_ID, 3.0)])
     assert both["label"] == "Early warning · timeouts in ~3 h on the straight-line trend"
     assert both["methods"] == ["straight-line trend", "Chronos-Bolt tiny"]
