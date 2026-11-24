@@ -51,7 +51,9 @@ Model files may live in another checkout. Point at them with `--tspulse-dir`, `-
 8. Snapshots every page and API route while the run is live and checks none shows the injected faults.
 9. Writes `checklist.md`, `checklist.json` and `rehearsal.log` to `data/rehearsals/<time>/` (or `--out`).
 
-It takes about 10 to 15 minutes. Exit code 0 means every checklist line passed.
+It takes about 7 to 9 minutes at 60 s playback (measured: physics 534 s, legacy 424–502 s). Exit code 0 means every checklist line passed.
+
+A presenter may slow playback: rehearse that speed too, e.g. `uv run python -m embodiq rehearse --run-seconds 600` (about 10 min more).
 
 ## Presenter checklist: final run with Wi-Fi off
 
