@@ -112,9 +112,9 @@ def main():
         site.add_argument("--model", choices=MODELS, help="Local model profile that words explanations and "
                           f"answers (default: EMBODIQ_MODEL, else {DEFAULT_MODEL}; see docs/research/"
                           "2026-11-21-writer-bake-off.md)")
-    walkthrough.add_argument("--warning-threshold", type=float, default=0.5,
-                             help="With --packaging: Chronos's largest single-step chance of a timeout within 8 "
-                                  "machine hours an early warning needs, 0.1 to 0.9 (default 0.5)")
+    walkthrough.add_argument("--warning-budget", type=float, default=1 / 40,
+                             help="With --packaging: false early warnings per healthy machine hour the signal-only "
+                                  "gate's levels are tuned to on held-out healthy runs (default 0.025, 1 per 40 h)")
     trainer = commands.add_parser("train-likely-causes", help="Generate incidents on the simulated cell, train and "
                                   "calibrate the likely-causes model (CPU, about a minute)")
     trainer.add_argument("--incidents", type=int, default=10000, help="Generated incident episodes (default 10000: "
@@ -308,15 +308,15 @@ def main():
                     check_confidence_level(args.confidence_level)
                 except ValueError as error:
                     parser.error(str(error))
-                from .early_warning import check_threshold
+                from .early_warning import check_budget
                 try:
-                    check_threshold(args.warning_threshold)
+                    check_budget(args.warning_budget)
                 except ValueError as error:
                     parser.error(str(error))
                 packaging = {"scenario_name": args.fault_scenario, "seed": args.seed, "run_seconds": args.run_seconds,
                              "likely_causes": {"model": args.likely_causes_model,
                                                "confidence_level": args.confidence_level},
-                             "warning_threshold": args.warning_threshold,
+                             "warning_budget": args.warning_budget,
                              # The local model words each fault episode's evidence pack (#54), through the
                              # automatic investigation flow; without it the template writes every explanation.
                              "live_explanation": args.live_investigation, "language": args.language,

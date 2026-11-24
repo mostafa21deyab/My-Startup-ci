@@ -138,7 +138,7 @@ def today_gate(evidence, forecaster, likely_causes, series=None, tag="today"):
     from .multi_seed import drain
     path = Path(evidence).with_name(f"{tag}.sqlite")
     path.unlink(missing_ok=True)
-    drain(Watcher(evidence, path, forecaster, DEFAULT_THRESHOLD, likely_causes, series=series))
+    drain(Watcher(evidence, path, forecaster, DEFAULT_THRESHOLD, likely_causes, series=series, gate="cause-table"))
     shown = read_inferences(path, kind="early_warning", limit=10 ** 7)
     return {"trend": [w for w in shown if w["model"]["id"] == TREND_ID],
             "chronos": [w for w in shown if w["model"]["id"] != TREND_ID]}

@@ -117,6 +117,26 @@ PATTERNS = [
                                                     "Prognose."),
     (r"Early warning · timeouts in ~(?P<n1>[\d.]+) h on the straight-line trend",
      "Frühwarnung · Zeitüberschreitungen in ~{n1} h laut Geradentrend"),
+    (r"Early warning · timeouts likely within (?P<n1>[\d.]+) h on the straight-line trend",
+     "Frühwarnung · Zeitüberschreitungen wahrscheinlich innerhalb von {n1} h laut Geradentrend"),
+    (r"Chronos forecast \(comparison\) · timeouts likely (?P<when>in ~[\d.]+ h|within [\d.]+ h), chance of a "
+     r"timeout at any point \(bounds from its quantiles\) within (?P<n1>[\d.]+) h: (?P<n2>[<≥]?\d+(?:–[<≥]?\d+)?)%, "
+     r"within (?P<n4>[\d.]+) h: (?P<n5>[<≥]?\d+(?:–[<≥]?\d+)?)% \(Chronos forecast, not calibrated\)",
+     "Chronos-Prognose (Vergleich) · Zeitüberschreitungen wahrscheinlich {when}, Wahrscheinlichkeit einer "
+     "Zeitüberschreitung zu irgendeinem Zeitpunkt (Grenzen aus ihren Quantilen) innerhalb von {n1} h: {n2} %, "
+     "innerhalb von {n4} h: {n5} % (Chronos-Prognose, nicht kalibriert)"),
+    (r"Straight-line trend over the last (?P<n1>[\d.]+) h: (?P<trend>~[\d.]+ h|not rising), chance of a timeout at "
+     r"any point within (?P<n2>[\d.]+) h: (?P<n3>\d+)% \(bootstrapped residuals, not calibrated\) · beside it, for "
+     r"comparison: (?P<chronos>.+)",
+     "Geradentrend über die letzten {n1} h: {trend}, Wahrscheinlichkeit einer Zeitüberschreitung zu irgendeinem "
+     "Zeitpunkt innerhalb von {n2} h: {n3} % (gebootstrappte Residuen, nicht kalibriert) · daneben zum Vergleich: "
+     "{chronos}"),
+    (r"Chronos median (?P<median>~[\d.]+ h|> [\d.]+ h) \(10–90%: (?P<low>.+?) to (?P<high>.+?)\), chance of a "
+     r"timeout at any point \(bounds from its quantiles\) within (?P<n1>[\d.]+) h: (?P<n2>[<≥]?\d+(?:–[<≥]?\d+)?)%, "
+     r"within (?P<n4>[\d.]+) h: (?P<n5>[<≥]?\d+(?:–[<≥]?\d+)?)% \(Chronos forecast, not calibrated\)",
+     "Chronos-Median {median} (10–90 %: {low} bis {high}), Wahrscheinlichkeit einer Zeitüberschreitung zu "
+     "irgendeinem Zeitpunkt (Grenzen aus ihren Quantilen) innerhalb von {n1} h: {n2} %, innerhalb von {n4} h: "
+     "{n5} % (Chronos-Prognose, nicht kalibriert)"),
     (r"Early warning · straight-line trend: (?P<trend>~[\d.]+ h|not rising) \(no warning\) · Chronos forecast warns "
      r"\(comparison, not calibrated\)",
      "Frühwarnung · Geradentrend: {trend} (keine Warnung) · die Chronos-Prognose warnt (Vergleich, nicht kalibriert)"),

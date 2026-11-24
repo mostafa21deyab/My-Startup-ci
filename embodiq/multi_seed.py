@@ -134,7 +134,7 @@ def replay(directory, scenario, seed, health=None, forecaster=None, likely_cause
     if health is not None:
         from .tspulse import HealthEvaluator
         drain(HealthEvaluator(paths["evidence"], paths["inferences"], health))
-    drain(Watcher(paths["evidence"], paths["inferences"], forecaster, threshold, likely_causes))
+    drain(Watcher(paths["evidence"], paths["inferences"], forecaster, threshold, likely_causes, gate="cause-table"))
     workflow = Workflow(paths["evidence"], paths["workflow"], inference_path=paths["inferences"])
     while workflow.sync(2000)["sync"]["more"]:
         pass
@@ -715,7 +715,7 @@ def _replay_run(part, name, methods, channels, where, scorer, forecaster, say, o
         if series is not None:
             from .early_warning import Watcher
             drain(Watcher(paths["evidence"], paths["inferences"], forecaster if "chronos" in methods else None,
-                           series=series))
+                           series=series, gate="cause-table"))
         truth.end_run(run)  # only now can the recorded faults be read
     finally:
         truth.close()
@@ -971,7 +971,7 @@ def main(args, say=print):
                 scorer = health.scorer
                 say(f"TSPulse on: {health.model['title']}")
             elif datasets:
-                scorer = tspulse.TSPulseScorer()
+                scorer = tspulse.TSPulseScorer(mask_type=tspulse.MASK_TYPE)  # the vendor way, as the demo (P69)
                 say(f"TSPulse on: {scorer.title}")
         except tspulse.Unavailable as error:
             scorer_off = str(error)

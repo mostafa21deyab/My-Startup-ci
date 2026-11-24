@@ -334,6 +334,17 @@ def forecaster():
     return chronos
 
 
+def warning_options(simulator, budget=None):
+    """The early warning the dashboard runs: the signal-only gate (owner Q7), its levels tuned to the false-warning
+    budget on the simulator's held-out healthy seeds (cached), said with what they are."""
+    from .early_warning import BUDGET_PER_HOUR, levels_text, tuned_levels
+    chronos = forecaster()
+    levels = tuned_levels(simulator, chronos, budget=budget or BUDGET_PER_HOUR,
+                          log=lambda message: print(message, flush=True))
+    print(f"Early warning: {levels_text(levels)}.", flush=True)
+    return {"forecaster": chronos, "levels": {m: levels[m] for m in ("trend", "chronos") if m in levels}}
+
+
 def _seconds(start, end):
     return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
 
@@ -399,11 +410,11 @@ async def report_writers(url, until):
 
 
 async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, seed=None, run_seconds=60,
-                         likely_causes=None, warning_threshold=0.5, live_explanation=False, language=None,
+                         likely_causes=None, warning_budget=None, live_explanation=False, language=None,
                          simulator=DEFAULT_SIMULATOR):
     """`likely_causes`: {"model": trained model directory, "confidence_level": 0.9}. Without a trained model the
-    demo runs without likely causes and says how to train one. `warning_threshold`: the chance an early warning
-    needs. `live_explanation`: the local model (EMBODIQ_MODEL_URL, EMBODIQ_MODEL) words each fault episode's
+    demo runs without likely causes and says how to train one. `warning_budget`: the false warnings per healthy hour
+    the early warning's signal-only gate is tuned to (default `early_warning.BUDGET_PER_HOUR`, 1 per 40 h). `live_explanation`: the local model (EMBODIQ_MODEL_URL, EMBODIQ_MODEL) words each fault episode's
     evidence pack through the automatic investigation flow, one attempt per episode; else the template writes.
     `simulator`: which simulated cell plays (`embodiq.simulators`); the same servers, collectors, dashboard and
     evaluators run either way, with that cell's signals, healthy bands and TSPulse limits."""
@@ -455,7 +466,7 @@ async def packaging_demo(duration, exit_event, scenario_name=DEFAULT_SCENARIO, s
                                  truth_path=directory / "truth.sqlite", baseline=healthy_bands(simulator),
                                  inference_path=directory / "inferences.sqlite", likely_causes=named,
                                  procedure_catalog=catalog, health=health,
-                                 early_warning={"forecaster": forecaster(), "threshold": warning_threshold},
+                                 early_warning=warning_options(simulator, warning_budget),
                                  explanations=True, case_memory=memory, language=language)
             thread = Thread(target=server.serve_forever, daemon=True, name="embodiq-packaging-demo-http")
             thread.start()

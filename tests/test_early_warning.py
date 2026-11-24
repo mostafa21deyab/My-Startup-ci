@@ -28,6 +28,8 @@ PUSHER = "pusher-sim"
 
 
 LEVELS = early_warning.LEVELS
+# The signal-only gate's levels in tests: a set chance, not tuned (the demo tunes its own: `tuned_levels`).
+TEST_LEVELS = {"trend": 0.5, "chronos": 0.5}
 
 
 class FakeForecaster:
@@ -64,10 +66,19 @@ def test_a_straight_ramp_gives_the_straight_line_estimate_and_the_chronos_quanti
     assert chronos["range_hours"] == [pytest.approx(2.8), None]
     assert chronos["chance"] == {"4": pytest.approx(0.25), "8": pytest.approx(0.75)}
     assert chronos["warn"] is True
+    # Review S2: from quantiles alone the chance of a timeout at ANY step is only bounded: at least the largest
+    # single-step chance (steps move together), at most 1 − Π(1 − p) (steps independent); here 4 h ahead the steps
+    # pass from 0 % (clamped to 10 %) to 25 %, so the upper bound is far above 25 %.
+    assert chronos["chance_upper"]["8"] == pytest.approx(1.0, abs=0.001)
+    assert 0.25 < chronos["chance_upper"]["4"] <= 1
+    assert early_warning.path_bounds([0.1, 0.5]) == (0.5, pytest.approx(0.55))
 
 
 def watch(evidence, inferences, forecaster=None, **options):
-    """Forecast every new observation once, as the server thread does."""
+    """Forecast every new observation once, as the server thread does (the signal-only gate at TEST_LEVELS unless
+    the options say otherwise)."""
+    if options.get("gate", "signal-only") == "signal-only":
+        options.setdefault("levels", TEST_LEVELS)
     watcher = Watcher(evidence, inferences, forecaster, **options)
     try:
         while watcher.step(limit=50):
@@ -123,14 +134,15 @@ def test_the_forecast_context_holds_only_strokes_reported_up_to_the_forecast_tim
             calls.append((list(context), read[0]))
             return super().forecast(context, steps)
 
-    watcher = Watcher(evidence, inferences, Recording())
+    watcher = Watcher(evidence, inferences, Recording(), levels=TEST_LEVELS)
     try:
         while (count := watcher.step(limit=1)):
             read[0] += count
     finally:
         watcher.close()
     # A sample completes when the next one's first report is read: the forecast in step k+1 sees reports 1..k.
-    assert len(calls) == 20 + 15 - early_warning.MIN_POINTS + 1  # one per completed sample once there are ten
+    # No Chronos forecast before one 16-step input patch (K2): one per completed sample from the 16th.
+    assert len(calls) == 20 + 15 - early_warning.CHRONOS_MIN_POINTS + 1
     for context, rows_read in calls:
         assert context == [value for observation_id, value in strokes if observation_id <= rows_read]
     assert calls[-1][0][-1] == 450.0 + 30 * 15 and 1180.0 not in calls[-1][0]  # the fault stroke never forecast
@@ -174,11 +186,70 @@ def test_a_warning_names_its_likely_cause_and_the_sop_to_plan(tmp_path):
     assert payload["sop"] == {"id": "sop-A", "version": "1", "title": "Fix A on pusher"}
 
 
-def test_no_warning_when_the_likely_causes_are_only_sudden(tmp_path):
+def test_the_cause_table_gate_hides_a_warning_whose_likely_causes_are_only_sudden(tmp_path):
+    # Today's gate before #62, kept only as the benchmark's comparison (owner Q7).
     evidence, inferences = tmp_path / "evidence.sqlite", tmp_path / "inferences.sqlite"
     slowing(evidence)
-    assert watch(evidence, inferences, FakeForecaster(), likely_causes=Named("B")) == []
-    assert watch(evidence, tmp_path / "other.sqlite", FakeForecaster(), likely_causes=Named("B", "C"))
+    assert watch(evidence, inferences, FakeForecaster(), likely_causes=Named("B"), gate="cause-table") == []
+    assert watch(evidence, tmp_path / "other.sqlite", FakeForecaster(), likely_causes=Named("B", "C"),
+                 gate="cause-table")
+
+
+def test_the_signal_only_gate_warns_from_the_signal_and_shows_likely_causes_only_as_context(tmp_path):
+    # Owner Q7, review S1: a sudden or unfamiliar likely cause never hides a warning; it is shown beside it.
+    evidence = tmp_path / "evidence.sqlite"
+    slowing(evidence)
+    for name, named in (("sudden", Named("B")), ("unfamiliar", Unfamiliar())):
+        warnings = watch(evidence, tmp_path / f"{name}.sqlite", FakeForecaster(), likely_causes=named)
+        assert {w["model"]["id"] for w in warnings} == {"straight-line-trend", "fake-forecaster"}
+        assert all(w["payload"]["gate"] == "signal-only" for w in warnings)
+    [trend] = [w for w in watch(evidence, tmp_path / "b.sqlite", FakeForecaster(), likely_causes=Named("B"))
+               if w["model"]["id"] == "straight-line-trend"]
+    assert [c["name"] for c in trend["payload"]["likely_causes"]] == ["Pusher P1 · extended end sensor dead or shifted"]
+
+
+def test_a_signal_only_warning_opens_at_the_second_check_in_a_row_at_its_level(tmp_path):
+    evidence = tmp_path / "evidence.sqlite"
+    slowing(evidence)
+    chances = []
+    watcher = Watcher(evidence, tmp_path / "inferences.sqlite", None, levels=TEST_LEVELS,
+                      on_assess=lambda source, method, chance, received: chances.append((chance, received)))
+    try:
+        while watcher.step(limit=50):
+            pass
+    finally:
+        watcher.close()
+    [warning] = read_inferences(tmp_path / "inferences.sqlite", kind="early_warning")
+    # The straight line's path chance (bootstrapped residuals) first reaches 0.5 at one check; the warning starts
+    # there and is declared (can be shown) at the next one, as the fair setup's 2-in-a-row rule.
+    first = next(k for k, (c, _) in enumerate(chances) if c is not None and c >= 0.5)
+    assert chances[first + 1][0] >= 0.5
+    assert warning["started_at"] == chances[first][1] and warning["payload"]["declared_at"] == chances[first + 1][1]
+    assert warning["payload"]["levels"] == {"trend": 0.5} and 0 <= warning["payload"]["trend_chance"] <= 1
+
+
+def test_the_signal_only_gate_needs_levels_from_the_false_warning_budget(tmp_path):
+    with pytest.raises(ValueError, match="tuned_levels"):
+        Watcher(tmp_path / "e.sqlite", tmp_path / "i.sqlite", FakeForecaster(), levels={"trend": 0.5})
+
+
+def test_levels_are_tuned_to_the_false_warning_budget_on_healthy_runs_only(tmp_path):
+    # 60 healthy samples, 12 machine h: at 1 false warning per 40 healthy h the budget is 0, so each level sits just
+    # above the highest chance any two checks in a row reached on healthy time; the healthy run then never warns and
+    # the slowing run does (its chances rise far above healthy ones).
+    healthy = tmp_path / "healthy.sqlite"
+    pusher = Cell(healthy)
+    for index in range(60):
+        pusher.healthy(index)
+    pusher.close()
+    levels = early_warning.tune_levels([(healthy, 12.0, 1.0)], FakeForecaster())
+    assert set(levels) == {"trend", "chronos", "tuning"}
+    assert levels["tuning"]["trend"]["budget"] == 0 and levels["tuning"]["trend"]["validation_false_positives"] == 0
+    given = {m: levels[m] for m in ("trend", "chronos")}
+    assert watch(healthy, tmp_path / "h.sqlite", FakeForecaster(), levels=given) == []
+    slow = tmp_path / "slowing.sqlite"
+    slowing(slow)
+    assert watch(slow, tmp_path / "s.sqlite", FakeForecaster(), levels=given)
 
 
 class Unfamiliar:
@@ -188,21 +259,22 @@ class Unfamiliar:
         return {"confidence_level": 0.9, "causes": [], "unfamiliar": {"flag": True, "p_value": 0.001}}
 
 
-def test_no_warning_when_the_pattern_is_unfamiliar_since_no_gradual_known_cause_fits(tmp_path):
+def test_the_cause_table_gate_hides_a_warning_when_the_pattern_is_unfamiliar(tmp_path):
     evidence, inferences = tmp_path / "evidence.sqlite", tmp_path / "inferences.sqlite"
     slowing(evidence)
-    assert watch(evidence, inferences, FakeForecaster(), likely_causes=Unfamiliar()) == []
+    assert watch(evidence, inferences, FakeForecaster(), likely_causes=Unfamiliar(), gate="cause-table") == []
 
 
-def test_the_threshold_is_a_setting(tmp_path):
+def test_the_cause_table_threshold_is_a_setting(tmp_path):
     evidence = tmp_path / "evidence.sqlite"
     slowing(evidence)
     wide = FakeForecaster(spread=4000.0)  # so unsure that the chance stays near 50%
-    first = lambda path, threshold: min(w["started_at"] for w in watch(evidence, path, wide, threshold=threshold)
+    first = lambda path, threshold: min(w["started_at"] for w in watch(evidence, path, wide, threshold=threshold,
+                                                                       gate="cause-table")
                                         if w["model"]["id"] == "fake-forecaster")
     assert first(tmp_path / "low.sqlite", 0.3) < first(tmp_path / "high.sqlite", 0.5)
     with pytest.raises(ValueError, match="threshold"):
-        Watcher(evidence, tmp_path / "x.sqlite", wide, threshold=0.95)
+        Watcher(evidence, tmp_path / "x.sqlite", wide, threshold=0.95, gate="cause-table")
 
 
 # Chronos at runtime: local files only (ADR 0005).
@@ -279,7 +351,7 @@ def test_the_tile_and_the_overview_show_the_early_warning_with_both_estimates_as
     evidence, workflow, inferences = (tmp_path / f"{n}.sqlite" for n in ("evidence", "workflow", "inferences"))
     slowing(evidence, faulted=False)
     with application(evidence, workflow, inference_path=inferences,
-                     early_warning={"forecaster": FakeForecaster()}) as url:
+                     early_warning={"forecaster": FakeForecaster(), "levels": TEST_LEVELS}) as url:
         machine = wait_for(lambda: (m := tile(url)).get("early_warning") and m)
         overview = get(url, "/api/overview")
 
@@ -289,7 +361,10 @@ def test_the_tile_and_the_overview_show_the_early_warning_with_both_estimates_as
     assert re.fullmatch(r"Early warning · timeouts in ~[\d.]+ h on the straight-line trend", warning["label"])
     assert warning["detail"].startswith("Straight-line trend over the last 4 h: ~")
     assert " · beside it, for comparison: Chronos median ~" in warning["detail"] and "(10–90%: " in warning["detail"]
-    assert "largest single-step chance within 4 h: " in warning["detail"] and "%, within 8 h: " in warning["detail"]
+    # The signal-only gate (review S1/S2): the straight line's path chance, and Chronos's path chance bounds.
+    assert ", chance of a timeout at any point within 8 h: " in warning["detail"]
+    assert "(bootstrapped residuals, not calibrated)" in warning["detail"]
+    assert "Chronos median ~" in warning["detail"] and "(bounds from its quantiles)" in warning["detail"]
     # Code owns the note beside every Chronos chance: its quantiles are not calibrated.
     assert warning["detail"].endswith("% (Chronos forecast, not calibrated)")
     assert warning["methods"] == ["straight-line trend", "fake forecaster"]
@@ -311,16 +386,16 @@ class LateStep:
 
 
 def test_the_dashboard_labels_the_chronos_chance_as_what_it_computes_and_shows_the_floor(tmp_path):
-    """K1 (#73): the chance shown is the largest single-step chance read off the quantiles, not the chance of a
-    timeout at any point within the window, so it is labelled so; at the 10% floor it shows "<10%" (K11), at the
-    90% cap "≥90%"."""
+    """K1 (#73, review S2): the chance of a timeout at any point within the window is not computable from quantiles,
+    so the dashboard shows its bounds: the largest single-step chance (10% floor shown "<10%", K11; 90% cap "≥90%")
+    and 1 − Π(1 − p). Within 4 h every step sits at the floor (20 steps of 10%: upper 1 − 0.9^20 = 88%)."""
     evidence, workflow, inferences = (tmp_path / f"{n}.sqlite" for n in ("evidence", "workflow", "inferences"))
     slowing(evidence, faulted=False)
     with application(evidence, workflow, inference_path=inferences,
-                     early_warning={"forecaster": LateStep()}) as url:
+                     early_warning={"forecaster": LateStep(), "levels": TEST_LEVELS}) as url:
         warning = wait_for(lambda: (m := tile(url)).get("early_warning") and m)["early_warning"]
-    assert warning["detail"].endswith("largest single-step chance within 4 h: <10%, within 8 h: ≥90% "
-                                      "(Chronos forecast, not calibrated)"), warning["detail"]
+    assert warning["detail"].endswith("chance of a timeout at any point (bounds from its quantiles) within 4 h: "
+                                      "<10–88%, within 8 h: ≥90% (Chronos forecast, not calibrated)"), warning["detail"]
     assert "chance within 4 h: 10%" not in warning["detail"]
 
 
@@ -331,6 +406,11 @@ def test_the_chronos_not_calibrated_note_is_kept_in_german():
     assert done and german.endswith("innerhalb von 4 h: <10 %, innerhalb von 8 h: 81 % (Chronos-Prognose, nicht "
                                     "kalibriert)"), german
     assert "größte Einzelschritt-Wahrscheinlichkeit" in german
+    german, done = phrase("Chronos forecast (comparison) · timeouts likely in ~2.4 h, chance of a timeout at any point "
+                          "(bounds from its quantiles) within 4 h: <10–88%, within 8 h: ≥90% (Chronos forecast, not "
+                          "calibrated)", "de")
+    assert done and german.endswith("(Grenzen aus ihren Quantilen) innerhalb von 4 h: <10–88 %, innerhalb von 8 h: "
+                                    "≥90 % (Chronos-Prognose, nicht kalibriert)"), german
 
 
 def test_without_the_early_warning_the_forecast_stays_unavailable(tmp_path):
@@ -345,7 +425,7 @@ def test_an_incident_episode_shows_the_early_warning_it_had_and_how_far_ahead(tm
     evidence, workflow, inferences = (tmp_path / f"{n}.sqlite" for n in ("evidence", "workflow", "inferences"))
     slowing(evidence)
     with application(evidence, workflow, inference_path=inferences,
-                     early_warning={"forecaster": FakeForecaster()}) as url:
+                     early_warning={"forecaster": FakeForecaster(), "levels": TEST_LEVELS}) as url:
         wait_for(lambda: len(read_inferences(inferences, kind="early_warning")) == 2 and all(
             w["ended_at"] for w in read_inferences(inferences, kind="early_warning")))
         [incident] = post(url, "/api/incidents/sync", {"limit": 200})["incidents"]
@@ -413,7 +493,7 @@ def test_the_scorecard_scores_the_straight_line_trend_and_chronos_on_the_same_ru
     faults = {f["id"]: f for f in scenario["faults"]}
     with TruthStore(truth_path) as truth, application(
             evidence, workflow, inference_path=inferences, truth_path=truth_path,
-            early_warning={"forecaster": FakeForecaster(), "threshold": 0.5}) as url:
+            early_warning={"forecaster": FakeForecaster(), "levels": TEST_LEVELS}) as url:
         run = truth.start_run(scenario, seed=46, run_seconds=1)  # 48 machine hours per real second
         truth.fault_began(run, faults["A1"], machine_hours=2.0)
         truth.fault_began(run, faults["B1"], machine_hours=2.5)
@@ -458,7 +538,7 @@ def test_without_chronos_the_scorecard_says_only_the_straight_line_trend_ran(tmp
                                                   for n in ("evidence", "workflow", "inferences", "truth"))
     scenario = load_scenario("air-leak")
     with TruthStore(truth_path) as truth, application(evidence, workflow, inference_path=inferences,
-                                                      truth_path=truth_path, early_warning={}) as url:
+                                                      truth_path=truth_path, early_warning={"levels": TEST_LEVELS}) as url:
         run = truth.start_run(scenario, seed=46, run_seconds=1)
         pusher = Cell(evidence, start=datetime.now(timezone.utc), step=0.001)
         for index in range(12):
@@ -496,13 +576,13 @@ def test_an_incident_with_a_sudden_likely_cause_says_no_advance_warning_and_poin
                     "warnings": [], "sop_checks": False}
 
 
-def test_the_demo_refuses_a_warning_threshold_outside_its_range_before_starting_anything():
+def test_the_demo_refuses_a_warning_budget_outside_its_range_before_starting_anything():
     import subprocess
     import sys
-    result = subprocess.run([sys.executable, "-m", "embodiq", "demo", "--packaging", "--warning-threshold", "0.95"],
+    result = subprocess.run([sys.executable, "-m", "embodiq", "demo", "--packaging", "--warning-budget", "0"],
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 2
-    assert "Early-warning threshold must be a chance from 0.1 to 0.9" in result.stderr
+    assert "Early-warning budget must be false warnings per healthy hour" in result.stderr
     assert "Live board" not in result.stdout
 
 

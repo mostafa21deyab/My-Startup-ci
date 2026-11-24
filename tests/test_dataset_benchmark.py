@@ -228,6 +228,26 @@ def test_the_benchmark_command_writes_the_dataset_section(tmp_path):
     assert row["method"] == "healthy-bands" and row["hits"] == 1
 
 
+def test_the_dataset_benchmark_loads_tspulse_the_vendor_way_like_the_demo(tmp_path, monkeypatch):
+    # P69, review S9: the non-fair `evaluate-seeds --dataset` path built TSPulse with the checkpoint's random mask.
+    from argparse import Namespace
+    from embodiq import tspulse
+    built = []
+
+    class Loaded(NewestScorer):
+        def __init__(self, directory=None, **options):
+            built.append(options)
+
+    monkeypatch.setattr(tspulse, "TSPulseScorer", Loaded)
+    args = Namespace(report=False, fair=False, no_tspulse=False, no_chronos=True, skip_simulator=True,
+                     dataset=["uci-hydraulic"], dataset_dir=str(hand_built(tmp_path / "data")), simulator="legacy",
+                     story_seeds="", case_seeds="", cause_seeds="", healthy_seeds="", likely_causes_model=None,
+                     out=str(tmp_path / "report.json"), network_smoke_seconds=0, story_scenario=None)
+    report = multi_seed.main(args, say=lambda message: None)
+    assert built == [{"mask_type": tspulse.MASK_TYPE}] and tspulse.MASK_TYPE == "user"
+    assert {r["method"] for r in report["datasets"]["uci-hydraulic"]["rows"]} == {"healthy-bands", "tspulse"}
+
+
 def test_a_slice_over_the_real_opc_ua_path_gives_the_same_evidence_as_the_offline_replay(tmp_path):
     # The first 30 s of the fixture's held-out split, through an OPC UA server and the collector the demo runs.
     smoke = multi_seed.network_smoke("uci-hydraulic", FIXTURE, seconds=30, workdir=tmp_path)

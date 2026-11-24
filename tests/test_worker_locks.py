@@ -117,7 +117,8 @@ def test_tspulse_scores_outside_its_write_transaction(tmp_path, caplog):
 def test_the_early_warning_forecasts_and_names_causes_outside_its_write_transaction(tmp_path, caplog):
     evidence, inferences = tmp_path / "evidence.sqlite", tmp_path / "inferences.sqlite"
     slowing(evidence)
-    evaluator = early_warning.Watcher(evidence, inferences, SlowForecaster(), likely_causes=SlowNamed("A"))
+    evaluator = early_warning.Watcher(evidence, inferences, SlowForecaster(), likely_causes=SlowNamed("A"),
+                                       levels={"trend": 0.5, "chronos": 0.5})
     writes, loops = run_beside_a_writer(evidence, inferences, evaluator, early_warning.CONSUMER, caplog)
     assert_no_lock_errors(writes, loops, caplog)
 

@@ -58,8 +58,10 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     one; it names the likely causes of each fault incident episode on a server thread (`embodiq.likely_causes`),
     stored in the same inference store. An
     unfamiliar pattern shows the approved generic first-checks SOP from the procedure catalog, when one applies.
-    `early_warning`: {"forecaster": Chronos or None (straight-line trend only), "threshold": 0.5, "sop": callable
-    (default: the procedure catalog's SOP-by-tag lookup, `explanation.planned_sop`)}
+    `early_warning`: {"forecaster": Chronos or None (straight-line trend only), "levels": {"trend", "chronos"}: the
+    signal-only gate's levels from the false-warning budget (`early_warning.tuned_levels`), "sop": callable
+    (default: the procedure catalog's SOP-by-tag lookup, `explanation.planned_sop`)}; "gate": "cause-table" with
+    "threshold" runs today's gate instead (the benchmark's comparison only)
     forecasts fault 104 on the pneumatic stations on a server thread (`embodiq.early_warning`); it names the likely
     cause with the likely-causes model when that is set.
     `explanations`: build each fault incident episode's evidence pack on a server thread (`embodiq.explanation`);
@@ -102,7 +104,8 @@ def make_server(path, port=8080, *, workflow_path=None, workspace_config=None, p
     matcher = case_memory and cases.Worker(workflow, path, inference_path, case_memory)
     from . import early_warning as warning
     if early_warning is not None:
-        options = {key: early_warning[key] for key in ("forecaster", "threshold", "sop") if key in early_warning}
+        options = {key: early_warning[key] for key in ("forecaster", "threshold", "sop", "gate", "levels")
+                   if key in early_warning}
         if "sop" not in options and procedure_catalog is not None:
             from .explanation import planned_sop
             options["sop"] = planned_sop(procedure_catalog)  # the SOP-by-tag lookup of the incident explanation

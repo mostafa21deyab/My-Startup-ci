@@ -47,6 +47,7 @@ import time
 
 import numpy as np
 
+from . import tspulse
 from .early_warning import HORIZON_HOURS, LEVELS, MIN_POINTS, MISSES, STEP_HOURS, TREND_HOURS, exceedance, \
     trend_hours
 
@@ -56,7 +57,11 @@ SETTINGS = {
                 "numbers), every run repeated: TSPulse loaded with mask_type 'user' (the checkpoint's own masking "
                 "hid a random 70 % of each window in eval); SKAB's 8 channels scored one by one (the scorer crashed "
                 "on them); a deviation or early warning held open on healthy time counts again every renew_hours when "
-                "tuning (an always-on warning had passed as a single false opening)."],
+                "tuning (an always-on warning had passed as a single false opening).",
+                "2026-11-24, code review of #62, found by a check (not chosen on numbers): on the physics cell a "
+                "deviation or warning held open renewed every renew_hours of REPLAY time, not machine time (a replay "
+                "runs 2880 times faster), so a held-open one counted once; renewals now count on the machine clock "
+                "(P70). The physics section is run again."],
     # Research note "Early-warning gate and model fairness", recommendation 4: an example budget of at most one
     # false warning per 40 healthy hours. One rate for every method, family, track and dataset (the owner may change
     # it; no standard sets a rate for maintenance warnings).
@@ -328,7 +333,7 @@ def read_series(evidence, inference_path, series, covariates=()):
             seg["obs"].append(points[-1][2])
         seg["assess"].append((len(seg["t"]), pending["first"][1], points[-1][1]))
 
-    watcher = Watcher(evidence, inference_path, None, series=series, trace=trace)
+    watcher = Watcher(evidence, inference_path, None, series=series, trace=trace, gate="cause-table")
     try:
         while watcher.step(limit=20000):
             pass
@@ -455,55 +460,25 @@ def tspulse_heads(source, rows, scales, signals, scorer, cost, score_from=None):
         if len(last) == len(used) and used:
             history.append([last[i] for i in used])
             rows_kept.append((first, shown))
-    tracks = {head: _track(source) for head in spec["heads"]}
     if len(history) <= context:
         return {}  # no window of 512 points of history and the newest: TSPulse cannot score this source
-    array = np.asarray(history, dtype=np.float32)
-    raw = {head: [] for head in spec["heads"]}
-    chunk, first = 2048, context
+    first = context
     if score_from is not None:  # the warm-up only gives history; its own samples are not scored
         first = max(context, next((k for k, (_, shown) in enumerate(rows_kept) if _iso(shown) >= score_from),
-                                  len(array)))
-    for start in range(first, len(array), chunk):
-        stop = min(start + chunk, len(array))
-        windows = [array[i - context:i + 1].tolist() for i in range(start, stop)]
-        scores = cost.timed("tspulse", lambda: scorer.ad_scores(windows, spec["aggregation_length"]), len(windows))
-        for score in scores:
-            for head in raw:
-                raw[head].append(score[head])
+                                  len(history)))
+    raw = tspulse.ad_head_scores(scorer, history, context, first, spec["aggregation_length"], smooth,
+                                 timed=lambda call, count: cost.timed("tspulse", call, count))
     subject = "+".join(signals[i] for i in used)
+    tracks = {head: _track(source) for head in raw}
     for head, values in raw.items():
-        values = np.asarray(values, dtype=float)
-        if head != "forecast" and smooth > 1:
-            cumulative = np.concatenate([[0.0], np.cumsum(values)])
-            idx = np.arange(len(values))
-            values = (cumulative[idx + 1] - cumulative[np.maximum(0, idx + 1 - smooth)]) / np.minimum(idx + 1, smooth)
         for (begin, shown), value in zip(rows_kept[first:], values):
             _add(tracks[head], begin, shown, float(value), 0, subject)
     return {head: _finish(track, score_from) for head, track in tracks.items()}
 
 
 def combine_heads(heads, validation_heads, healthy):
-    """Each head scaled 0-1 by its min and max over validation healthy scores, and their max (the ensemble).
-    `heads`/`validation_heads`: lists of {head: track}; `healthy(track)` the validation healthy mask."""
-    scale = {}
-    for head in SETTINGS["tspulse"]["heads"]:
-        values = np.concatenate([t[head]["score"][healthy(t[head])] for t in validation_heads
-                                 if len(t[head]["score"])] or [np.array([])])
-        if len(values):
-            low, high = float(values.min()), float(values.max())
-            scale[head] = (low, high - low if high > low else 1.0)
-    out = []
-    for tracks in heads:
-        variants = {}
-        for head, track in tracks.items():
-            if head in scale:
-                variants[head] = dict(track, score=(track["score"] - scale[head][0]) / scale[head][1])
-        if variants:
-            first = next(iter(variants.values()))
-            variants["ensemble"] = dict(first, score=np.max([v["score"] for v in variants.values()], axis=0))
-        out.append(variants)
-    return out, {head: list(map(lambda x: round(x, 6), v)) for head, v in scale.items()}
+    """TSPulse's variants (its heads scaled on validation healthy time, and their ensemble), behind its interface."""
+    return tspulse.ad_variants(heads, validation_heads, healthy)
 
 
 def forecast_traces(segments, limit, below, run, forecasters, cost, calibration, contexts, score_from=None):
@@ -708,7 +683,9 @@ def healthy_only(tracks, healthy):
         if not mask.any():
             continue
         changes = np.cumsum(np.r_[0, np.diff(mask.astype(int)) != 0] | np.r_[0, np.diff(track["segment"]) != 0])
-        seconds = np.array([w.timestamp() for w in track["when"]], dtype=float)
+        # Machine seconds: a compressed replay (the physics cell, 2880 machine s per replay s) scales its receive
+        # times, so a warning held open renews every renew_hours of machine time (P70).
+        seconds = np.array([w.timestamp() for w in track["when"]], dtype=float) * track.get("compression", 1.0)
         out.append({"score": track["score"][mask], "segment": changes[mask], "seconds": seconds[mask]})
     return out
 
@@ -721,12 +698,12 @@ def _trailing(s, k, reduce, pad):
     return np.r_[np.full(k - 1, pad), reduce(np.lib.stride_tricks.sliding_window_view(s, k), axis=1)]
 
 
-def tune(tracks, healthy, healthy_hours, open_after, close_after):
+def tune(tracks, healthy, healthy_hours, open_after, close_after, rate=None):
     """The smallest threshold whose deviations or warnings on validation healthy time stay within the budget. `tracks`: validation
     tracks; `healthy(track)`: bool mask per score. Only healthy scores are used: each unbroken healthy stretch is its
     own series (a deviation or warning a fault opened cannot be carried into healthy time and hide later ones). Raises NotTuned when
     no healthy score exists."""
-    rate = SETTINGS["target_false_positives_per_healthy_hour"]
+    rate = SETTINGS["target_false_positives_per_healthy_hour"] if rate is None else rate
     budget = math.floor(rate * healthy_hours + 1e-9)
     stretches = healthy_only(tracks, healthy)
     candidates = np.unique(np.concatenate(
@@ -1171,7 +1148,7 @@ def _pick_head(validation, val_combined, early_hours):
     runs = [r for r in validation for _ in r["heads"]]
     labelled = any(f["kind"] == r["kind"] and not f["params"].get("clipped") for r in validation
                    for f in r["truth"]["recorded_faults"])
-    heads = [h for h in ("ensemble", "time", "fft", "forecast") if all(h in c for c in val_combined)]
+    heads = [h for h in tspulse.AD_VARIANTS if all(h in c for c in val_combined)]
     best = None
     for head in heads if labelled else heads[:1]:
         pseudo = [dict(run, tracks={"tspulse": [c[head]]}) for run, c in zip(runs, val_combined)]
@@ -1255,6 +1232,9 @@ def _physics_run(where, scenario, seed, run_seconds, scales, numeric, forecaster
     forecast = forecast_traces(segments, Series().limit, False, f"physics-{scenario['name']}-{seed}", forecasters,
                                cost, calibration, contexts)
     truth = read_run(paths["truth"])
+    for tracks in (*detection.values(), *forecast.values()):
+        for track in tracks.values():
+            track["compression"] = truth["compression"]  # renewals on the machine clock (P70)
     return {"label": f"{scenario['name']} seed {seed}", "truth": truth, "kind": None, "covered": None,
             "score_from": None, "healthy_hours": truth["run_seconds"] * truth["compression"] / 3600,
             "tracks": {m: list(t.values()) for m, t in {**detection, **forecast}.items()}, "heads": [],
@@ -1325,7 +1305,6 @@ def load_models(tspulse_on=True, chronos_on=True, say=print):
     """The real models set up here, and a line for each one that is not (with its setup command and size)."""
     off, forecasters, scorer = [], [], None
     if tspulse_on:
-        from . import tspulse
         try:
             scorer = tspulse.TSPulseScorer(mask_type=SETTINGS["tspulse"]["mask_type"])
             say(f"TSPulse on: {scorer.title}")

@@ -6,7 +6,8 @@ const {guard} = require('./page-guard.cjs');
 const {run} = require('./check-runner.cjs');
 // Owner decision Q3: the straight-line estimate is the headline; Chronos beside it, its chance marked not calibrated.
 const LABEL = /^Early warning · timeouts in ~\d+(\.\d)? h on the straight-line trend$/;
-const DETAIL = /^Straight-line trend over the last 4 h: ~\d+(\.\d)? h · beside it, for comparison: Chronos median ~\d+(\.\d)? h \(10–90%: .+\), largest single-step chance within 4 h: [<≥]?\d+%, within 8 h: [<≥]?\d+% \(Chronos forecast, not calibrated\)$/;
+// The signal-only gate (review S1/S2): the straight line's path chance, Chronos's path-chance bounds.
+const DETAIL = /^Straight-line trend over the last 4 h: ~\d+(\.\d)? h, chance of a timeout at any point within 8 h: \d+% \(bootstrapped residuals, not calibrated\) · beside it, for comparison: Chronos median ~\d+(\.\d)? h \(10–90%: .+\), chance of a timeout at any point \(bounds from its quantiles\) within 4 h: [<≥]?\d+(–[<≥]?\d+)?%, within 8 h: [<≥]?\d+(–[<≥]?\d+)?% \(Chronos forecast, not calibrated\)$/;
 run(async (browser, [slowing, faulted, incident]) => {
   for (const viewport of [{width: 1440, height: 1000}, {width: 390, height: 844}]) {
     const page = await browser.newPage({viewport});
