@@ -29,6 +29,7 @@ import numpy as np
 from asyncua import ua
 
 from . import physics_faults as wear
+from .air_bridge import CALIBRATED as BRIDGE, SOURCE as BRIDGE_SOURCE
 from .packaging import (DEFAULT_RUN_SECONDS, LINE_SPEEDS, NAMESPACE, PALLETIZER, PERIOD, PNEUMATIC, SHIFT_HOURS,
                         TIMEOUT_MS, TRANSFER_TIMEOUT, plan, signal_server)
 from .packaging import write_sample as _write_sample
@@ -44,7 +45,8 @@ class HealthyOnly(ValueError):
 
 # --- Parameter table -------------------------------------------------------------------------------------------
 # name -> (value, unit, status, source). Status: claim (vendor document), paper (paper or standard), derived (our
-# arithmetic from cited numbers), assumed (no source). Source keys are those of the research note
+# arithmetic from cited numbers), calibrated (MetroPT-3's training split, `embodiq.air_bridge`, #71), assumed (no
+# source). Source keys are those of the research note
 # docs/research/2026-11-22-simulator-parameters-and-wear-ranges.md; SC1 is the SMC AS in-line catalog (below).
 def _p(value, unit, status, source):
     return {"value": value, "unit": unit, "status": status, "source": source}
@@ -121,11 +123,13 @@ PARAMETERS = {
     "receiver_volume": _p(270.0, "L", "claim", "K1"),
     "pipe_volume": _p(10.0, "L", "assumed", "header pipe to the cell"),
     "unload_pressure": _p(7.5, "bar(g)", "assumed", "band top at the SX 3 rating pressure"),
-    "load_pressure": _p(7.0, "bar(g)", "assumed", "0.5 bar band, AC p.118 worked example"),
+    "load_pressure": _p(BRIDGE["load_pressure"], "bar(g)", "calibrated",
+                        f"{BRIDGE_SOURCE}: scaled, the train's load point share between its limit and unload point"),
     "header_set_point": _p(6.0, "bar(g)", "assumed", "cell regulator (task spec)"),
     "regulator_droop": _p(0.02, "bar per Nl/s", "assumed", "header falls with mean cell flow"),
     "regulator_headroom": _p(0.3, "bar", "assumed", "receiver must exceed the set point by this to hold it"),
-    "network_leak": _p(5.0, "% of delivery", "assumed", "DOE good practice < 5-10 % (Q4)"),
+    "network_leak": _p(BRIDGE["network_leak"], "% of delivery", "calibrated",
+                       f"{BRIDGE_SOURCE}: kept as a share, DOE load/unload test on its lowest-demand cycles"),
     # Operation, PLC and sensors
     "line_speeds": _p(LINE_SPEEDS, "packs/min", "given", "task spec 20-30; one per shift, drawn per run"),
     "shift_length": _p(float(SHIFT_HOURS), "h", "given", "task spec"),
@@ -134,7 +138,9 @@ PARAMETERS = {
     "ambient_temperature": _p(20.0, "°C", "assumed", "constant; air at T0"),
     "flow_filter": _p(3.0, "s", "assumed", "within the 0.05-5 s filters of real flow sensors (Q8)"),
     "flow_noise": _p(1.0, "% of reading", "assumed", "one standard deviation"),
-    "pressure_noise": _p(0.002, "bar", "assumed", "station and header sensors, one standard deviation"),
+    "pressure_noise": _p(0.002, "bar", "assumed", "station sensors, one standard deviation"),
+    "air_line_pressure_noise": _p(BRIDGE["air_line_pressure_noise"], "bar", "calibrated",
+                                  f"{BRIDGE_SOURCE}: kept, TP3 noise; header and receiver sensors, one sd"),
     "regulator_ripple": _p(0.003, "bar", "assumed", "per stroke, one standard deviation"),
     "unit_friction_spread": _p(0.10, "log sd", "assumed", "per unit (K7: no source)"),
     "unit_valve_spread": _p(0.03, "sd", "assumed", "per unit, relative C"),
@@ -706,9 +712,10 @@ class _Run:
                              "jitter": noise.uniform(0, scan, (n, 2)), "rested": noise.uniform(0, scan, (n, 2)),
                              "flow": noise.normal(0, _v("flow_noise") / 100, n), "inlet": noise.normal(0, sensor, n),
                              "leak": noise.normal(0, sensor, (n, 2, 2))} for name in PNEUMATIC}
-        self.air_noise = {"header": noise.normal(0, sensor, n), "receiver": noise.normal(0, sensor, n),
+        air_sensor = _v("air_line_pressure_noise")  # same draws as before #71, scaled to the calibrated sd
+        self.air_noise = {"header": noise.normal(0, air_sensor, n), "receiver": noise.normal(0, air_sensor, n),
                           "drift": noise.normal(0, wear.v("receiver_temperature_drift"), n),
-                          "test": noise.normal(0, sensor, (n, 2))}
+                          "test": noise.normal(0, air_sensor, (n, 2))}
         self.faults = {}
         for spec in scenario["faults"]:
             life = wear.draw_life(random.Random(f"physics-wear:{seed}:{spec['id']}"))

@@ -400,6 +400,83 @@ We measured MetroPT-3 and SKAB directly from the files. The MetroPT-3 training s
 2. No dataset can calibrate station wear rates, friction, valve delay or sensor drift.
 3. The 10 s decimation hides fast events. Pressure dips from a single stroke (< 1 s) are invisible.
 
+## Q7 addendum 2026-11-24: the bridge (#71), what MetroPT-3 sets on the simulated air supply
+
+Written before any model ran on the calibrated simulator (#62 rule 1). Code: `embodiq/air_bridge.py`; command
+`python -m embodiq calibrate-air-supply`. Every value below is measured on MetroPT-3's **training split only** (rows
+before 2020-04-01, 445,298 rows, 2020-02-01 to 2020-03-31; no held-out row and no failure report is read; a test
+proves it). The train's air unit is not a packaging cell's compressor, so each value is **transferred** by a stated
+rule: **kept** (the same quantity in the same unit) or **scaled** (a ratio carried over to the cell's own end
+points). Label of every train number: real analogue.
+
+**Method** (on TP3, panel pressure, and COMP; a silence > 60 s between rows ends a stretch; a run of one COMP state
+inside a stretch is "complete" when it has a neighbour run on both sides):
+
+| Statistic | Method | Train value (N) |
+|---|---|---|
+| Load point | TP3 on the last unloaded row before each complete loaded run, median | 8.09 bar (2,850) |
+| Unload point | TP3 on the last loaded row of each complete loaded run, median | 10.078 bar (2,850) |
+| Loaded run | first loaded row to first unloaded row | median 119 s (p10 99, p90 168; 2,850) |
+| Unloaded run | first unloaded row to next loaded row | median 1,397 s (p10 447, p90 2,061; 2,819) |
+| Loaded share of rows | COMP inactive | 11.83 % (445,298 rows) |
+| Per-cycle loaded share | loaded run / (it + the unloaded run after it) | median 8.2 %, p10 4.7 % (2,796 cycles) |
+| Unloaded decay | straight-line slope over unloaded runs ≥ 30 rows, first 3 rows (≈ 30 s settle) left out | median −0.075 bar/min (p10 −0.154, p90 −0.049; 2,624) |
+| Pressure noise | 1.4826 × median \|second difference of TP3\| / √6 inside unloaded runs (robust: air-use events left out) | 0.00121 bar (378,234 differences) |
+
+⚠️ TP3 resolves 0.002 bar and the median |second difference| is exactly one step, so the noise value sits at the
+sensor's resolution: an upper bound of the real noise. The non-robust sd is 0.0084 bar (the train's own air-use
+events; not transferred).
+
+**Transfer to the cell** (status "calibrated" in `embodiq.physics_cell.PARAMETERS` and docs/physics-cell.md §8):
+
+| Name | Value | Unit | Rule | Why |
+|---|---|---|---|---|
+| `air_line_pressure_noise` | 0.0012 | bar (sd) | kept | the same quantity (a transmitter on a compressed-air supply line); used for HeaderPressure, ReceiverPressure and the whole-cell decay reading |
+| `load_pressure` | 6.72 | bar(g) | scaled | f = (8.09 − LPS 7) / (10.078 − 7) = 0.354 of the way from the consumers' limit to the unload point; cell: 6.3 (header set point 6 + regulator headroom 0.3) + 0.354 × (7.5 − 6.3). The train band (8-10 bar) is set for its brakes: copied, or scaled by pressure alone (0.20 × 7.5 = 1.5 bar band), the load point falls below the 6.3 bar the regulator needs |
+| `network_leak` | 4.7 | % of delivery | kept as a share | DOE load/unload test (Q4: leak % = 100·T/(T + t) with no demand) on the train's lowest-demand cycles (10th percentile of the per-cycle loaded share). A train always uses some air, so it is an upper bound. Replaces the assumed 5 % |
+
+**Measured, not transferred** (shown side by side): the full duty (11.8 % of rows) and the unloaded decay in bar/min
+follow from each system's own consumption and storage volume. The cell's come from its physics, its 5.7 l/s
+compressor and its 270 L receiver (K1).
+
+**Not calibrated** (stay as the parameter table says, with why): unload pressure 7.5 bar (assumed, the SX 3 rating;
+the train's is its own compressor's), compressor delivery and receiver (claims, K1: the cell's parts), pipe volume,
+header set point, regulator droop, headroom and ripple (assumed: no regulator or strokes in the train data), station
+pressure sensors (assumed: other devices), receiver temperature drift in a hold (assumed: the train data has no
+stopped-compressor hold). Wear ranges stay assumed until pilot data exists; UCI Hydraulic and SKAB inform fault
+shapes only.
+
+**Check on the simulator's sample stream** (healthy physics runs, tolerances stated here before the check ran):
+
+| Tolerance | Value | Check |
+|---|---|---|
+| `band_bar` | 0.05 | lowest / highest ReceiverPressure sample (compressor not stopped) within this of 6.72 / 7.5 bar |
+| `leak_share_pp` | 1 | loaded share (CompressorLoadedHours / CompressorRunHours over a 240 h run) − consumption share (AirUsed / 5.7 l/s) within the counter's resolution (1 h / 240 h) + this of 4.7 % |
+| `decay_bar_min` | 0.006 | each whole-cell decay at a break within this of (4.7 % × 5.7 l/s + the stations' idle AirFlow) × 1.013 bar / 280 L (≈ 3 × the assumed 0.5 K drift's sd) |
+| `scatter_rel` | 0.25 | HeaderPressure scatter within a shift, relative to √(0.003² ripple + 0.0012²) |
+
+Change to the check, logged (2026-11-24, before any model ran on the calibrated cell): the leak-share check was
+first stated on the sampled `CompressorState` with 3 binomial standard errors. Samples come every 720 s and the
+compressor cycles with a near-fixed period, so the sampled state aliases: on seeds 301-303 (48 h) the sampled leak
+share read 1.6, 1.1 and 4.9 % while the compressor's own loaded time gave 4.5 % each time. The check now reads the
+published loaded-hours counter over 240 h runs. No calibrated value changed.
+
+**Side by side** (`calibrate-air-supply`, healthy physics seeds 301-302, 240 machine hours each, 2,342 samples;
+simulated numbers measured after the values above were committed; no model ran):
+
+| Statistic | Train (real analogue) | Cell set | Simulated (healthy cell) | Within tolerance |
+|---|---|---|---|---|
+| Air-line pressure noise | 0.00121 bar | 0.0012 bar | header scatter 0.00322 bar (expected √(0.003² + 0.0012²) = 0.00323; ripple assumed) | ✅ |
+| Load / unload point | 8.09 / 10.078 bar | 6.72 / 7.5 (assumed) bar | lowest / highest ReceiverPressure 6.721 / 7.501 bar | ✅ |
+| Leak share of delivery | 4.7 % (upper bound) | 4.7 % | 4.32 / 4.34 % (counter counts whole hours; 10 min compressor holds per shift) | ✅ |
+| No-demand decay | – (train volume unknown) | – | whole-cell decay median 0.059 bar/min, 59 tests, largest gap to expected 0.0045 | ✅ |
+| Duty (loaded share) | 11.8 % of rows | not set | 15.8 / 16.7 % | not transferred: the cell uses more of its compressor than the train does |
+| Unloaded decay | median −0.075 bar/min | not set | not published at 0.2 h samples (≈ 2-4 min unloaded runs) | not transferred |
+
+⚠️ The calibrated values sit close to the assumed ones they replace (0.5 → 0.78 bar band, 5 → 4.7 % leak,
+0.002 → 0.0012 bar noise): the checks above catch gross errors, not the difference between old and new. The header
+scatter in samples is mostly the assumed regulator ripple, so the calibrated noise is hard to see in it.
+
 ## Q8. Signals a real cell exposes
 
 The owner allows the simulator to drop today's signals. Today's set per pneumatic station: `Running`, `FaultCode`, `StrokeTime`, `ValveCommand`, `ExtendedSensor`, `RetractedSensor`, `InletPressure` (pusher only), `LineSpeed`, `CycleCount`. The air line has `Running`, `FaultCode`, `HeaderPressure`.
