@@ -56,8 +56,16 @@ def test_the_env_var_wins(checkouts, monkeypatch, tmp_path, env, default, find):
 
 
 @pytest.mark.parametrize("env, default, find", MODELS)
-def test_with_no_copy_anywhere_the_default_is_the_repos_data_path(checkouts, env, default, find):
-    assert str(find()) == default
+def test_with_no_copy_anywhere_a_worktree_sets_up_into_the_main_checkout(checkouts, env, default, find):
+    # P64: setup run from a worktree saved the weights into the worktree, which may be cleaned away with it.
+    main, _ = checkouts
+    assert find().resolve() == (main / default).resolve()
+
+
+def test_in_the_main_checkout_the_default_is_the_repos_data_path(checkouts, monkeypatch):
+    main, _ = checkouts
+    monkeypatch.chdir(main)
+    assert likely_causes_dir().resolve() == (main / "data/models/likely-causes").resolve()
 
 
 def test_outside_git_the_default_is_the_repos_data_path(tmp_path, monkeypatch):

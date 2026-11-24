@@ -4,8 +4,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 missing="$(mktemp -d)/missing"  # never created: every model path points here
-export UV_PROJECT_ENVIRONMENT="${CI_LOCAL_VENV:-${TMPDIR:-/tmp}/embodiq-ci-local-venv}" UV_PYTHON=3.12
+# Its own venv outside $TMPDIR (P10: the OS prunes $TMPDIR files, and a venv that lost its dist-info files gave
+# false pytest-asyncio failures). CI_LOCAL_VENV moves it.
+export UV_PROJECT_ENVIRONMENT="${CI_LOCAL_VENV:-${XDG_CACHE_HOME:-$HOME/.cache}/embodiq-ci-local-venv}" UV_PYTHON=3.12
 export EMBODIQ_TSPULSE_DIR="$missing/tspulse" EMBODIQ_CHRONOS_DIR="$missing/chronos"
+export EMBODIQ_CHRONOS_SMALL_DIR="$missing/chronos-small" EMBODIQ_CHRONOS_BASE_DIR="$missing/chronos-base"
+export EMBODIQ_CHRONOS2_DIR="$missing/chronos-2"
 export EMBODIQ_LIKELY_CAUSES_DIR="$missing/likely-causes" EMBODIQ_DATASETS_DIR="$missing/datasets"
 export EMBODIQ_MODEL_URL="http://127.0.0.1:9/v1"  # no runtime listens here, as on the runner
 export EMBODIQ_REQUIRE_BROWSER=1

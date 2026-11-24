@@ -14,13 +14,14 @@ class Unavailable(Exception):
 
 def default_dir(env, relative):
     """A model directory: `env` when set; else `relative` (under the repo's data/). In a git worktree that lacks
-    it, the main checkout's copy, so worktrees share one set of model files."""
+    it, the main checkout's, so worktrees share one set of model files, and a setup run from a worktree saves there
+    too, not into a worktree that may be cleaned away (P64)."""
     if os.environ.get(env):
         return Path(os.environ[env])
     path = Path(relative)
     if not path.exists():
         main = _main_checkout()
-        if main is not None and (main / relative).exists():
+        if main is not None:
             return main / relative
     return path
 
