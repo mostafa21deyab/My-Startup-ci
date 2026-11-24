@@ -148,6 +148,9 @@ PATTERNS = [
      "kalibriert)"),
     (r"Straight-line trend over the last (?P<n1>[\d.]+) h: (?P<trend>~[\d.]+ h|not rising) · beside it, for "
      r"comparison: (?P<chronos>.+)", "Geradentrend über die letzten {n1} h: {trend} · daneben zum Vergleich: {chronos}"),
+    (r"Chronos: no forecast yet \(it needs (?P<n1>\d+) steps, (?P<n2>[\d.]+) h of stroke times, since the series "
+     r"last restarted\)", "Chronos: noch keine Prognose (sie braucht {n1} Schritte, {n2} h Hubzeiten, seit die Reihe "
+     "zuletzt neu begann)"),
     (r"Chronos off", "Chronos aus"),
     (r"Chronos median (?P<median>~[\d.]+ h|> [\d.]+ h) \(10–90%: (?P<low>.+?) to (?P<high>.+?)\), largest "
      r"single-step chance within (?P<n1>[\d.]+) h: (?P<n2>[<≥]?\d+)%, within (?P<n3>[\d.]+) h: (?P<n4>[<≥]?\d+)% "

@@ -69,6 +69,21 @@ def test_on_a_fresh_machine_the_rehearsal_says_what_is_missing_and_how_to_set_it
     assert "5.2 GB" in out and "4 MB" in out and "35 MB" in out  # one-time sizes, so the presenter can plan
 
 
+def test_on_a_fresh_machine_the_physics_rehearsal_asks_for_the_physics_models(tmp_path):
+    """The default physics demo needs its own likely-causes model and the calibrated case memory, not the legacy
+    cell's (`--simulator legacy` keeps the legacy check)."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    environment = os.environ | {"EMBODIQ_MODEL_URL": "http://127.0.0.1:9/v1",
+                                "EMBODIQ_LIKELY_CAUSES_PHYSICS_DIR": str(empty), "EMBODIQ_CASE_MEMORY_DIR": str(empty)}
+    result = subprocess.run([sys.executable, "-m", "embodiq", "rehearse", "--check-only", "--tspulse-dir", str(empty),
+                             "--chronos-dir", str(empty)], capture_output=True, text=True, timeout=120, env=environment)
+    assert result.returncode == 2, result.stdout + result.stderr
+    out = result.stdout
+    assert "train-likely-causes --simulator physics" in out and "python -m embodiq calibrate-case-memory" in out
+    assert "Case memory" in out
+
+
 def fake_api(routes):
     return lambda route: routes[route]
 
@@ -111,7 +126,8 @@ def record(**changes):
                                                             "blocked": True, "error": "Operation not permitted"}],
                     "loopback": {"target": "127.0.0.1:11434", "reached": True, "error": None}},
         "paths": {"tspulse": "TSPulse health score on: x", "chronos": "Chronos early warning on: x",
-                  "likely_causes": "Likely causes on", "model": "Local model loaded in 3.0 s."},
+                  "likely_causes": "Likely causes on", "model": "Local model loaded in 3.0 s.",
+                  "case_memory": "Case memory on: x"},
         "story": {"completed": True, "episodes": 6, "expected": 6},
         "process": {"returncode": 0, "traceback": False},
         "layers": {name: {"t": 1.0, "where": "/live", "what": "x"} for name in rehearsal.LAYERS},
@@ -180,3 +196,73 @@ def test_the_weaker_guard_is_said_so_and_never_passes_as_an_os_level_block():
     lines = {line["item"]: line for line in rehearsal.checklist(record(network=network))}
     line = lines["Outbound network blocked at OS level"]
     assert line["ok"] is False and "weaker" in line["detail"]
+
+
+# ---- The physics demo story (default simulator, review S3) beside the legacy full story -------------------------
+
+def test_the_rehearsal_plays_the_default_physics_demo_and_keeps_the_legacy_full_story():
+    physics, legacy = rehearsal.story("physics"), rehearsal.story("legacy")
+    assert (physics["scenario"], physics["episodes"]) == ("physics-demo", 4)  # seed 47: E1, C1, U1, B1 stops
+    assert (legacy["scenario"], legacy["episodes"]) == ("full-story", 6)
+    assert legacy["confirmed"]["episode"] == 3 and legacy["confirmed"]["known_cause"] == "sealer:E"
+    command = rehearsal.demo_command(physics, 60, "de", "/models/lc")
+    assert command[command.index("--simulator") + 1] == "physics"
+    assert command[command.index("--fault-scenario") + 1] == "physics-demo"
+    assert "--live-investigation" in command
+    command = rehearsal.demo_command(legacy, 60, "de", "/models/lc", seed=5)
+    assert command[command.index("--simulator") + 1] == "legacy" and command[-2:] == ["--seed", "5"]
+
+
+def test_the_driver_reads_which_incident_episode_opened_from_the_narration():
+    first = "Step 4: fault 104 opened an incident episode in the workspace: http://127.0.0.1:1/?view=incidents"
+    later = "Step 9: Case sealer S1 reported fault 104 (transfer timeout). Its own incident episode opened (3 of 4)."
+    assert rehearsal.episode_opened(first) == {"number": 1, "of": None}
+    assert rehearsal.episode_opened(later) == {"number": 3, "of": 4}
+    assert rehearsal.episode_opened("  Case sealer S1 · Case memory: no earlier episode is close enough.") is None
+
+
+def physics_record(**changes):
+    """A physics-demo rehearsal as it really runs (seed 47): 4 episodes, the unfamiliar check runs on each but flags
+    none (P77), case memory compares each but matches none."""
+    episodes = [dict(e, unfamiliar=False, unfamiliar_checked=True, case_match=False, case_compared=True)
+                for e in record()["episodes"][:4]]
+    layers = {name: found for name, found in record()["layers"].items()
+              if name not in ("unfamiliar_pattern", "case_match")}
+    base = record(simulator="physics", scenario="physics-demo", episodes=episodes, layers=layers,
+                  expectations={"unfamiliar": "ran", "case_match": "compared"},
+                  story={"completed": True, "episodes": 4, "expected": 4})
+    return base | changes
+
+
+def test_on_the_physics_story_the_unfamiliar_check_and_case_memory_pass_when_they_ran_and_say_what_they_found():
+    lines = {line["item"]: line for line in rehearsal.checklist(physics_record())}
+    assert all(line["ok"] for line in lines.values()), [line for line in lines.values() if not line["ok"]]
+    unfamiliar = lines["Unfamiliar check ran on every episode"]
+    assert "0 of 4 flagged" in unfamiliar["detail"] and "P77" in unfamiliar["detail"]
+    cases = lines["Case memory compared every episode"]
+    assert "0 of 4 matched" in cases["detail"]
+    assert "Unfamiliar pattern" not in lines and "Case match" not in lines
+
+
+def test_on_the_physics_story_an_episode_the_unfamiliar_check_or_case_memory_skipped_fails_its_line():
+    episodes = physics_record()["episodes"]
+    episodes[2] = dict(episodes[2], unfamiliar_checked=False, case_compared=False)
+    lines = {line["item"]: line["ok"] for line in rehearsal.checklist(physics_record(episodes=episodes))}
+    assert lines["Unfamiliar check ran on every episode"] is False
+    assert lines["Case memory compared every episode"] is False
+
+
+def test_case_memory_off_fails_the_real_local_models_line():
+    """A physics case-memory calibration made for other code is ignored at start ("Case memory off"): the rehearsal
+    must not pass it as a working demo."""
+    off = "Case memory off: not calibrated on the physics cell's generated incidents yet"
+    paths = physics_record()["paths"] | {"case_memory": off}
+    lines = {line["item"]: line for line in rehearsal.checklist(physics_record(paths=paths))}
+    line = lines["Real local models ran (Gemma, TSPulse, Chronos, likely causes, case memory)"]
+    assert line["ok"] is False and "Case memory off" in line["detail"]
+
+
+def test_the_legacy_story_still_needs_a_flagged_unfamiliar_pattern_and_a_case_match():
+    episodes = [dict(e, unfamiliar=False, case_match=False) for e in record()["episodes"]]
+    lines = {line["item"]: line["ok"] for line in rehearsal.checklist(record(episodes=episodes))}
+    assert lines["Unfamiliar pattern"] is False and lines["Case match"] is False
