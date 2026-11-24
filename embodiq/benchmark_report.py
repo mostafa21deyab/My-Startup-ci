@@ -335,20 +335,37 @@ def compare(row):
             "early": row.get("false_alarms_before_out_of_spec")}
 
 
-def beats(mine, other):
-    """`mine` beats `other` on the same runs: at least as many hits, no more false warnings per healthy hour, and
-    better on one of hits, false rate or timing (longer median lead to the stop where both have one, else a shorter
-    median delay)."""
+def decided_by(mine, other):
+    """What makes `mine` beat `other` on the same runs, or None when it does not: at least as many hits, no more
+    false warnings per healthy hour, and better on one of hits, false rate or timing (a longer median lead to the stop
+    where both have one, else a shorter median delay), checked in that order."""
     a, b = compare(mine), compare(other)
     fa, fb = a["false_rate"] if a["false_rate"] is not None else math.inf, \
         b["false_rate"] if b["false_rate"] is not None else math.inf
     if a["hits"] < b["hits"] or fa > fb:
-        return False
-    if a["hits"] > b["hits"] or fa < fb:
-        return True
+        return None
+    if a["hits"] > b["hits"]:
+        return f"hits ({a['hits']} vs {b['hits']} of {a['of']})"
+    if fa < fb:
+        return f"false warnings per healthy h ({a['false_rate']} vs {b['false_rate']})"
     if a["lead"] is not None and b["lead"] is not None:
-        return a["lead"] > b["lead"]
-    return a["delay"] is not None and (b["delay"] is None or a["delay"] < b["delay"])
+        return f"timing only (median lead {a['lead']} vs {b['lead']})" if a["lead"] > b["lead"] else None
+    if a["delay"] is not None and (b["delay"] is None or a["delay"] < b["delay"]):
+        return f"timing only (median delay {a['delay']} vs {b['delay']})"
+    return None
+
+
+def beats(mine, other):
+    return decided_by(mine, other) is not None
+
+
+def thin(row):
+    """The hit share's 95 % interval is wider than 40 points (e.g. 2 of 4: 15-85 %): too few stops to tell methods
+    apart on hits."""
+    from .unfamiliar import wilson
+    c = compare(row)
+    ci = wilson(c["hits"], c["of"])
+    return {"hit_share_ci_95": ci, "thin": ci is None or ci[1] - ci[0] > 40}
 
 
 def gate_section(track, rows, today, table_active, forecaster):
@@ -368,9 +385,12 @@ def gate_section(track, rows, today, table_active, forecaster):
     head = next((r for r in signal if r["method"] == SIGNAL_ONLY), None)
     trend = (today.get("today") or {}).get("trend")
     if head and trend:
-        out["verdict"] = ("signal-only beats the cause-table gate" if beats(head, trend) else
-                          "the cause-table gate beats signal-only" if beats(trend, head) else
+        one, other = decided_by(head, trend), decided_by(trend, head)
+        out["verdict"] = (f"signal-only beats the cause-table gate on {one}" if one else
+                          f"the cause-table gate beats signal-only on {other}" if other else
                           "neither beats the other (each is better on something, or they tie)")
+        if thin(head)["thin"]:
+            out["verdict"] += f"; thin evidence (hit share 95 % interval {thin(head)['hit_share_ci_95']} %)"
         out["compared"] = {"signal_only": compare(head), "cause_table": compare(trend)}
     plain = (today.get("today-no-table") or {}).get("trend")
     if plain and trend:
@@ -394,10 +414,12 @@ def decision(tracks):
             beaten_by = [b["method"] for b in bases if not beats(row, b)]
             entries.append({"model": row["method"], "track": name, "label": track["label"],
                             "kept": not beaten_by and bool(bases), "not_beaten": beaten_by,
-                            "baselines": [b["method"] for b in bases], **compare(row)})
+                            "baselines": [b["method"] for b in bases],
+                            "beats_on": {b["method"]: decided_by(row, b) for b in bases if beats(row, b)},
+                            **compare(row), **thin(row)})
     real = [e for e in entries if e["label"] == "real analogue"]
     simulated = {e["model"]: e for e in entries if e["label"] == "simulated"}
-    kept_real = sorted({e["model"] for e in real if e["kept"]})
+    kept_real = sorted({e["model"] + (" (thin evidence)" if e["thin"] else "") for e in real if e["kept"]})
     disagreements = []
     for model, sim in simulated.items():
         for e in (r for r in real if r["model"] == model):
@@ -463,7 +485,8 @@ def card(report):
                     column("hits", "Hits"), column("of", "Of"), column("false_rate", "False per healthy h"),
                     column("lead", "Median lead"), column("delay", "Median delay"), column("verdict", "Kept"),
                     column("beaten", "Not beaten: baselines")],
-        "rows": [e | {"verdict": "kept" if e["kept"] else "not kept", "beaten": ", ".join(e["not_beaten"]) or "–"}
+        "rows": [e | {"verdict": ("kept" if e["kept"] else "not kept") + (" (thin evidence)" if e["thin"] else ""),
+                      "beaten": ", ".join(e["not_beaten"]) or "–"}
                  for e in d["entries"]]})
     for name, track in report["tracks"].items():
         gate = track["gate"]
@@ -521,7 +544,7 @@ def _track_section(name, track):
         delay = r["delay"] if physics else r["detection_delay"]
         rows.append({"method": r["method"], "role": r["role"], "label": r["label"].split(" · ")[0],
                      "hits": c["hits"], "of": c["of"], "misses": r["misses"],
-                     "sudden": r.get("misses_sudden"), "n": delay["n"], "median": delay["median"],
+                     "sudden": r.get("misses_sudden"), "shared": r.get("hits_shared"), "n": delay["n"], "median": delay["median"],
                      "low": delay["low"], "high": delay["high"], "lead": lead.get("median"),
                      "false_rate": _rate(c["false_rate"]), "early": c["early"],
                      "not_detectable": r.get("not_detectable"),
@@ -535,7 +558,8 @@ def _track_section(name, track):
                column("early", "Before ② (early line)"), column("bands", "Hits per ② → ③ band"),
                column("onsets", "Hits per onset")]
     if physics:
-        columns[6:6] = [column("sudden", "Misses · sudden"), column("not_detectable", "Not detectable")]
+        columns[6:6] = [column("sudden", "Misses · sudden"), column("shared", "Hits with shared credit"),
+                        column("not_detectable", "Not detectable")]
     else:
         columns.append(column("strict", "False per healthy h · all components optimal (P4)"))
     note = ("Simulated physics cell, test seeds only, final scoring rules (② out of spec → ③ stop)." if physics else
