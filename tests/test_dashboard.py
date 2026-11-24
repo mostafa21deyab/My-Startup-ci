@@ -36,7 +36,7 @@ def test_http_empty_evidence_does_not_create_database(tmp_path):
         assert payload["available"] is False
         assert payload["latest"] == payload["recent"] == payload["diagnostics"] == []
         with urlopen(url) as response:
-            assert b"Machine evidence" in response.read()
+            assert b"Live board" in response.read()
     assert not path.exists()
 
 
