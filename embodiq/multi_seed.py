@@ -962,6 +962,9 @@ def main(args, say=print):
     """The `evaluate-seeds` command: real TSPulse and Chronos when set up (else says which runs without them).
     With `--dataset`, one benchmark section per public dataset; `--skip-simulator` runs only those. With `--fair`,
     only the fair setup (`embodiq.fair_setup`, #72)."""
+    if getattr(args, "report", False):
+        from .benchmark_report import main as one_report
+        return one_report(args, say)
     if getattr(args, "fair", False):
         from .fair_setup import main as fair
         return fair(args, say)

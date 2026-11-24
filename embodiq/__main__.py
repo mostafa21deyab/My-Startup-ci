@@ -113,8 +113,8 @@ def main():
                           f"answers (default: EMBODIQ_MODEL, else {DEFAULT_MODEL}; see docs/research/"
                           "2026-11-21-writer-bake-off.md)")
     walkthrough.add_argument("--warning-threshold", type=float, default=0.5,
-                             help="With --packaging: chance of a timeout within 8 machine hours an early warning "
-                                  "needs, 0.1 to 0.9 (default 0.5)")
+                             help="With --packaging: Chronos's largest single-step chance of a timeout within 8 "
+                                  "machine hours an early warning needs, 0.1 to 0.9 (default 0.5)")
     trainer = commands.add_parser("train-likely-causes", help="Generate incidents on the simulated cell, train and "
                                   "calibrate the likely-causes model (CPU, about a minute)")
     trainer.add_argument("--incidents", type=int, default=10000, help="Generated incident episodes (default 10000: "
@@ -158,6 +158,11 @@ def main():
                             "sweep at every size set up, TSPulse with 512 points and the vendor AD pipeline) "
                             "beside every simple baseline, every threshold tuned to one rate of false alarms on held-out "
                             "healthy time; on the --dataset sections and, with --simulator physics, the physics cell")
+    seeds.add_argument("--report", action="store_true",
+                       help="The one report (#73): the fair setup on every --dataset and on the physics cell (Track "
+                            "1; --skip-simulator leaves it out), the final scoring rules, the early-warning gate "
+                            "both ways (signal-only vs today's cause table) and the decision gate; writes --out "
+                            "(JSON) and the same report as a scorecard page beside it (.html)")
     bridge =commands.add_parser("calibrate-air-supply", help="The bridge (#71): measure MetroPT-3's training split, "
                                  "transfer what it can to the physics cell's air supply and check healthy simulated "
                                  "runs side by side; writes a JSON report. Needs setup-dataset metropt-3 once")

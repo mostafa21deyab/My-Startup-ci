@@ -278,6 +278,135 @@ def recorded_fault_section(truth, deviations, kind, section_id="recorded-faults"
             "measures": measures, "columns": columns, "rows": rows}
 
 
+SPEED_BANDS = ("sudden (② = ③)", "under 8 h", "8 to 24 h", "over 24 h")
+
+
+def speed_band(spec_hours, stop_hours):
+    """A recorded fault's wear-speed band: how long it stayed out of spec (②) before it stopped the machine (③),
+    against the 8 h warning horizon. None when there was no stop."""
+    if spec_hours is None or stop_hours is None:
+        return None
+    gap = stop_hours - spec_hours
+    return SPEED_BANDS[0] if gap <= 0 else SPEED_BANDS[1] if gap < 8 else SPEED_BANDS[2] if gap <= 24 else \
+        SPEED_BANDS[3]
+
+
+def onset_type(fault):
+    """How a physics recorded fault came on: an event that begins at a set hour (a mis-set after maintenance, a
+    slipped sensor, a compressor losing capacity) or wear from the part's starting age."""
+    return "event at a set hour" if "begins_hours" in fault["params"] else "wear from a starting age"
+
+
+def stop_episode_section(truth, shown, kind, section_id="stop-episodes", title=None):
+    """One method's deviations (`kind` "deviation") or early warnings ("early_warning") against a physics run's
+    recorded faults, by the final scoring rules (owner Q14, #73), read after the run ended. Times are the replay
+    clock's; hours are machine hours from the run's start. Each warning counts from when it could be shown (a
+    deviation when declared), on the sources a recorded fault acts on (a deviation also on its station's air line).
+    - Scored: every detectable recorded fault that stopped the machine (③) in the run. Its window is ② out of spec
+      to ③ stop. Hit: a warning inside it; lead = ③ minus the first one, delay = the first one minus ②. Miss: none
+      inside it. A sudden fault (② = ③) leaves no window: a miss, counted on its own line too.
+    - Not scored: out of spec with no stop in the run (neither hit nor miss); not detectable with these sensors
+      (out of spec, no stop, shown by no signal or test: counted apart, with what would show it); never out of
+      spec in the run.
+    - False: a warning in no scored window. Two lines count some of them again: before a recorded fault's ② on its
+      sources (real wear may have been seen early), and while a part was out of spec with no stop following.
+    - Shared: a hit whose first warning also falls in another recorded fault's out-of-spec time on that source
+      (the credit cannot say which part it was for).
+    - Per wear-speed band (`speed_band`, ② to ③) and onset type (`onset_type`): stops, hits, misses."""
+    hours = lambda iso: None if iso is None else round(  # noqa: E731
+        (at(iso) - at(truth["machine_start"])).total_seconds() * truth["compression"] / 3600, 2)
+    end = at(truth["machine_start"]) + timedelta(seconds=truth["run_seconds"])
+    noun = "deviation" if kind == "deviation" else "early warning"
+    when = sorted(((at(w["payload"].get("declared_at") or w["started_at"]), w) for w in shown),
+                  key=lambda item: item[0])
+    faults = []
+    for fault in truth["recorded_faults"]:
+        station = fault["where"].split(" · ")[0]
+        sources = deviation_sources({"station": station}) if kind == "deviation" else affected_sources(station)
+        spec = at(fault["out_of_spec_at"]) if fault["out_of_spec_at"] else None
+        stop = at(fault["stop_at"]) if fault["stop_at"] else None
+        until = stop or (at(fault["repaired_at"]) if fault["repaired_at"] else end)
+        faults.append({"fault": fault, "sources": sources, "began": at(fault["began_at"]), "spec": spec,
+                       "stop": stop, "until": until, "hidden": bool(fault["params"].get("not_detectable"))})
+
+    def inside(item, w, start, finish):
+        return item[1]["source"] in w["sources"] and start <= item[0] < finish
+
+    rows, credited = [], set()
+    for f in faults:
+        fault, params = f["fault"], f["fault"]["params"]
+        spec_h, stop_h = hours(fault["out_of_spec_at"]), hours(fault["stop_at"])
+        row = {"fault": fault["id"], "kind": fault["kind"], "listed": params.get("listed"), "where": fault["where"],
+               "onset": onset_type(fault), "speed_band": speed_band(spec_h, stop_h), "out_of_spec_hours": spec_h,
+               "stop_hours": stop_h, "result": None, "first_hours": None, "delay_hours": None, "lead_hours": None,
+               "shared": None, "would_show": params.get("would_show") if f["hidden"] else None}
+        if f["hidden"]:
+            row["result"] = "Not detectable"
+        elif f["spec"] is None:
+            row["result"] = "Not out of spec in the run"
+        elif f["stop"] is None:
+            row["result"] = "Out of spec, no stop in the run"
+        else:
+            mine = [item for item in when if inside(item, f, f["spec"], f["stop"])]
+            credited.update(id(item[1]) for item in mine)
+            if not mine:
+                row["result"] = "Miss (sudden: ② = ③, no window)" if f["spec"] >= f["stop"] else "Miss"
+            else:
+                first = mine[0]
+                row.update(result="Hit", first_hours=hours(first[1]["payload"].get("declared_at")
+                                                           or first[1]["started_at"]),
+                           delay_hours=round((first[0] - f["spec"]).total_seconds() * truth["compression"] / 3600,
+                                             2),
+                           lead_hours=round((f["stop"] - first[0]).total_seconds() * truth["compression"] / 3600,
+                                            2),
+                           shared=any(inside(first, o, o["spec"], o["until"]) for o in faults
+                                      if o is not f and o["spec"] and not o["hidden"]))
+        rows.append(row)
+    false = [item for item in when if id(item[1]) not in credited]
+    early = [item for item in false if any(inside(item, f, f["began"], f["spec"] or f["until"]) for f in faults
+                                           if not f["hidden"])]
+    lingering = [item for item in false if any(inside(item, f, f["spec"], f["until"]) for f in faults
+                                               if f["spec"] and not f["stop"] and not f["hidden"])]
+    scored = [r for r in rows if r["result"] == "Hit" or (r["result"] or "").startswith("Miss")]
+    groups = {}
+    for key, order in (("speed_band", SPEED_BANDS), ("onset", ("wear from a starting age", "event at a set hour"))):
+        groups[key] = {name: {"stops": sum(r[key] == name for r in scored),
+                              "hits": sum(r[key] == name and r["result"] == "Hit" for r in scored),
+                              "misses": sum(r[key] == name and r["result"] != "Hit" for r in scored)}
+                       for name in order if any(r[key] == name for r in scored)}
+    leads = [r["lead_hours"] for r in scored if r["lead_hours"] is not None]
+    plural = f"{noun}s"
+    return {"id": section_id, "title": title or f"Recorded faults vs {plural} (② out of spec → ③ stop)",
+            "note": f"Simulated physics cell, not a real machine. A {noun} counts from when it could first be shown, "
+                    "on the sources the recorded fault acts on. Hit: inside ② out of spec → ③ stop (lead to ③). "
+                    "Miss: a stop with none inside; a sudden fault (② = ③) is a miss with no lead possible. Every "
+                    f"{noun} in no stop window is false, also one before a part's ② (real wear seen early). Not "
+                    "detectable and out-of-spec-without-a-stop faults are counted apart, never scored.",
+            "measures": [measure("Recorded faults", len(rows)),
+                         measure("Stops scored (② out of spec → ③ stop)", len(scored)),
+                         measure("Hits", sum(r["result"] == "Hit" for r in scored)),
+                         measure("Misses", sum(r["result"] != "Hit" for r in scored)),
+                         measure("Misses · sudden (② = ③, no lead possible)",
+                                 sum(r["result"].startswith("Miss (sudden") for r in scored)),
+                         measure("Hits another recorded fault's time also holds",
+                                 sum(bool(r["shared"]) for r in scored)),
+                         measure("Median lead to the stop", round(median(leads), 2) if leads else None, "h"),
+                         measure(f"{plural.capitalize()}", len(when)), measure(f"False {plural}", len(false)),
+                         measure(f"False {plural} before ② out of spec (real wear seen early)", len(early)),
+                         measure(f"False {plural} while a part was out of spec, no stop following", len(lingering)),
+                         measure("Out of spec, no stop in the run",
+                                 sum(r["result"] == "Out of spec, no stop in the run" for r in rows)),
+                         measure("Not detectable with these sensors", sum(r["result"] == "Not detectable"
+                                                                          for r in rows))],
+            "columns": [column("fault", "Recorded fault"), column("kind", "Kind"), column("where", "Component"),
+                        column("onset", "Onset"), column("speed_band", "② → ③ band"),
+                        column("out_of_spec_hours", "② out of spec", "h"), column("stop_hours", "③ stop", "h"),
+                        column("result", "Result"), column("first_hours", f"First {noun}", "h"),
+                        column("lead_hours", "Lead to the stop", "h"), column("shared", "Shared credit"),
+                        column("would_show", "Would show it")],
+            "rows": rows, "groups": groups}
+
+
 def likely_causes_section(run):
     """For each injected fault, the likely causes named for its incident episode and whether they held its known
     cause, and whether the unfamiliar-pattern check flagged it. Known-cause listed, single-cause and two-or-fewer
@@ -722,10 +851,31 @@ def case_memory_section(run):
             "rows": rows}
 
 
+def _recorded_section(model_ids, kind, section_id, title):
+    """A run that records its faults with ② out of spec and ③ stop (the physics cell, #70) scored by the final rules
+    (`stop_episode_section`), for the inferences of `kind` by `model_ids` (None: every model). None on a run with
+    injected faults (the legacy cell's sections score those) or with no recorded fault."""
+
+    def section(run):
+        if run.faults or not run.truth.get("recorded_faults"):
+            return None
+        start, end = at(run.truth["started_at"]), at(run.truth["ended_at"])
+        shown = [w for w in read_inferences(run.inference_path, kind=kind, limit=100000)
+                 if start <= at(w["started_at"]) <= end and (model_ids is None or w["model"]["id"] in model_ids)]
+        return stop_episode_section(run.truth, shown, kind, section_id, title)
+    return section
+
+
+recorded_bands_section = _recorded_section(("healthy-bands",), "deviation", "recorded-faults-bands",
+                                           "Recorded faults vs healthy-bands deviations (② out of spec → ③ stop)")
+recorded_warning_section = _recorded_section(None, "early_warning", "recorded-faults-early-warning",
+                                             "Recorded faults vs early warnings, every method (② out of spec → ③ "
+                                             "stop)")
+
 # A section may return None when its layer did not run; the scorecard then leaves it out.
 SECTIONS = [incident_episodes, bands_section, tspulse_section, baseline_comparison,
             likely_causes_section, early_warning_section, case_memory_section, writer_section,
-            follow_up_section]
+            follow_up_section, recorded_bands_section, recorded_warning_section]
 
 
 def workers_section(workers):
@@ -769,14 +919,20 @@ def shown(value, unit):
 
 
 def render(card):
-    """The scorecard page: plain HTML, no script, no external assets."""
-    run = card["run"]
-    parts = [f"<h1>Scorecard</h1><p class=\"run\">Fault scenario <b>{escape(run['fault_scenario'])}</b>"
-             f"{' · ' + escape(run['title']) if run['title'] else ''}<br>Seed {run['seed']} · "
-             f"{run['machine_hours']:g} h of machine time in {run['run_seconds']:g} s · ended "
-             f"{escape(shown(run['ended_at'], 'time'))} · times in UTC</p>"
-             "<p class=\"note\">Measured values only. Simulated packaging cell: experimental input, "
-             "not evidence about a real machine.</p>"]
+    """The scorecard page: plain HTML, no script, no external assets. A card with "benchmark" in place of "run" is
+    the benchmark report (`embodiq.benchmark_report`): the same sections over both tracks."""
+    if "benchmark" in card:
+        head = card["benchmark"]
+        parts = [f"<h1>Scorecard · {escape(head['title'])}</h1><p class=\"run\">Tracks: "
+                 f"{escape(', '.join(head['tracks']))}</p><p class=\"note\">{escape(head['note'])}</p>"]
+    else:
+        run = card["run"]
+        parts = [f"<h1>Scorecard</h1><p class=\"run\">Fault scenario <b>{escape(run['fault_scenario'])}</b>"
+                 f"{' · ' + escape(run['title']) if run['title'] else ''}<br>Seed {run['seed']} · "
+                 f"{run['machine_hours']:g} h of machine time in {run['run_seconds']:g} s · ended "
+                 f"{escape(shown(run['ended_at'], 'time'))} · times in UTC</p>"
+                 "<p class=\"note\">Measured values only. Simulated packaging cell: experimental input, "
+                 "not evidence about a real machine.</p>"]
     for section in card["sections"]:
         parts.append(f"<section aria-labelledby=\"{escape(section['id'])}\">"
                      f"<h2 id=\"{escape(section['id'])}\">{escape(section['title'])}</h2><dl>")

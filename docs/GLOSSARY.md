@@ -165,7 +165,7 @@ An injected fault whose cause is not on the known cause list. It is experiment g
 _Avoid_: Unknown fault, unfamiliar pattern (for the truth)
 
 **Early warning**:
-A forecast that a known kind of incident is likely within a stated horizon, such as "timeouts likely within 4 h". Like any forecast, it is an inference. The straight-line trend's estimate is its headline; the Chronos forecast is shown beside it as a comparison. A chance from the Chronos forecast is always shown marked "(Chronos forecast, not calibrated)": its quantiles were never calibrated on the cell, so the chance is the model's, not a measured frequency.
+A forecast that a known kind of incident is likely within a stated horizon, such as "timeouts likely within 4 h". Like any forecast, it is an inference. The straight-line trend's estimate is its headline; the Chronos forecast is shown beside it as a comparison. A chance from the Chronos forecast is always shown marked "(Chronos forecast, not calibrated)": its quantiles were never calibrated on the cell, so the chance is the model's, not a measured frequency. It is the largest single-step chance read off the quantiles, not the chance of a timeout at any point within the horizon, and is labelled so ("<10%" at its floor).
 _Avoid_: Alarm, prediction
 
 **Incident explanation**:

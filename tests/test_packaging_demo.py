@@ -177,6 +177,11 @@ def test_packaging_demo_plays_the_air_leak_to_fault_104_and_hides_the_injected_f
     assert "An inference from the evidence, not a confirmed cause." in log
     # The early warning says which path runs: Chronos beside the straight-line trend, or the trend alone.
     assert re.search(r"^Chronos early warning (on: Chronos-Bolt tiny|off, straight-line trend only: )", log, re.M)
+    if warned and "Chronos early warning on" in log:
+        # K1 (#73): the chance narrated is what Chronos computes, the largest single-step chance; never a bare
+        # "chance within" (the chance at any point within the window is at least as large).
+        step = next(line for line in log.splitlines() if line.startswith("Step 3: "))
+        assert "largest single-step chance within 4 h: " in step and ", chance within" not in step, step
     assert "likelyCausesSection" in shown["/workspace.js"]
 
     # The incident explanation (template) words the episode's evidence pack: where to fix is the machine map's

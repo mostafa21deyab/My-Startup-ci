@@ -12,8 +12,10 @@ forecast, not calibrated)". Which methods open a warning is unchanged (pending #
    TREND_HOURS. Its estimate is when that line reaches TIMEOUT_MS. It warns when that is within the horizon.
 2. Chronos: a zero-shot quantile forecast (10th to 90th percentile) of the next HORIZON_HOURS, from local files
    (`ChronosForecaster`, Chronos-Bolt tiny, Apache-2.0; ADR 0005). From the quantiles:
-   - the chance of a timeout within h: the largest chance any step up to h is above TIMEOUT_MS, read off the
-     quantiles by linear interpolation (it cannot read below 10% or above 90%),
+   - the largest single-step chance of a timeout within h: the largest chance any one step up to h is above
+     TIMEOUT_MS, read off the quantiles by linear interpolation. It is not the chance of a timeout at any point
+     within h (that is at least as large: K1) and is shown so; it cannot read below 10% or above 90%, shown as
+     "<10%" and "≥90%" (K11),
    - "likely in ~N h": the first step whose median is above TIMEOUT_MS, with the 10-90% range from the first steps
      the 90th and the 10th percentile are.
    It warns when the chance within the horizon reaches `threshold` (a setting, default 0.5).
@@ -508,6 +510,24 @@ def _method(inference):
     return "straight-line trend" if inference["model"]["id"] == TREND_ID else inference["payload"].get("forecaster")
 
 
+def chance_text(chance):
+    """A Chronos chance as shown (K1, K11): read off its 10th-90th percentiles, it cannot go below 10% or above 90%,
+    so the floor shows "<10%" and the cap "≥90%"."""
+    if chance <= LEVELS[0] + 1e-9:
+        return "<10%"
+    if chance >= LEVELS[-1] - 1e-9:
+        return "≥90%"
+    return f"{round(chance * 100)}%"
+
+
+def _chances(chronos, horizon, near):
+    """What the Chronos chance is (K1, #73): the largest single-step chance of a timeout up to each horizon, read off
+    the quantiles, not the chance of one at any point within it (that is at least as large)."""
+    chance = chronos["chance"]
+    return (f"largest single-step chance within {near} h: {chance_text(chance[str(near)])}, within {horizon} h: "
+            f"{chance_text(chance[str(horizon)])} {NOT_CALIBRATED}")
+
+
 def _chronos_text(chronos, horizon, near):
     """Chronos's estimate as shown beside the straight line: median, 10-90% range and chances, marked not
     calibrated."""
@@ -515,10 +535,7 @@ def _chronos_text(chronos, horizon, near):
         return "Chronos off"
     low, high = (f"{_h(h)} h" if h is not None else f"> {horizon} h" for h in chronos["range_hours"])
     median_text = f"~{_h(chronos['median_hours'])} h" if chronos["median_hours"] is not None else f"> {horizon} h"
-    chance = chronos["chance"]
-    return (f"Chronos median {median_text} (10–90%: {low} to {high}), chance within {near} h: "
-            f"{round(chance[str(near)] * 100)}%, within {horizon} h: {round(chance[str(horizon)] * 100)}% "
-            f"{NOT_CALIBRATED}")
+    return f"Chronos median {median_text} (10–90%: {low} to {high}), {_chances(chronos, horizon, near)}"
 
 
 def method_label(warning):
@@ -529,9 +546,7 @@ def method_label(warning):
         return f"Early warning · timeouts in ~{_h(p['trend_hours'])} h on the straight-line trend"
     chronos, horizon, near = p["chronos"], p["horizon_hours"], p["near_hours"]
     when = f"in ~{_h(chronos['median_hours'])} h" if chronos["median_hours"] is not None else f"within {horizon} h"
-    return (f"Chronos forecast (comparison) · timeouts likely {when}, chance within {near} h: "
-            f"{round(chronos['chance'][str(near)] * 100)}%, within {horizon} h: "
-            f"{round(chronos['chance'][str(horizon)] * 100)}% {NOT_CALIBRATED}")
+    return f"Chronos forecast (comparison) · timeouts likely {when}, {_chances(chronos, horizon, near)}"
 
 
 def warning_view(warnings):
