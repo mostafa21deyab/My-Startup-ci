@@ -103,7 +103,7 @@ _Avoid_: Observed fact, guaranteed outcome
 The time or usage remaining until an asset reaches a defined end-of-life condition. A predicted RUL depends on available evidence and assumptions about future operation.
 
 **Incident episode**:
-A continuous source-scoped condition requiring operational review, anchored to its first supporting report. Repeated reports belong to the same episode until usable clearing evidence establishes a boundary.
+A continuous source-scoped condition requiring operational review, anchored to its first supporting report. Repeated reports belong to the same episode until usable clearing evidence establishes a boundary. When a station stops while its warning episode is open, that warning episode becomes the incident episode: the fault report is its stop anchor, and what it held before the stop stays marked "before the stop".
 
 **Observed recovery**:
 A recorded restoration of collection or usable evidence that clears a reported condition. It does not establish what happened during missing coverage or complete the team's response.
@@ -167,6 +167,10 @@ _Avoid_: Unknown fault, unfamiliar pattern (for the truth)
 **Early warning**:
 A forecast that a known kind of incident is likely within a stated horizon, such as "timeouts likely within 4 h". Like any forecast, it is an inference. The straight-line trend's estimate is its headline; the Chronos forecast is shown beside it as a comparison. A chance from the Chronos forecast is always shown marked "(Chronos forecast, not calibrated)": its quantiles were never calibrated on the cell, so the chance is the model's, not a measured frequency. It is the largest single-step chance read off the quantiles, not the chance of a timeout at any point within the horizon, and is labelled so ("<10%" at its floor).
 _Avoid_: Alarm, prediction
+
+**Warning episode**:
+The team's record of an early warning on one station: "may stop", before any stop. It opens when an early warning opens for that station and is anchored to that warning (an inference, never an observation). Repeat warnings on the station join it while it is open. When the forecast clears it shows "forecast cleared" but stays open until a person closes it with an outcome: fixed (with a confirmed cause), false warning, sensor issue, change of operation, or other (with a note). If the station stops while it is open, it becomes the incident episode. A closed warning episode is never reopened; a later stop opens a new incident episode that refers back to it.
+_Avoid_: Alarm, warning incident, prediction
 
 **Incident explanation**:
 A plain-language account of one incident episode, in the team's chosen language, written only from its evidence, likely causes and incident checklist. Every statement cites evidence; it adds no facts of its own.
