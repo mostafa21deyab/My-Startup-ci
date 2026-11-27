@@ -5,7 +5,7 @@ Vocabulary for observing industrial machines and investigating their behavior.
 ## Language
 
 **Simulated conveyor**:
-A fictional machine used in experiments, with running state, motor temperature, and fault code signals. Its scripted behavior is experimental input, not evidence about a real machine.
+A fictional machine used in experiments, with running state, motor temperature, motor current, and fault code signals. Its scripted behavior is experimental input, not evidence about a real machine.
 
 **Simulated robot**:
 A fictional pick-and-place robot at the simulated conveyor's infeed, reporting its mode, fault code, pick-cycle count and liveness. Like the simulated conveyor, its scripted behavior is experimental input, not evidence about a real machine.

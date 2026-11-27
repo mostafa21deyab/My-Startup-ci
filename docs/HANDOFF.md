@@ -120,7 +120,7 @@ The user has read the introductory PLC resource and project glossary. They chose
 
 The original observation commits are `76fc3a9` and `ce8d6fe`; the investigation builds on them in commits `992c218`, `c8ca6f9`, `46ce099` and `84d5c58`, followed by review fixes. Python + pinned asyncua 2.1.0, standard-library SQLite/CLI/local HTTP, with a lockfile:
 
-- Simulated read-only OPC UA conveyor: Running, MotorTemperature, FaultCode, DownstreamAvailable, ParcelCount, RunCommand and MotorFeedback.
+- Simulated read-only OPC UA conveyor: Running, MotorTemperature, FaultCode, DownstreamAvailable, ParcelCount, RunCommand, MotorFeedback and MotorCurrent.
 - Data-change subscription collector, decoded binary DataValue retention, quality/timestamps, interruption diagnostics and subscription recreation.
 - `recent` and `diagnostics` CLI commands, plus a light industrial investigation view with source-separated timelines, explicit gaps, rule explanations, counter discontinuity notices and decoded-DataValue inspection.
 - Separate live collection and machine assessments. Two-second monitoring records expire after six seconds; recovery requires usable reports from the recovered subscription. Recorded history is separate from present liveness.

@@ -144,6 +144,7 @@ For a manual interruption experiment, stop Terminal 1 while leaving the collecto
 | ParcelCount | UInt64 | Cumulative scripted parcels in this simulator process; resets on restart |
 | RunCommand | Boolean | Whether operation is commanded in the declared scenario |
 | MotorFeedback | Boolean | Reported motor-running feedback; false is a value, not a missing observation |
+| MotorCurrent | Double | Simulated drive current, A: 0.92 A (healthy load, small seeded noise) while MotorFeedback is true, 0 A while false. Parameters in `docs/conveyor-motor.md` |
 
 The simulator advances once per second. Steps 6 and 7 of each ten-step cycle represent the scripted fault. This is repeatable experimental input, not a physical model or a causal diagnosis. External clients cannot write these variables; internal simulator code can update them. Namespace URI `urn:embodiq:simulated-conveyor` and string node identifiers are stable; the collector resolves the namespace index on each connection.
 

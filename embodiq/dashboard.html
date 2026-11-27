@@ -96,12 +96,14 @@ footer{font-size:12px;color:#55636C}.muted{color:#65747A}
 </main>
 <script>
 const $=id=>document.getElementById(id);
-const labels={Running:'Running',MotorTemperature:'Motor temperature',FaultCode:'Fault code',DownstreamAvailable:'Downstream available',ParcelCount:'Parcel count',RunCommand:'Run command',MotorFeedback:'Motor feedback'};
+const labels={Running:'Running',MotorTemperature:'Motor temperature',FaultCode:'Fault code',DownstreamAvailable:'Downstream available',ParcelCount:'Parcel count',RunCommand:'Run command',MotorFeedback:'Motor feedback',MotorCurrent:'Motor current'};
+const units={MotorTemperature:'°C',MotorCurrent:'A'};
 let liveSnapshot=null,liveReceivedAt=0,liveRequestPending=false;
 function el(tag,text,css){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n}
 function quality(code){if(code===null)return ['UNKNOWN','unknown'];const severity=code>>>30;return severity===0?['GOOD','good']:severity===1?['UNCERTAIN','uncertain']:['BAD','bad']}
 function codeText(code){return code===null?'absent':'0x'+code.toString(16).padStart(8,'0')}
 function value(row){const v=JSON.parse(row.value_json);return v===null?'No value reported':String(v)}
+function withUnit(row){const v=JSON.parse(row.value_json);return value(row)+(v!==null&&units[row.signal]?' '+units[row.signal]:'')}
 function svgEl(tag,attrs,text){const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [key,v]of Object.entries(attrs||{}))n.setAttribute(key,String(v));if(text!==undefined)n.textContent=text;return n}
 function localInput(iso){const d=new Date(iso);return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,19)}
 function renderLive(live,save=true){
@@ -140,10 +142,10 @@ function renderTimeline(source,window,index){
  const defs=svgEl('defs'),pattern=svgEl('pattern',{id:'gap-'+index,width:8,height:8,patternUnits:'userSpaceOnUse',patternTransform:'rotate(45)'});
  pattern.append(svgEl('rect',{width:8,height:8,fill:'#edf0f0'}),svgEl('line',{x1:0,y1:0,x2:0,y2:8,stroke:'#c3cbcd','stroke-width':3}));defs.append(pattern);svg.append(defs);
  for(const gap of source.gaps){const from=x(gap.visible_start),to=x(gap.visible_end);svg.append(svgEl('rect',{x:from,y:12,width:Math.max(2,to-from),height:height-42,fill:'url(#gap-'+index+')'}))}
- signals.forEach((key,i)=>{const signal=signalMap.get(key).signal,y=30+i*row,label=svgEl('text',{x:0,y:y+4,fill:'#55636C','font-size':12},labels[signal]||signal);label.append(svgEl('title',{},signalMap.get(key).namespace_uri+' · '+signalMap.get(key).node_id));svg.append(label,svgEl('line',{x1:left,y1:y,x2:width-right,y2:y,stroke:'#dfe4e5'}));
+ signals.forEach((key,i)=>{const signal=signalMap.get(key).signal,y=30+i*row,label=svgEl('text',{x:0,y:y+4,fill:'#55636C','font-size':12},(labels[signal]||signal)+(units[signal]?' ('+units[signal]+')':''));label.append(svgEl('title',{},signalMap.get(key).namespace_uri+' · '+signalMap.get(key).node_id));svg.append(label,svgEl('line',{x1:left,y1:y,x2:width-right,y2:y,stroke:'#dfe4e5'}));
   for(const obs of source.observations.filter(r=>signalKey(r)===key)){const [q,css]=quality(obs.status_code),fault=signal==='FaultCode'&&JSON.parse(obs.value_json)!==0;
-   const dot=svgEl('circle',{cx:x(obs.received_at),cy:y,r:5,fill:css==='bad'||(css==='good'&&fault)?'#B13C32':css==='good'?'#2B5E78':'#65747A',tabindex:0,role:'button','aria-label':'Inspect '+signal+' '+value(obs)+' received '+obs.received_at});
-   dot.append(svgEl('title',{},signal+': '+value(obs)+' · '+q+' · received '+obs.received_at));
+   const dot=svgEl('circle',{cx:x(obs.received_at),cy:y,r:5,fill:css==='bad'||(css==='good'&&fault)?'#B13C32':css==='good'?'#2B5E78':'#65747A',tabindex:0,role:'button','aria-label':'Inspect '+signal+' '+withUnit(obs)+' received '+obs.received_at});
+   dot.append(svgEl('title',{},signal+': '+withUnit(obs)+' · '+q+' · received '+obs.received_at));
    dot.addEventListener('click',()=>inspect(obs.id));dot.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();inspect(obs.id)}});svg.append(dot);
   }});
  if(!signals.length)svg.append(svgEl('text',{x:left,y:30,fill:'#65747A','font-size':12},'No returned machine observations'));
@@ -173,7 +175,7 @@ function render(data){
  const latest=new Map();for(const row of observations)latest.set(JSON.stringify([row.source,row.endpoint,row.namespace_uri,row.signal]),row);
  $('cards').replaceChildren();
  for(const row of latest.values()){
-  const [q,css]=quality(row.status_code),card=el('article',undefined,'card'),top=el('div',undefined,'card-top');top.append(el('h3',labels[row.signal]||row.signal),el('span',q,'quality '+css));card.append(top,el('div',value(row)+(row.signal==='MotorTemperature'&&JSON.parse(row.value_json)!==null?' °C':''),'value'));
+  const [q,css]=quality(row.status_code),card=el('article',undefined,'card'),top=el('div',undefined,'card-top');top.append(el('h3',labels[row.signal]||row.signal),el('span',q,'quality '+css));card.append(top,el('div',withUnit(row),'value'));
   for(const text of ['Source: '+row.source+' · '+row.endpoint,'Type: '+row.value_type+' · '+codeText(row.status_code),'Source time: '+(row.source_timestamp||'not provided'),'Server time: '+(row.server_timestamp||'not provided'),'Received: '+row.received_at,row.namespace_uri+' · '+row.node_id])card.append(el('div',text,'meta'));
   if(css!=='good')card.append(el('p','Quality requires review. This value does not establish a usable machine state.'));
   if(row.status_code!==null&&(row.status_code&0xC80)===0x480)card.append(el('p','Queue overflow reported. Change history is incomplete.'));

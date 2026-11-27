@@ -1,7 +1,7 @@
 # Simulated conveyor motor: equations and parameters
 
-Issue #79 (spec #78). Used by the conveyor's `MotorCurrent` signal and its `overheat` scenario. Code: none yet
-(#80 adds the model in `embodiq/simulator.py`).
+Issue #79 (spec #78). Used by the conveyor's `MotorCurrent` signal and its `overheat` scenario. Code: `MOTOR` and
+`motor_current` in `embodiq/simulator.py` (#80); `tests/test_motor_current.py` keeps `MOTOR` equal to §4.
 
 This file was committed **before any model code or test used it** (the physics cell's rule 1, `physics-cell.md`).
 Changing an equation or a value later means logging the change in §7 and rerunning every check that used it.
@@ -139,3 +139,5 @@ smaller step (e.g. 0.7 → 1.0: 63 % point 90.0 °C at 17.5 min). After the trip
 ## 7. Change log
 
 - 41ffd28 (2026-11-28): equations, sources and parameter table. No model code or test used them yet.
+- #80 (2026-11-28): table copied into `embodiq/simulator.py` as `MOTOR`, unchanged; first user is `MotorCurrent`
+  (§3 items 5-6: `rated_current`, `healthy_load`, `current_noise`). No value or equation changed.
