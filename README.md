@@ -138,13 +138,13 @@ For a manual interruption experiment, stop Terminal 1 while leaving the collecto
 | Signal | OPC UA type | Scripted meaning |
 | --- | --- | --- |
 | Running | Boolean | False during the scripted fault |
-| MotorTemperature | Double | Fictional °C, 35–40 normally and 80 during fault |
-| FaultCode | UInt16 | 0 = none; 42 = scripted fault |
+| MotorTemperature | Double | Fictional °C, 35–40 normally and 80 during fault; computed by a thermal model in the overheat scenario |
+| FaultCode | UInt16 | 0 = none; 42 = scripted fault; 31 = overheat scenario's temperature trip |
 | DownstreamAvailable | Boolean | False during the downstream-interlock scenario's blocked steps |
 | ParcelCount | UInt64 | Cumulative scripted parcels in this simulator process; resets on restart |
 | RunCommand | Boolean | Whether operation is commanded in the declared scenario |
 | MotorFeedback | Boolean | Reported motor-running feedback; false is a value, not a missing observation |
-| MotorCurrent | Double | Simulated drive current, A: 0.92 A (healthy load, small seeded noise) while MotorFeedback is true, 0 A while false. Parameters in `docs/conveyor-motor.md` |
+| MotorCurrent | Double | Simulated drive current, A: 0.92 A (healthy load, small seeded noise) while MotorFeedback is true, 0 A while false; follows the load in the overheat scenario. Parameters in `docs/conveyor-motor.md` |
 
 The simulator advances once per second. Steps 6 and 7 of each ten-step cycle represent the scripted fault. This is repeatable experimental input, not a physical model or a causal diagnosis. External clients cannot write these variables; internal simulator code can update them. Namespace URI `urn:embodiq:simulated-conveyor` and string node identifiers are stable; the collector resolves the namespace index on each connection.
 
@@ -196,6 +196,25 @@ labels are not transmitted or stored as machine evidence. Both must produce the
 same **Command / feedback mismatch (simulator rule)** assessment with **physical
 cause unknown**, not a definite failure diagnosis. No automatic corrective action
 is taken. Actual fault reports remain separately labelled faults.
+
+### Watch a motor overheat (physics)
+
+```sh
+uv run python -m embodiq simulate --scenario overheat
+```
+
+Simulated, physics simplified. Unlike the four fixed cycles above, this scenario
+computes MotorTemperature from a first-order motor thermal model and trips on its
+limit; equations and every parameter, with sources, are in
+[`docs/conveyor-motor.md`](docs/conveyor-motor.md). One report covers one machine
+minute. With the defaults the injected fault (belt load 1.5 × rated from machine
+minute 5) shows as: MotorCurrent 0.92 → 1.98 A on report 5; MotorTemperature
+climbing from 64 °C on reports 6–21; fault code 31 and RunCommand false on report 22
+(the 150 °C limit); Running and MotorFeedback false and 0 A on report 23. The
+conveyor then stays Faulted and Stopped while the temperature falls; nothing
+restarts it. `--overload-multiple`, `--overload-start` and `--seed` change the
+injected fault and the sensor noise; none of them appears in a report. The reports
+are observations only: they do not say what caused the stop.
 
 ## Evidence and limits
 

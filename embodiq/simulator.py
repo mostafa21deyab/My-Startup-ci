@@ -1,6 +1,8 @@
 """One repeatable fictional conveyor; clients cannot write its variables."""
 
 import asyncio
+import functools
+import math
 import random
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -19,7 +21,7 @@ SIGNALS = {
     "MotorFeedback": (ua.VariantType.Boolean, ""),
     "MotorCurrent": (ua.VariantType.Double, "A"),
 }
-SCENARIOS = ("fault", "downstream", "no-feedback-a", "no-feedback-b")
+SCENARIOS = ("fault", "downstream", "no-feedback-a", "no-feedback-b", "overheat")
 # Motor parameter table: a copy of docs/conveyor-motor.md §4 (sources and labels there; a test keeps the two equal).
 # Simulated, physics simplified. Units: kW, A, °C, K, s, × rated load.
 MOTOR = {
@@ -29,6 +31,7 @@ MOTOR = {
     "overload_start": 5, "coasting_time": 1, "temperature_noise": 0.3, "current_noise": 0.01,
     "trip_fault_code": 31, "machine_time_per_report": 60, "report_spacing": 1.0,
 }
+OVERHEAT_SETTINGS = ("overload_multiple", "overload_start")  # the injected fault: hidden truth, never reported
 
 
 def motor_current(load, tick, seed=0):
@@ -40,11 +43,69 @@ def motor_current(load, tick, seed=0):
     return MOTOR["rated_current"] * load + noise
 
 
-def sample(tick, scenario="fault"):
-    """A ten-step fault cycle, deliberately unrelated to real machine physics. Only MotorCurrent uses the motor
-    table: the healthy current while the motor feedback is true, 0 A while it is false."""
+def overheat(tick, seed=0, settings=None):
+    """The overheat scenario's report at `tick` (docs/conveyor-motor.md §3): a first-order thermal image advanced
+    with its exact solution between reports, starting at the healthy steady state. `settings` may set only the
+    injected fault: `overload_multiple` (× rated load) and `overload_start` (machine min). They never appear in a
+    report. A report is a pure function of (tick, seed, settings); runs are cached so a live run stays cheap."""
+    settings = settings or {}
+    if set(settings) - set(OVERHEAT_SETTINGS) or not all(
+            math.isfinite(value) and value >= 0 for value in settings.values()):
+        raise ValueError(f"Overheat settings are {', '.join(OVERHEAT_SETTINGS)}: finite numbers ≥ 0")
+    reports, steps = _overheat_run(seed, tuple(sorted(settings.items())))
+    while len(reports) <= tick:
+        reports.append(next(steps))
+    return dict(reports[tick])
+
+
+@functools.lru_cache(maxsize=64)
+def _overheat_run(seed, settings):
+    return [], _overheat_reports(seed, {**MOTOR, **dict(settings)})
+
+
+def _overheat_reports(seed, p):
+    """Reports 0, 1, 2, ... in order: the trip depends on every earlier measured temperature."""
+    step = p["machine_time_per_report"]
+
+    def steady(load):
+        return p["ambient_temperature"] + p["rated_temperature_rise"] * load ** 2
+
+    def load_at(k):
+        return p["overload_multiple"] if k * step >= p["overload_start"] * 60 else p["healthy_load"]
+
+    temperature, trip, parcels, k = steady(p["healthy_load"]), None, 0, 0
+    while True:
+        if k:
+            if trip is None:  # energised: losses ∝ L², shaft fan turning
+                target, tau = steady(load_at(k - 1)), p["heating_time_constant"]
+            else:  # tripped: no losses, the stopped fan no longer cools (§3 item 3)
+                target, tau = p["ambient_temperature"], p["cooling_time_constant"]
+            temperature = target + (temperature - target) * math.exp(-step / tau)
+        reading = temperature + random.Random(f"{seed}:{k}:MotorTemperature").gauss(0.0, p["temperature_noise"])
+        if trip is None and reading >= p["trip_limit"]:
+            trip = k
+        moving = trip is None or (k - trip) * step < p["coasting_time"]
+        parcels += bool(k and moving)
+        # Written in this order (current, temperature, fault code, command, motion), so within one report the
+        # collector receives the current first: a noisy temperature on the overload's first report never arrives
+        # ahead of the current step. The trip report still reads the running current: measured at the limit.
+        yield {"MotorCurrent": motor_current(load_at(k) if trip in (None, k) else 0, k, seed),
+               "MotorTemperature": reading, "FaultCode": 0 if trip is None else p["trip_fault_code"],
+               "RunCommand": trip is None, "Running": moving, "MotorFeedback": moving,
+               "DownstreamAvailable": True, "ParcelCount": parcels}
+        k += 1
+
+
+def sample(tick, scenario="fault", seed=0, settings=None):
+    """The fault, downstream and no-feedback scenarios: a ten-step fault cycle, deliberately unrelated to real
+    machine physics. Only their MotorCurrent uses the motor table: the healthy current while the motor feedback
+    is true, 0 A while it is false. The overheat scenario is physics: see `overheat`."""
     if scenario not in SCENARIOS:
         raise ValueError("Unknown simulated scenario")
+    if scenario == "overheat":
+        return overheat(tick, seed, settings)
+    if settings:
+        raise ValueError("Scenario settings apply to the overheat scenario only")
     no_feedback = scenario in ("no-feedback-a", "no-feedback-b")
     # The two modes represent different hidden physical causes, but deliberately
     # emit identical evidence. Nothing names a cause in the machine reports.
@@ -58,18 +119,18 @@ def sample(tick, scenario="fault"):
             "FaultCode": 42 if fault else 0,
             "DownstreamAvailable": not blocked if scenario == "downstream" else True,
             "ParcelCount": parcels, "RunCommand": commanded, "MotorFeedback": not blocked,
-            "MotorCurrent": motor_current(0 if blocked else MOTOR["healthy_load"], tick)}
+            "MotorCurrent": motor_current(0 if blocked else MOTOR["healthy_load"], tick, seed)}
 
 
-async def update(nodes, tick, scenario="fault"):
+async def update(nodes, tick, scenario="fault", seed=0, settings=None):
     now = datetime.now(timezone.utc)
-    for name, value in sample(tick, scenario).items():
+    for name, value in sample(tick, scenario, seed, settings).items():
         await nodes[name].write_value(ua.DataValue(
             ua.Variant(value, SIGNALS[name][0]), SourceTimestamp=now, ServerTimestamp=now))
 
 
 @asynccontextmanager
-async def conveyor(endpoint=ENDPOINT, scenario="fault"):
+async def conveyor(endpoint=ENDPOINT, scenario="fault", seed=0, settings=None):
     server = Server()
     await server.init()
     server.set_endpoint(endpoint)
@@ -81,18 +142,19 @@ async def conveyor(endpoint=ENDPOINT, scenario="fault"):
     nodes = {}
     for name, (kind, _) in SIGNALS.items():
         nodes[name] = await machine.add_variable(ua.NodeId(name, namespace), name,
-                                                ua.Variant(sample(0, scenario)[name], kind))
+                                                ua.Variant(sample(0, scenario, seed, settings)[name], kind))
         # Do not call set_writable(): internal updates need no client write permission.
-    await update(nodes, 0, scenario)
+    await update(nodes, 0, scenario, seed, settings)
     async with server:
         yield nodes
 
 
-async def simulate(endpoint=ENDPOINT, period=1.0, scenario="fault"):
-    async with conveyor(endpoint, scenario) as nodes:
-        print(f"Simulated conveyor ({scenario}) listening at {endpoint}", flush=True)
+async def simulate(endpoint=ENDPOINT, period=1.0, scenario="fault", seed=0, settings=None):
+    async with conveyor(endpoint, scenario, seed, settings) as nodes:
+        label = ", simulated, physics simplified" if scenario == "overheat" else ""
+        print(f"Simulated conveyor ({scenario}{label}) listening at {endpoint}", flush=True)
         tick = 0
         while True:
             await asyncio.sleep(period)
             tick += 1
-            await update(nodes, tick, scenario)
+            await update(nodes, tick, scenario, seed, settings)

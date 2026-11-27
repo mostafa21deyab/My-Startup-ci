@@ -21,12 +21,13 @@ FIXTURE = Path(__file__).parent / "fixtures" / "conveyor_samples.json"
 HEALTHY_CURRENT = 0.924  # A, docs/conveyor-motor.md §5
 NOISE_SD = 0.01  # A, docs/conveyor-motor.md §4 current_noise
 TICKS = range(40)
+LEGACY = ("fault", "downstream", "no-feedback-a", "no-feedback-b")  # the fixed cycles; overheat is #81
 
 
 def test_existing_signals_of_the_four_scenarios_are_unchanged():
     captured = json.loads(FIXTURE.read_text())["samples"]
-    assert set(captured) == set(SCENARIOS)
-    for scenario in SCENARIOS:
+    assert set(captured) == set(LEGACY) == set(SCENARIOS) - {"overheat"}
+    for scenario in LEGACY:
         for tick in TICKS:
             report = sample(tick, scenario)
             assert {k: v for k, v in report.items() if k != "MotorCurrent"} == captured[scenario][tick], (scenario, tick)
@@ -38,7 +39,7 @@ def test_motor_current_is_a_double_in_amperes_in_the_signal_list():
 
 
 def test_motor_current_reads_healthy_while_motor_feedback_is_true_and_zero_while_false():
-    for scenario in SCENARIOS:
+    for scenario in LEGACY:
         running = [sample(tick, scenario) for tick in TICKS]
         on = [r["MotorCurrent"] for r in running if r["MotorFeedback"]]
         off = [r["MotorCurrent"] for r in running if not r["MotorFeedback"]]

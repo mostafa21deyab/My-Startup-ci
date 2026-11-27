@@ -15,7 +15,7 @@ from .setup_model import MODELS_DIR, setup_model
 from .mqtt_recorder import HOST_ID, REORDER_TIMEOUT
 from .publish_gate import KINDS
 from .robot import SCENARIOS as ROBOT_SCENARIOS
-from .simulator import ENDPOINT, SCENARIOS, simulate
+from .simulator import ENDPOINT, OVERHEAT_SETTINGS, SCENARIOS, sample, simulate
 from .store import read_rows
 
 
@@ -32,7 +32,14 @@ def main():
     sim = commands.add_parser("simulate")
     sim.add_argument("--endpoint", default=ENDPOINT)
     sim.add_argument("--period", type=positive, default=1.0)
-    sim.add_argument("--scenario", choices=SCENARIOS, default="fault")
+    sim.add_argument("--scenario", choices=SCENARIOS, default="fault",
+                     help="overheat = motor thermal model and trip (docs/conveyor-motor.md; simulated, physics "
+                          "simplified); the others are fixed ten-step cycles")
+    sim.add_argument("--seed", type=int, default=0, help="Sensor-noise seed; the same seed gives the same run")
+    sim.add_argument("--overload-multiple", type=float, help="With --scenario overheat: the injected fault's "
+                     "belt load, x rated load (default 1.5)")
+    sim.add_argument("--overload-start", type=float, help="With --scenario overheat: machine minute the "
+                     "overload begins (default 5; one report = one machine minute)")
     collector = commands.add_parser("collect")
     collector.add_argument("--endpoint", default=ENDPOINT)
     collector.add_argument("--source", default="conveyor-sim")
@@ -249,6 +256,14 @@ def main():
             parser.error(str(error))
     if getattr(args, "scenario", None) == "held" and not args.primary_host:
         parser.error("robot scenario held needs --primary-host (the host whose absence makes it hold data)")
+    if args.command == "simulate":
+        args.settings = {name: getattr(args, name) for name in OVERHEAT_SETTINGS if getattr(args, name) is not None}
+        if args.settings and args.scenario != "overheat":
+            parser.error("--overload-multiple and --overload-start need --scenario overheat")
+        try:
+            sample(0, args.scenario, args.seed, args.settings)
+        except ValueError as error:
+            parser.error(str(error))
     if getattr(args, "ticks", None) is not None and args.ticks < 0:
         parser.error("--ticks must not be negative")
     if hasattr(args, "limit") and not 1 <= args.limit <= 1000:
@@ -349,7 +364,7 @@ def main():
                              "simulator": args.simulator}
             asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds, packaging))
         elif args.command == "simulate":
-            asyncio.run(simulate(args.endpoint, args.period, args.scenario))
+            asyncio.run(simulate(args.endpoint, args.period, args.scenario, args.seed, args.settings))
         elif args.command == "broker":
             from .broker import run
             raise SystemExit(run(args.port))

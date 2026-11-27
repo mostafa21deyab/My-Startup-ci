@@ -1,7 +1,8 @@
 # Simulated conveyor motor: equations and parameters
 
 Issue #79 (spec #78). Used by the conveyor's `MotorCurrent` signal and its `overheat` scenario. Code: `MOTOR` and
-`motor_current` in `embodiq/simulator.py` (#80); `tests/test_motor_current.py` keeps `MOTOR` equal to §4.
+`motor_current` in `embodiq/simulator.py` (#80), the `overheat` scenario there (#81); `tests/test_motor_current.py`
+keeps `MOTOR` equal to §4; `tests/test_overheat.py` checks the model against §5.
 
 This file was committed **before any model code or test used it** (the physics cell's rule 1, `physics-cell.md`).
 Changing an equation or a value later means logging the change in §7 and rerunning every check that used it.
@@ -143,3 +144,13 @@ smaller step (e.g. 0.7 → 1.0: 63 % point 90.0 °C at 17.5 min). After the trip
   (§3 items 5-6: `rated_current`, `healthy_load`, `current_noise`). No value or equation changed.
 - #80 (2026-11-28): parameter `coast_down_time` renamed `coasting_time` (the glossary guard rejects "down" in code
   identifiers). Value 1 s and meaning unchanged.
+- #81 (2026-11-28): `overheat` scenario implements §3 with the §4 values. No value or equation changed. Readings
+  the doc left open, now fixed in code: report k is the state at machine minute k (k × `machine_time_per_report`);
+  the load from report k holds until report k + 1; the trip is decided on report k's measured value, so the trip
+  report still reads the running current (§5 table); from the trip report on, every interval cools with
+  `cooling_time_constant` and no losses, the 1 s `coasting_time` included (as the §5 table does; coasting with
+  τ_heat would change report 23 by < 0.1 K). Within one report MotorCurrent is written first (current, temperature,
+  fault code, run command, motion), so the collector receives the current step no later than a temperature that
+  noise alone pushes above the healthy reports on the overload's first report (41 of seeds 0-199 do that).
+  Scenario settings: `overload_multiple`, `overload_start` only; the noise seed is threaded through
+  `sample`/`update`/`conveyor`/`simulate` and `simulate --seed`.
