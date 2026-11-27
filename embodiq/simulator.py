@@ -26,7 +26,7 @@ MOTOR = {
     "rated_power": 0.55, "rated_current": 1.32, "thermal_class": 155, "rated_temperature_rise": 80,
     "ambient_temperature": 25, "heating_time_constant": 1050, "cooling_time_constant": 5250,
     "ptc_rated_response": 150, "trip_limit": 150, "healthy_load": 0.7, "overload_multiple": 1.5,
-    "overload_start": 5, "coast_down_time": 1, "temperature_noise": 0.3, "current_noise": 0.01,
+    "overload_start": 5, "coasting_time": 1, "temperature_noise": 0.3, "current_noise": 0.01,
     "trip_fault_code": 31, "machine_time_per_report": 60, "report_spacing": 1.0,
 }
 

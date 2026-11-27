@@ -80,7 +80,7 @@ time.
 | `healthy_load` | 0.7 | × rated | assumed | belt load in normal running; a conveyor motor sized with margin (M1 service factor 1.15) |
 | `overload_multiple` | 1.5 | × rated | assumed | e.g. a seizing roller; the level E1 §9.3.3 says the motor withstands for ≥ 2 min |
 | `overload_start` | 5 | machine min | assumed | gives 5 healthy reports (0-4) before the step |
-| `coast_down_time` | 1 | s | assumed | belt and gearmotor run down after the run command drops (#78) |
+| `coasting_time` | 1 | s | assumed | belt and gearmotor run down after the run command drops (#78) |
 | `temperature_noise` | 0.3 | °C | assumed | one sd. IEC 60751 class B tolerance is a bias, not noise, and is not modelled. |
 | `current_noise` | 0.01 | A | assumed | one sd, about 1 % of rated current |
 | `trip_fault_code` | 31 | – | claim | D2: SEW fault 31 "TF/TH trip". Differs from the existing scenario's 42. |
@@ -141,3 +141,5 @@ smaller step (e.g. 0.7 → 1.0: 63 % point 90.0 °C at 17.5 min). After the trip
 - 41ffd28 (2026-11-28): equations, sources and parameter table. No model code or test used them yet.
 - #80 (2026-11-28): table copied into `embodiq/simulator.py` as `MOTOR`, unchanged; first user is `MotorCurrent`
   (§3 items 5-6: `rated_current`, `healthy_load`, `current_noise`). No value or equation changed.
+- #80 (2026-11-28): parameter `coast_down_time` renamed `coasting_time` (the glossary guard rejects "down" in code
+  identifiers). Value 1 s and meaning unchanged.
