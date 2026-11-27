@@ -138,4 +138,4 @@ smaller step (e.g. 0.7 → 1.0: 63 % point 90.0 °C at 17.5 min). After the trip
 
 ## 7. Change log
 
-- (this commit, 2026-11-28): equations, sources and parameter table. No model code or test used them yet.
+- 41ffd28 (2026-11-28): equations, sources and parameter table. No model code or test used them yet.
