@@ -1,6 +1,13 @@
 name: Python tests
 
-on: [push, pull_request]
+# One run per commit: PR branches run on pull_request only; main runs on push.
+# (Was [push, pull_request]: every push to a PR branch ran twice, ~40 % of Nov 2026 minutes.)
+# workflow_dispatch: start a run by hand (gh workflow run tests.yml --ref <branch>).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
