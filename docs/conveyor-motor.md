@@ -185,3 +185,9 @@ smaller step (e.g. 0.7 → 1.0: 63 % point 90.0 °C at 17.5 min). After the trip
 - #78 review (2026-11-28): §5 "No load at or below 1.25 × rated ever trips" was false with noise (seed 0 trips at
   1.25 × on report 102). Restated with noise off (below 1.25 × never trips; 1.25 × sits on the limit) and with the
   measured trip reports for 1.15, 1.2, 1.25 and 1.3 × (seeds 0-19, 600 reports). No value or equation changed.
+- #78 review (2026-11-28): both demo margins raised from 3 × to 6 × the sensor sd (one constant, `MARGIN_SDS` in
+  `embodiq/overheat_demo.py`): "Motor current up" + **0.06 A**, "Temperature rising" + **1.8 °C**. Reason: at 3 ×,
+  report 1 has one earlier report to compare with, so healthy noise passes with P(Z > 3/√2) ≈ 1.7 % (measured 18 of
+  seeds 0-999 on report 1, 21 in all); at 6 ×, P(Z > 6/√2) ≈ 1e-5. Measured, defaults, seeds 0-999 (rows in write
+  order): current up on report 5 and temperature rising on report 6 for all 1000 seeds; fault code 22 and Stopped
+  23 for all 1000. No model value or equation changed.

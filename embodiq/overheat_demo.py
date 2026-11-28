@@ -8,9 +8,9 @@ dashboard API shows it, with the source time and collector receive time read fro
 `find_moments` finds the moments from the observations received so far, nothing else (ADR 0001, CODING_STANDARDS
 model rule 2): the scenario's settings and the report where they act are hidden truth and never used or printed.
 
-1. Motor current up: the first current report above every earlier current report + 3 × the current sensor sd.
+1. Motor current up: the first current report above every earlier current report + 6 × the current sensor sd.
 2. Temperature rising: the first temperature report above every temperature report received before the current-up
-   report + 3 × the temperature sensor sd. The margin keeps sensor noise from counting as the rise (#81: without
+   report + 6 × the temperature sensor sd. The margin keeps sensor noise from counting as the rise (#81: without
    it, 41 of seeds 0-199 put a noisy reading above the earlier ones on the current-up report).
 3. Fault code reported: the first non-zero fault code report.
 4. Conveyor Stopped: the first Running = false report.
@@ -31,7 +31,7 @@ from urllib.parse import quote
 from .demo import DemoStopped, collected_dashboard, owned_conveyor, poll, ready, request
 from .simulator import MOTOR, update
 
-MARGIN_SDS = 3  # a rise counts once it tops the earlier reports by this many sensor sds
+MARGIN_SDS = 6  # a rise counts once it tops the earlier reports by this many sensor sds
 STORY_SECONDS = 60.0  # each moment's deadline, wall clock from the previous moment (the first: from the story start)
 INCIDENT_SECONDS = 15.0
 

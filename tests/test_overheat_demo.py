@@ -91,9 +91,9 @@ def test_overheat_demo_prints_the_board_url_then_four_moments_in_order_as_the_da
     # Default settings, seed 0 (docs/conveyor-motor.md §5): current up on report 5 (the overload's first report,
     # known to this test only), the temperature on report 6, the trip on report 22, Stopped on report 23.
     assert machine == [5, 6, 22, 23]
-    # Each rise line states its margin: 3 × the sensor sd.
-    assert "margin 0.03 A (3 × sensor sd 0.01 A)" in printed["Motor current up"][3]
-    assert "margin 0.9 °C (3 × sensor sd 0.3 °C)" in printed["Temperature rising"][3]
+    # Each rise line states its margin: 6 × the sensor sd.
+    assert "margin 0.06 A (6 × sensor sd 0.01 A)" in printed["Motor current up"][3]
+    assert "margin 1.8 °C (6 × sensor sd 0.3 °C)" in printed["Temperature rising"][3]
     # Live output never names or times the injected fault (ADR 0001; CODING_STANDARDS model rule 2).
     assert not re.search(r"inject|overload", log + stderr, re.I)
     assert not re.search(r"\breport 5\b", log + stderr)
