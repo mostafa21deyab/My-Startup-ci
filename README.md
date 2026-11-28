@@ -138,7 +138,7 @@ For a manual interruption experiment, stop Terminal 1 while leaving the collecto
 | Signal | OPC UA type | Scripted meaning |
 | --- | --- | --- |
 | Running | Boolean | False during the scripted fault |
-| MotorTemperature | Double | Fictional °C, 35–40 normally and 80 during fault; computed by a thermal model in the overheat scenario |
+| MotorTemperature | Double | Fictional °C, 35–40 while healthy and 80 during fault; computed by a thermal model in the overheat scenario |
 | FaultCode | UInt16 | 0 = none; 42 = scripted fault; 31 = overheat scenario's temperature trip |
 | DownstreamAvailable | Boolean | False during the downstream-interlock scenario's blocked steps |
 | ParcelCount | UInt64 | Cumulative scripted parcels in this simulator process; resets on restart |

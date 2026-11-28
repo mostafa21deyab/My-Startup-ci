@@ -58,7 +58,7 @@ time.
 6. **Sensor noise**: reported value = true value + N(0, sd), seeded; temperature and current separately. Same seed,
    same run.
 7. **Trip rule**: on the first report whose **measured** temperature is ≥ the trip limit: fault code 31, run command
-   false (D2: "stop without inhibit"). Once the coast-down time has passed, Running and motor feedback go false and
+   false (D2: "stop without inhibit"). Once the coasting time has passed, Running and motor feedback go false and
    current reads 0 A. The fault code stays set; nothing restarts the motor (D2: a person resets it). Applying the
    PTC's limit to the PT1000 reading is a simplification: **assumed** (both sensors read the same winding
    temperature; a real PTC trips on its own resistance, R1).
@@ -77,8 +77,8 @@ time.
 | `heating_time_constant` | 1050 (17.5) | s (min) | derived | D1: τ = 35 · t6. t6 taken as M2's cold locked-rotor time of 30 s, which is at 6.9 × rated current, so a lower bound (the I² rule of E1 §9.3.1 gives ≈ 40 s at 6 ×, τ ≈ 23 min). Peer motor, not M1. |
 | `cooling_time_constant` | 5250 (87.5) | s (min) | derived | 5 × τ_heat: R2 default Kτ at STOP = 5.0 for a motor without external cooling. A relay default, not a measurement. |
 | `ptc_rated_response` | 150 | °C | assumed | P1 offers 145/150/155 ± 5 °C; R1: the motor maker picks it. 150 chosen so R1's trip limit (T_NF + 3 K) stays below the class's 155 °C. |
-| `trip_limit` | 150 | °C | derived | = `ptc_rated_response`; R1: a 3-sensor chain trips by T_NF + 3 K = 153 °C at the latest |
-| `healthy_load` | 0.7 | × rated | assumed | belt load in normal running; a conveyor motor sized with margin (M1 service factor 1.15) |
+| `trip_limit` | 150 | °C | assumed | = `ptc_rated_response` (itself assumed); R1: a 3-sensor chain trips by T_NF + 3 K = 153 °C at the latest |
+| `healthy_load` | 0.7 | × rated | assumed | belt load in healthy running; a conveyor motor sized with margin (M1 service factor 1.15) |
 | `overload_multiple` | 1.5 | × rated | assumed | e.g. a seizing roller; the level E1 §9.3.3 says the motor withstands for ≥ 2 min |
 | `overload_start` | 5 | machine min | assumed | gives 5 healthy reports (0-4) before the step |
 | `coasting_time` | 1 | s | assumed | belt and gearmotor run down after the run command drops (#78) |
@@ -91,8 +91,10 @@ time.
 ## 5. Derived checks (noise off)
 
 **Healthy margin.** ΔT_ss(0.7) = 80 · 0.7² = 39.2 K, so T = 25 + 39.2 = **64.2 °C** vs trip 150 °C: **margin
-85.8 K**. Even at rated load (L = 1), T = 105 °C (margin 45 K). No load at or below 1.25 × rated ever trips
-(√(125/80) = 1.25), so the service-factor range (1.15) never trips.
+85.8 K**. Even at rated load (L = 1), T = 105 °C (margin 45 K). With noise off, a load below 1.25 × rated never
+trips (√(125/80) = 1.25); 1.25 × itself sits on the limit (steady state exactly 150 °C), so sensor noise trips
+it. Measured with noise, seeds 0-19, 600 reports each: 1.15 × (the service factor) and 1.2 × never trip; 1.25 ×
+trips on reports 93-110 (seed 0: 102); 1.3 × trips on reports 44-46 (seed 0: 46).
 
 **Current.** Healthy 1.32 · 0.7 = **0.92 A**; overload 1.32 · 1.5 = **1.98 A** (+1.06 A, about 100 × the noise sd).
 
@@ -110,7 +112,7 @@ the trip rise 125 K: t = τ_heat · ln((180 − 39.2)/(180 − 125)) = 17.5 · l
 | 7-20 | 2-15 | 1.98 | 79.4 … 145.2 (+7.4 … +3.5 per report) | rising |
 | 21 | 16 | 1.98 | 148.6 | last report below the limit |
 | 22 | 17 | 1.98 | 151.7 | **fault code 31**, run command false |
-| 23 | 18 | 0 | 150.3 | **Stopped** (coast-down 1 s < 60 s, so one report later) |
+| 23 | 18 | 0 | 150.3 | **Stopped** (coasting 1 s < 60 s, so one report later) |
 | 24 … | 19 … | 0 | falls ≈ 1.4 K per report (τ_cool 87.5 min) | Faulted, Stopped |
 
 - Rising temperature reports before the trip: reports 6-21 = **16** (≥ 5 needed).
@@ -175,3 +177,11 @@ smaller step (e.g. 0.7 → 1.0: 63 % point 90.0 °C at 17.5 min). After the trip
 - #78 review (2026-11-28): settings are checked in one place, `simulator.check_settings` (typed `SettingsError`);
   the CLI and the demo rely on it. `overload_start` must now be above 0 (was ≥ 0), so report 0 is always healthy;
   the load-squared test starts its step at minute 1 instead of 0 (same reports 200-259, same expected values).
+- #78 review (2026-11-28): wording only, to match the glossary and the code: "coast-down" → "coasting" (§3 item
+  7, §5 table; parameter `coasting_time`), "normal running" → "healthy running" (§4 `healthy_load`). No value
+  changed.
+- #78 review (2026-11-28): `trip_limit` label derived → **assumed**: it equals `ptc_rated_response`, which is
+  assumed, so nothing derives it. Value unchanged (150 °C).
+- #78 review (2026-11-28): §5 "No load at or below 1.25 × rated ever trips" was false with noise (seed 0 trips at
+  1.25 × on report 102). Restated with noise off (below 1.25 × never trips; 1.25 × sits on the limit) and with the
+  measured trip reports for 1.15, 1.2, 1.25 and 1.3 × (seeds 0-19, 600 reports). No value or equation changed.
