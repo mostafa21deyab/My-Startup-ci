@@ -7,7 +7,9 @@
       "Bash(git merge:*)",
       "Bash(git switch:*)",
       "Bash(git worktree add:*)",
-      "Bash(.venv/bin/python -m pytest:*)"
+      "Bash(.venv/bin/python -m pytest:*)",
+      "Write(//Users/mostafadeyab/orca/projects/My-Startup/.scratch/**)",
+      "Edit(//Users/mostafadeyab/orca/projects/My-Startup/.scratch/**)"
     ],
     "deny": [
       "Bash(git push --force:*)",
