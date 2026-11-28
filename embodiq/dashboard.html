@@ -102,8 +102,9 @@ let liveSnapshot=null,liveReceivedAt=0,liveRequestPending=false;
 function el(tag,text,css){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n}
 function quality(code){if(code===null)return ['UNKNOWN','unknown'];const severity=code>>>30;return severity===0?['GOOD','good']:severity===1?['UNCERTAIN','uncertain']:['BAD','bad']}
 function codeText(code){return code===null?'absent':'0x'+code.toString(16).padStart(8,'0')}
-function value(row){const v=JSON.parse(row.value_json);return v===null?'No value reported':String(v)}
-function withUnit(row){const v=JSON.parse(row.value_json);return value(row)+(v!==null&&units[row.signal]?' '+units[row.signal]:'')}
+function shownValue(v){return v===null?'No value reported':String(v)}
+function value(row){return shownValue(JSON.parse(row.value_json))}
+function withUnit(row){const v=JSON.parse(row.value_json);return shownValue(v)+(v!==null&&units[row.signal]?' '+units[row.signal]:'')}
 function svgEl(tag,attrs,text){const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [key,v]of Object.entries(attrs||{}))n.setAttribute(key,String(v));if(text!==undefined)n.textContent=text;return n}
 function localInput(iso){const d=new Date(iso);return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,19)}
 function renderLive(live,save=true){
