@@ -216,6 +216,17 @@ restarts it. `--overload-multiple`, `--overload-start` and `--seed` change the
 injected fault and the sensor noise; none of them appears in a report. The reports
 are observations only: they do not say what caused the stop.
 
+To play this as the 60-second presenter story, run
+`uv run python -m embodiq demo --conveyor-scenario overheat`. It starts the
+simulator, collector and dashboard, prints the board URL, and then prints four
+moments (Motor current up, Temperature rising, Fault code reported, Conveyor
+Stopped), each only after the dashboard API shows it, with its source time,
+collector receive time, gap from the previous moment and machine time since the
+injected overload began. "Temperature rising" is the first temperature report above
+the healthy maximum plus a margin of 0.9 °C (3 × the sensor sd). A moment the
+dashboard does not show within 60 s stops the demo with an error; the evidence
+stays on disk. Presenter steps: [docs/REHEARSAL.md](docs/REHEARSAL.md).
+
 ## Evidence and limits
 
 An observation contains configured source name, endpoint, namespace URI, node identifier, signal identifier, typed value, numeric status/quality, source/server timestamps when supplied, collector receive time, and a binary serialization of the decoded OPC UA `DataValue`. Missing timestamps stay null. Bad/uncertain values remain evidence and must not be treated as valid machine state. Original decoded picosecond fields remain in the binary evidence.

@@ -73,14 +73,19 @@ async def ready(check, task, exit_event, timeout=15):
     raise RuntimeError('Demo did not receive the required real collected reports before its readiness deadline')
 
 
-async def demo(live_investigation=False, duration=None, with_robot=False, step_seconds=20.0, packaging=None):
-    """`packaging`: options for the simulated packaging cell ({"scenario_name", "seed", "run_seconds", "likely_causes"})."""
+async def demo(live_investigation=False, duration=None, with_robot=False, step_seconds=20.0, packaging=None,
+               overheat=None):
+    """`packaging`: options for the simulated packaging cell ({"scenario_name", "seed", "run_seconds", "likely_causes"}).
+    `overheat`: options for the conveyor's overheat story ({"seed", "settings"}, `embodiq.overheat_demo`)."""
     exit_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for name in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(name, exit_event.set)
     try:
-        if packaging is not None:
+        if overheat is not None:
+            from .overheat_demo import overheat_demo
+            await overheat_demo(duration, exit_event, **overheat)
+        elif packaging is not None:
             from .packaging_demo import packaging_demo
             await packaging_demo(duration, exit_event, **packaging)
         elif with_robot:
@@ -93,29 +98,36 @@ async def demo(live_investigation=False, duration=None, with_robot=False, step_s
             loop.remove_signal_handler(name)
 
 
-async def _demo(live_investigation, duration, exit_event):
-    directory = Path(tempfile.mkdtemp(prefix='embodiq-demo-'))
-    source, workflow = directory / 'evidence.sqlite', directory / 'workflow.sqlite'
+async def owned_conveyor(stack, directory, **scenario):
+    """Start the simulated conveyor on a free loopback port and write the demo's own workspace and procedure files
+    for it. `scenario`: `conveyor()`'s scenario, seed and settings. Returns (nodes, endpoint, workspace config)."""
     examples = Path(__file__).resolve().parent.parent / 'examples'
     config = json.loads((examples / 'workspace.demo.json').read_text())
     catalog = json.loads((examples / 'procedures.demo.json').read_text())
+    # Free-port selection has a short allocation race; retry only our own failed bind.
+    for attempt in range(3):
+        with socket.socket() as candidate:
+            candidate.bind(('127.0.0.1', 0))
+            port = candidate.getsockname()[1]
+        endpoint = f'opc.tcp://127.0.0.1:{port}/embodiq/'
+        try:
+            nodes = await stack.enter_async_context(conveyor(endpoint, **scenario))
+            break
+        except OSError:
+            if attempt == 2:
+                raise
+    config['assets'][0]['endpoint'] = endpoint
+    catalog['procedures'][0]['applicability']['endpoint'] = endpoint
+    for filename, content in [('workspace.json', config), ('procedures.json', catalog)]:
+        (directory / filename).write_text(json.dumps(content, indent=2))
+    return nodes, endpoint, config
+
+
+async def _demo(live_investigation, duration, exit_event):
+    directory = Path(tempfile.mkdtemp(prefix='embodiq-demo-'))
+    source, workflow = directory / 'evidence.sqlite', directory / 'workflow.sqlite'
     async with AsyncExitStack() as stack:
-        # Free-port selection has a short allocation race; retry only our own failed bind.
-        for attempt in range(3):
-            with socket.socket() as candidate:
-                candidate.bind(('127.0.0.1', 0))
-                port = candidate.getsockname()[1]
-            endpoint = f'opc.tcp://127.0.0.1:{port}/embodiq/'
-            try:
-                nodes = await stack.enter_async_context(conveyor(endpoint))
-                break
-            except OSError:
-                if attempt == 2:
-                    raise
-        config['assets'][0]['endpoint'] = endpoint
-        catalog['procedures'][0]['applicability']['endpoint'] = endpoint
-        for filename, content in [('workspace.json', config), ('procedures.json', catalog)]:
-            (directory / filename).write_text(json.dumps(content, indent=2))
+        nodes, endpoint, config = await owned_conveyor(stack, directory)
         server = make_server(source, 0, workflow_path=workflow, workspace_config=config,
             procedure_catalog=directory / 'procedures.json', investigation_config=None if live_investigation else {})
         thread = Thread(target=server.serve_forever, daemon=True, name='embodiq-demo-http')

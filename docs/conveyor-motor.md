@@ -154,3 +154,11 @@ smaller step (e.g. 0.7 → 1.0: 63 % point 90.0 °C at 17.5 min). After the trip
   noise alone pushes above the healthy reports on the overload's first report (41 of seeds 0-199 do that).
   Scenario settings: `overload_multiple`, `overload_start` only; the noise seed is threaded through
   `sample`/`update`/`conveyor`/`simulate` and `simulate --seed`.
+- #82 (2026-11-28): `demo --conveyor-scenario overheat` (`embodiq/overheat_demo.py`) plays the scenario at
+  `report_spacing` and prints four moments from the dashboard API. No value or equation changed. Two demo
+  definitions, not model parameters: healthy reports are the reports before the overload's first report (report 5
+  by default); "Temperature rising" is the first temperature report from the overload on above the healthy maximum
+  plus a margin of 3 × `temperature_noise` = **0.9 °C**. The margin keeps sensor noise on the overload's first
+  report (the 41-of-200-seeds case above) from counting as the rise in all but 1 of seeds 0-999 (seed 433, by
+  0.001 K); there the within-report write order still keeps the current first. Seed 0, defaults: current up report 5 (+0 machine min), temperature rising report 6
+  (+1), fault code report 22 (+17), Stopped report 23 (+18).

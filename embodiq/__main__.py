@@ -13,6 +13,7 @@ from .local_model import DEFAULT_MODEL, MODELS, profile, settings
 from .model_files import likely_causes_dir
 from .setup_model import MODELS_DIR, setup_model
 from .mqtt_recorder import HOST_ID, REORDER_TIMEOUT
+from .overheat_demo import MomentMissed
 from .publish_gate import KINDS
 from .robot import SCENARIOS as ROBOT_SCENARIOS
 from .simulator import ENDPOINT, OVERHEAT_SETTINGS, SCENARIOS, sample, simulate
@@ -36,10 +37,6 @@ def main():
                      help="overheat = motor thermal model and trip (docs/conveyor-motor.md; simulated, physics "
                           "simplified); the others are fixed ten-step cycles")
     sim.add_argument("--seed", type=int, default=0, help="Sensor-noise seed; the same seed gives the same run")
-    sim.add_argument("--overload-multiple", type=float, help="With --scenario overheat: the injected fault's "
-                     "belt load, x rated load (default 1.5)")
-    sim.add_argument("--overload-start", type=float, help="With --scenario overheat: machine minute the "
-                     "overload begins (default 5; one report = one machine minute)")
     collector = commands.add_parser("collect")
     collector.add_argument("--endpoint", default=ENDPOINT)
     collector.add_argument("--source", default="conveyor-sim")
@@ -97,7 +94,18 @@ def main():
     walkthrough.add_argument("--fault-scenario",
                              help="With --packaging: a built-in fault scenario name or a scenario JSON file, chosen "
                                   f"at start (default {defaults}; built in: {', '.join(builtin_scenarios())})")
-    walkthrough.add_argument("--seed", type=int, help="With --packaging: seed for the run (default: the scenario's)")
+    walkthrough.add_argument("--conveyor-scenario", choices=("fault", "overheat"), default="fault",
+                             help="fault = the conveyor walkthrough (default); overheat = the conveyor's 60-second "
+                                  "overheat story: motor current up, temperature rising, fault code, Stopped, each "
+                                  "printed once the dashboard shows it (docs/conveyor-motor.md; simulated, physics "
+                                  "simplified)")
+    walkthrough.add_argument("--seed", type=int, help="With --packaging: seed for the run (default: the scenario's). "
+                             "With --conveyor-scenario overheat: sensor-noise seed (default 0)")
+    for target in (sim, walkthrough):
+        target.add_argument("--overload-multiple", type=float, help="With overheat: the injected fault's belt load, "
+                            "x rated load (default 1.5)")
+        target.add_argument("--overload-start", type=float, help="With overheat: machine minute the overload begins "
+                            "(default 5; one report = one machine minute)")
     from .simulators import DEFAULT as DEFAULT_SIMULATOR, SIMULATORS
     simulator_help = ("Which simulated packaging cell plays: physics = ISO 6358 flow, chamber ODE and a real part "
                       "set (docs/physics-cell.md), healthy scenarios and physics fault scenarios (format physics: "
@@ -256,14 +264,17 @@ def main():
             parser.error(str(error))
     if getattr(args, "scenario", None) == "held" and not args.primary_host:
         parser.error("robot scenario held needs --primary-host (the host whose absence makes it hold data)")
-    if args.command == "simulate":
+    if args.command in ("simulate", "demo"):
         args.settings = {name: getattr(args, name) for name in OVERHEAT_SETTINGS if getattr(args, name) is not None}
-        if args.settings and args.scenario != "overheat":
-            parser.error("--overload-multiple and --overload-start need --scenario overheat")
-        try:
-            sample(0, args.scenario, args.seed, args.settings)
-        except ValueError as error:
-            parser.error(str(error))
+        scenario = args.scenario if args.command == "simulate" else args.conveyor_scenario
+        if args.settings and scenario != "overheat":
+            parser.error("--overload-multiple and --overload-start need "
+                         + ("--scenario overheat" if args.command == "simulate" else "--conveyor-scenario overheat"))
+        if scenario == "overheat":
+            try:
+                sample(0, "overheat", args.seed or 0, args.settings)
+            except ValueError as error:
+                parser.error(str(error))
     if getattr(args, "ticks", None) is not None and args.ticks < 0:
         parser.error("--ticks must not be negative")
     if hasattr(args, "limit") and not 1 <= args.limit <= 1000:
@@ -326,6 +337,15 @@ def main():
             from .demo import demo
             if args.with_robot and args.live_investigation:
                 parser.error("--with-robot does not use the investigator; run it without --live-investigation")
+            overheat = None
+            if args.conveyor_scenario == "overheat":
+                for flag, used in (("--packaging", args.packaging), ("--with-robot", args.with_robot),
+                                   ("--live-investigation", args.live_investigation)):
+                    if used:
+                        parser.error(f"--conveyor-scenario overheat runs on its own; drop {flag}")
+                if args.overload_start is not None and args.overload_start <= 0:
+                    parser.error("--overload-start must be above 0: the story needs at least one healthy report")
+                overheat = {"seed": args.seed or 0, "settings": args.settings}
             packaging = None
             if args.packaging:
                 if args.with_robot:
@@ -362,7 +382,8 @@ def main():
                              # automatic investigation flow; without it the template writes every explanation.
                              "live_explanation": args.live_investigation, "language": args.language,
                              "simulator": args.simulator}
-            asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds, packaging))
+            asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds, packaging,
+                             overheat))
         elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario, args.seed, args.settings))
         elif args.command == "broker":
@@ -398,7 +419,7 @@ def main():
             print(json.dumps(read_rows(args.db, table, args.limit), indent=2))
     except KeyboardInterrupt:
         pass
-    except (sqlite3.Error, ValueError, OSError) as error:
+    except (sqlite3.Error, ValueError, OSError, MomentMissed) as error:
         parser.exit(1, f"{error}\n")
 
 

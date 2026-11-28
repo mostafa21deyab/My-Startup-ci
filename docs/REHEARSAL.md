@@ -74,3 +74,21 @@ A presenter may slow playback: rehearse that speed too, e.g. `uv run python -m e
 15. After "Run ended", open the printed Scorecard URL.
 16. Press Ctrl-C to stop the demo.
 17. Turn Wi-Fi back on.
+
+## Conveyor overheat story (#78): 60 s, no models
+
+A separate, shorter story on the simulated conveyor. It needs no Ollama, no Mosquitto and no network. Simulated, physics simplified (docs/conveyor-motor.md). `rehearse` does not play it; rehearse it by running it once.
+
+1. Run `uv run python -m embodiq demo --conveyor-scenario overheat`.
+2. Open the printed "Conveyor overheat board:" URL in the browser. The healthy reports last 5 s, so open it at once.
+3. Narrate each "Moment N of 4" line only after the terminal prints it: the terminal waits for the dashboard API to show the moment, and prints its times from that API. With the defaults (seed 0): Motor current up (+0 machine min), Temperature rising (+1), Fault code reported (+17), Conveyor Stopped (+18), about 23 s after the board URL.
+4. Say what each line shows: an observation and its source time, collector receive time and gap. Do not say the overload or the temperature caused the stop (ADR 0001).
+5. After "The fault code opened a fault incident", open that link to show the incident.
+6. Press Ctrl-C to stop the demo. Its evidence stays in the printed folder.
+
+Options:
+
+- `--seed N`: the sensor-noise seed (default 0).
+- `--overload-multiple`, `--overload-start`: the injected fault (defaults 1.5 × rated load, machine min 5). Seed 0 measured: 1.3 trips on report 46 (inside 60 s); 1.25 trips only on report 102; 1.2 does not trip in 600 reports. If a moment does not show within 60 s of the overload's first report, the demo stops with 'The dashboard API did not show "…" within 60 s'.
+
+"Temperature rising" is the first temperature report above the healthy maximum plus a margin of 0.9 °C (3 × the 0.3 °C sensor sd). Without the margin, noise on the overload's first report alone counted as the rise on 41 of seeds 0-199; with it, on 1 of seeds 0-999 (seed 433).
