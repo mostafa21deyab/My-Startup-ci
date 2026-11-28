@@ -172,3 +172,6 @@ smaller step (e.g. 0.7 → 1.0: 63 % point 90.0 °C at 17.5 min). After the trip
   report 5 for 979 seeds; 21 seeds show it earlier on healthy current noise alone (report 1: 18, 2: 2, 3: 1).
   Temperature rising on report 6 for 998 seeds (5: 1, 3: 1). Fault code report 22 and Stopped report 23 for all
   1000. Seed 0: reports 5, 6, 22, 23 (machine min +5, +6, +22, +23).
+- #78 review (2026-11-28): settings are checked in one place, `simulator.check_settings` (typed `SettingsError`);
+  the CLI and the demo rely on it. `overload_start` must now be above 0 (was ≥ 0), so report 0 is always healthy;
+  the load-squared test starts its step at minute 1 instead of 0 (same reports 200-259, same expected values).

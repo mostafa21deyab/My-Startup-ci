@@ -34,6 +34,25 @@ MOTOR = {
 OVERHEAT_SETTINGS = ("overload_multiple", "overload_start")  # the injected fault: hidden truth, never reported
 
 
+class SettingsError(ValueError):
+    """Scenario settings the simulator cannot play. The one check; callers rely on it."""
+
+
+def check_settings(scenario, settings):
+    """Raise `SettingsError` unless `settings` are valid for `scenario`: only the overheat scenario takes settings,
+    only `OVERHEAT_SETTINGS`, finite, `overload_multiple` ≥ 0 and `overload_start` > 0 (report 0 stays healthy)."""
+    if not settings:
+        return
+    if scenario != "overheat":
+        raise SettingsError("Scenario settings apply to the overheat scenario only")
+    if set(settings) - set(OVERHEAT_SETTINGS) or not all(math.isfinite(value) for value in settings.values()):
+        raise SettingsError(f"Overheat settings are {', '.join(OVERHEAT_SETTINGS)}: finite numbers")
+    if settings.get("overload_multiple", 0) < 0:
+        raise SettingsError("overload_multiple must be ≥ 0 (× rated load)")
+    if settings.get("overload_start", 1) <= 0:
+        raise SettingsError("overload_start must be above 0 machine min: the story needs a healthy report 0")
+
+
 def motor_current(load, tick, seed=0):
     """Drive's measured current: I_rated · load plus seeded Gaussian noise (current ∝ load is assumed, §3 item 5).
     0 A when the motor is off (load 0)."""
@@ -49,9 +68,7 @@ def overheat(tick, seed=0, settings=None):
     injected fault: `overload_multiple` (× rated load) and `overload_start` (machine min). They never appear in a
     report. A report is a pure function of (tick, seed, settings); runs are cached so a live run stays cheap."""
     settings = settings or {}
-    if set(settings) - set(OVERHEAT_SETTINGS) or not all(
-            math.isfinite(value) and value >= 0 for value in settings.values()):
-        raise ValueError(f"Overheat settings are {', '.join(OVERHEAT_SETTINGS)}: finite numbers ≥ 0")
+    check_settings("overheat", settings)
     reports, steps = _overheat_run(seed, tuple(sorted(settings.items())))
     while len(reports) <= tick:
         reports.append(next(steps))
@@ -63,34 +80,36 @@ def _overheat_run(seed, settings):
     return [], _overheat_reports(seed, {**MOTOR, **dict(settings)})
 
 
-def _overheat_reports(seed, p):
+def _overheat_reports(seed, parameters):
     """Reports 0, 1, 2, ... in order: the trip depends on every earlier measured temperature."""
-    step = p["machine_time_per_report"]
+    step = parameters["machine_time_per_report"]
 
     def steady(load):
-        return p["ambient_temperature"] + p["rated_temperature_rise"] * load ** 2
+        return parameters["ambient_temperature"] + parameters["rated_temperature_rise"] * load ** 2
 
     def load_at(k):
-        return p["overload_multiple"] if k * step >= p["overload_start"] * 60 else p["healthy_load"]
+        overloaded = k * step >= parameters["overload_start"] * 60
+        return parameters["overload_multiple"] if overloaded else parameters["healthy_load"]
 
-    temperature, trip, parcels, k = steady(p["healthy_load"]), None, 0, 0
+    temperature, trip, parcels, k = steady(parameters["healthy_load"]), None, 0, 0
     while True:
         if k:
             if trip is None:  # energised: losses ∝ L², shaft fan turning
-                target, tau = steady(load_at(k - 1)), p["heating_time_constant"]
+                target, tau = steady(load_at(k - 1)), parameters["heating_time_constant"]
             else:  # tripped: no losses, the stopped fan no longer cools (§3 item 3)
-                target, tau = p["ambient_temperature"], p["cooling_time_constant"]
+                target, tau = parameters["ambient_temperature"], parameters["cooling_time_constant"]
             temperature = target + (temperature - target) * math.exp(-step / tau)
-        reading = temperature + random.Random(f"{seed}:{k}:MotorTemperature").gauss(0.0, p["temperature_noise"])
-        if trip is None and reading >= p["trip_limit"]:
+        noise = random.Random(f"{seed}:{k}:MotorTemperature").gauss(0.0, parameters["temperature_noise"])
+        reading = temperature + noise
+        if trip is None and reading >= parameters["trip_limit"]:
             trip = k
-        moving = trip is None or (k - trip) * step < p["coasting_time"]
+        moving = trip is None or (k - trip) * step < parameters["coasting_time"]
         parcels += bool(k and moving)
         # Written in this order (current, temperature, fault code, command, motion), so within one report the
         # collector receives the current first: a noisy temperature on the overload's first report never arrives
         # ahead of the current step. The trip report still reads the running current: measured at the limit.
         yield {"MotorCurrent": motor_current(load_at(k) if trip in (None, k) else 0, k, seed),
-               "MotorTemperature": reading, "FaultCode": 0 if trip is None else p["trip_fault_code"],
+               "MotorTemperature": reading, "FaultCode": 0 if trip is None else parameters["trip_fault_code"],
                "RunCommand": trip is None, "Running": moving, "MotorFeedback": moving,
                "DownstreamAvailable": True, "ParcelCount": parcels}
         k += 1
@@ -104,8 +123,7 @@ def sample(tick, scenario="fault", seed=0, settings=None):
         raise ValueError("Unknown simulated scenario")
     if scenario == "overheat":
         return overheat(tick, seed, settings)
-    if settings:
-        raise ValueError("Scenario settings apply to the overheat scenario only")
+    check_settings(scenario, settings)
     no_feedback = scenario in ("no-feedback-a", "no-feedback-b")
     # The two modes represent different hidden physical causes, but deliberately
     # emit identical evidence. Nothing names a cause in the machine reports.

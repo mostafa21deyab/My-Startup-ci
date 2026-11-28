@@ -13,10 +13,9 @@ from .local_model import DEFAULT_MODEL, MODELS, profile, settings
 from .model_files import likely_causes_dir
 from .setup_model import MODELS_DIR, setup_model
 from .mqtt_recorder import HOST_ID, REORDER_TIMEOUT
-from .overheat_demo import MomentMissed
 from .publish_gate import KINDS
 from .robot import SCENARIOS as ROBOT_SCENARIOS
-from .simulator import ENDPOINT, OVERHEAT_SETTINGS, SCENARIOS, sample, simulate
+from .simulator import ENDPOINT, OVERHEAT_SETTINGS, SCENARIOS, SettingsError, check_settings, simulate
 from .store import read_rows
 
 
@@ -271,9 +270,11 @@ def main():
             parser.error("--overload-multiple and --overload-start need "
                          + ("--scenario overheat" if args.command == "simulate" else "--conveyor-scenario overheat"))
         if scenario == "overheat":
+            if args.seed is None:  # demo's --seed defaults to None (the packaging scenario's own seed)
+                args.seed = 0
             try:
-                sample(0, "overheat", args.seed or 0, args.settings)
-            except ValueError as error:
+                check_settings("overheat", args.settings)
+            except SettingsError as error:
                 parser.error(str(error))
     if getattr(args, "ticks", None) is not None and args.ticks < 0:
         parser.error("--ticks must not be negative")
@@ -337,15 +338,15 @@ def main():
             from .demo import demo
             if args.with_robot and args.live_investigation:
                 parser.error("--with-robot does not use the investigator; run it without --live-investigation")
-            overheat = None
+            overheat, story_errors = None, ()  # the chosen demo's typed errors, printed without a traceback
             if args.conveyor_scenario == "overheat":
+                from .overheat_demo import MomentMissed
+                story_errors = MomentMissed
                 for flag, used in (("--packaging", args.packaging), ("--with-robot", args.with_robot),
                                    ("--live-investigation", args.live_investigation)):
                     if used:
                         parser.error(f"--conveyor-scenario overheat runs on its own; drop {flag}")
-                if args.overload_start is not None and args.overload_start <= 0:
-                    parser.error("--overload-start must be above 0: the story needs at least one healthy report")
-                overheat = {"seed": args.seed or 0, "settings": args.settings}
+                overheat = {"seed": args.seed, "settings": args.settings}
             packaging = None
             if args.packaging:
                 if args.with_robot:
@@ -382,8 +383,11 @@ def main():
                              # automatic investigation flow; without it the template writes every explanation.
                              "live_explanation": args.live_investigation, "language": args.language,
                              "simulator": args.simulator}
-            asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds, packaging,
-                             overheat))
+            try:
+                asyncio.run(demo(args.live_investigation, args.duration, args.with_robot, args.step_seconds,
+                                 packaging, overheat))
+            except story_errors as error:
+                parser.exit(1, f"{error}\n")
         elif args.command == "simulate":
             asyncio.run(simulate(args.endpoint, args.period, args.scenario, args.seed, args.settings))
         elif args.command == "broker":
@@ -419,7 +423,7 @@ def main():
             print(json.dumps(read_rows(args.db, table, args.limit), indent=2))
     except KeyboardInterrupt:
         pass
-    except (sqlite3.Error, ValueError, OSError, MomentMissed) as error:
+    except (sqlite3.Error, ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")
 
 

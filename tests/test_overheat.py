@@ -13,7 +13,7 @@ import pytest
 
 from embodiq.collector import collect
 from embodiq.overheat_demo import find_moments
-from embodiq.simulator import SCENARIOS, SIGNALS, conveyor, sample, update
+from embodiq.simulator import SCENARIOS, SIGNALS, SettingsError, conveyor, sample, update
 from embodiq.store import Store
 from test_incidents import application, get, post
 from test_observations import endpoint, eventually  # noqa: F401 (endpoint is a fixture)
@@ -38,9 +38,10 @@ def test_overheat_is_a_conveyor_scenario_and_starts_at_the_healthy_steady_state(
 
 
 def test_steady_state_rise_scales_with_load_squared():
-    # §3 item 2: ΔT_ss = 80 K · L². 25 °C ambient + 20 K, 80 K, 115.2 K. Reports 200-259 are > 10 τ_heat after the step.
+    # §3 item 2: ΔT_ss = 80 K · L². 25 °C ambient + 20 K, 80 K, 115.2 K. Reports 200-259 are > 10 τ_heat after
+    # the step (minute 1).
     for load, expected in ((0.5, 45.0), (1.0, 105.0), (1.2, 140.2)):
-        settings = {"overload_multiple": load, "overload_start": 0}
+        settings = {"overload_multiple": load, "overload_start": 1}  # report 0 stays healthy
         late = [sample(tick, "overheat", 0, settings)["MotorTemperature"] for tick in range(200, 260)]
         assert abs(statistics.fmean(late) - expected) < 0.2, load
 
@@ -117,10 +118,12 @@ def test_overload_settings_move_the_story_and_never_appear_in_a_report():
 
 
 def test_only_the_overload_size_and_start_are_scenario_settings_and_only_on_overheat():
-    for bad in ({"trip_limit": 999}, {"overload_multiple": -1}, {"overload_start": float("nan")}):
-        with pytest.raises(ValueError):
+    # overload_start 0 would leave no healthy report 0 to compare the step with.
+    for bad in ({"trip_limit": 999}, {"overload_multiple": -1}, {"overload_start": float("nan")},
+                {"overload_start": 0}):
+        with pytest.raises(SettingsError):
             sample(3, "overheat", 0, bad)
-    with pytest.raises(ValueError):
+    with pytest.raises(SettingsError):
         sample(3, "fault", 0, {"overload_multiple": 1.2})
 
 
