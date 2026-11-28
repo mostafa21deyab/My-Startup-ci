@@ -1,6 +1,6 @@
 """One owned fictional conveyor walkthrough; the local model investigator is off by default."""
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 import json
 from pathlib import Path
 import socket
@@ -123,26 +123,44 @@ async def owned_conveyor(stack, directory, **scenario):
     return nodes, endpoint, config
 
 
+@asynccontextmanager
+async def collected_dashboard(directory, endpoint, config, investigation_config):
+    """Serve the demo's dashboard on a free loopback port and run the real collector into `directory`. Yields
+    (dashboard URL, collector task). On exit: stop the collector (8 s), stop the dashboard, print the data folder."""
+    source = directory / 'evidence.sqlite'
+    server = make_server(source, 0, workflow_path=directory / 'workflow.sqlite', workspace_config=config,
+                         procedure_catalog=directory / 'procedures.json', investigation_config=investigation_config)
+    thread = Thread(target=server.serve_forever, daemon=True, name='embodiq-demo-http')
+    thread.start()
+    stop = asyncio.Event()
+    collector = asyncio.create_task(collect(source, endpoint, stop=stop))
+    try:
+        yield f'http://127.0.0.1:{server.server_port}', collector
+    finally:
+        stop.set()
+        try:
+            await asyncio.wait_for(collector, 8)
+        finally:
+            await asyncio.to_thread(server.shutdown)
+            server.server_close()
+            thread.join(timeout=3)
+            print(f'Demo stopped. Retained data: {directory}', flush=True)
+
+
 async def _demo(live_investigation, duration, exit_event):
     directory = Path(tempfile.mkdtemp(prefix='embodiq-demo-'))
-    source, workflow = directory / 'evidence.sqlite', directory / 'workflow.sqlite'
     async with AsyncExitStack() as stack:
         nodes, endpoint, config = await owned_conveyor(stack, directory)
-        server = make_server(source, 0, workflow_path=workflow, workspace_config=config,
-            procedure_catalog=directory / 'procedures.json', investigation_config=None if live_investigation else {})
-        thread = Thread(target=server.serve_forever, daemon=True, name='embodiq-demo-http')
-        thread.start()
-        url = f'http://127.0.0.1:{server.server_port}'
-        stop = asyncio.Event()
-        task = asyncio.create_task(collect(source, endpoint, stop=stop))
+        url, collector = await stack.enter_async_context(
+            collected_dashboard(directory, endpoint, config, None if live_investigation else {}))
         try:
             if live_investigation:
                 await asyncio.to_thread(local_model_ready)
-            await ready(lambda: request(url, '/api/overview')['assets'][0]['machine']['state'] == 'running', task, exit_event)
+            await ready(lambda: request(url, '/api/overview')['assets'][0]['machine']['state'] == 'running', collector, exit_event)
             # Real token-checked action attaches a baseline before the intended fault.
             await asyncio.to_thread(request, url, '/api/watch', {'enabled': True, 'automatic': live_investigation, 'limit': 1})
             await update(nodes, 6)
-            await ready(lambda: request(url, '/api/incidents')['notifications'], task, exit_event)
+            await ready(lambda: request(url, '/api/incidents')['notifications'], collector, exit_event)
             print(f'\nFictional conveyor walkthrough: {url}/?view=overview', flush=True)
             print('Open Notifications → the fault incident → Plans. Enter a local actor label, inspect the fictional approved source, create a shared checklist and complete its first review step.', flush=True)
             print('Exercise: after the reported fault clears, explain why the incident and remaining checklist steps still need a human response. Record your outcome note before resolving.', flush=True)
@@ -153,8 +171,8 @@ async def _demo(live_investigation, duration, exit_event):
             started = asyncio.get_running_loop().time()
             recovered, reported = False, not live_investigation
             while not exit_event.is_set() and (duration is None or asyncio.get_running_loop().time() - started < duration):
-                if task.done():
-                    await task
+                if collector.done():
+                    await collector
                     raise RuntimeError('Demo collector stopped unexpectedly')
                 if not reported:
                     runs = (await asyncio.to_thread(request, url, '/api/agents'))['runs']
@@ -172,12 +190,3 @@ async def _demo(live_investigation, duration, exit_event):
                 await asyncio.sleep(.2)
         except DemoStopped:
             pass
-        finally:
-            stop.set()
-            try:
-                await asyncio.wait_for(task, 8)
-            finally:
-                await asyncio.to_thread(server.shutdown)
-                server.server_close()
-                thread.join(timeout=3)
-                print(f'Demo stopped. Retained data: {directory}', flush=True)
