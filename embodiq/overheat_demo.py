@@ -61,10 +61,10 @@ class Moment:
 
 MOMENTS = (
     Moment('Motor current up', 'MotorCurrent',
-           lambda value, peak: peak is not None and value > peak + _margin('current_noise'),
+           lambda value, peak: None not in (value, peak) and value > peak + _margin('current_noise'),
            _rise_text('A', 2, 'current_noise', 'earlier current report')),
     Moment('Temperature rising', 'MotorTemperature',
-           lambda value, peak: peak is not None and value > peak + _margin('temperature_noise'),
+           lambda value, peak: None not in (value, peak) and value > peak + _margin('temperature_noise'),
            _rise_text('°C', 1, 'temperature_noise', 'temperature report received before the current-up report')),
     Moment('Fault code reported', 'FaultCode', lambda value, peak: value != 0,
            lambda value, peak: f'fault code {value}'),
@@ -95,8 +95,8 @@ def find_moments(rows):
     order. Uses the observations only: each row is judged against rows received before it."""
     rows = sorted(rows, key=lambda row: (row['received_at'], row['id']))
     found = [None] * len(MOMENTS)
-    current_peak = temperature_peak = None  # highest current so far; temperatures before the current-up report
-    temperature_so_far = None
+    current_peak = temperature_so_far = None  # highest current / temperature received so far
+    temperature_peak = None  # highest temperature received before the current-up report (None until it shows)
     for row in rows:
         value = json.loads(row['value_json'])
         peaks = {'MotorCurrent': current_peak, 'MotorTemperature': temperature_peak}
