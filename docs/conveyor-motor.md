@@ -162,3 +162,13 @@ smaller step (e.g. 0.7 → 1.0: 63 % point 90.0 °C at 17.5 min). After the trip
   report (the 41-of-200-seeds case above) from counting as the rise in all but 1 of seeds 0-999 (seed 433, by
   0.001 K); there the within-report write order still keeps the current first. Seed 0, defaults: current up report 5 (+0 machine min), temperature rising report 6
   (+1), fault code report 22 (+17), Stopped report 23 (+18).
+- #78 review (2026-11-28): the demo's moment definitions no longer use hidden truth (ADR 0001, model rule 2). The
+  #82 entry's "healthy reports" (reports before the overload's first report) are gone. `find_moments` in
+  `embodiq/overheat_demo.py` (also used by the seam-1 test) judges each report against reports received before it:
+  "Motor current up" = first current report above every earlier current report + 3 × `current_noise` = **0.03 A**;
+  "Temperature rising" = first temperature report above every temperature report received before the current-up
+  report + 3 × `temperature_noise` = **0.9 °C**. Machine time is printed since the run began (report 0), not since
+  the overload. No value or equation changed. Measured, defaults, seeds 0-999 (rows in write order): current up on
+  report 5 for 979 seeds; 21 seeds show it earlier on healthy current noise alone (report 1: 18, 2: 2, 3: 1).
+  Temperature rising on report 6 for 998 seeds (5: 1, 3: 1). Fault code report 22 and Stopped report 23 for all
+  1000. Seed 0: reports 5, 6, 22, 23 (machine min +5, +6, +22, +23).

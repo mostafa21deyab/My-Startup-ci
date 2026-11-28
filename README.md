@@ -222,10 +222,13 @@ simulator, collector and dashboard, prints the board URL, and then prints four
 moments (Motor current up, Temperature rising, Fault code reported, Conveyor
 Stopped), each only after the dashboard API shows it, with its source time,
 collector receive time, gap from the previous moment and machine time since the
-injected overload began. "Temperature rising" is the first temperature report above
-the healthy maximum plus a margin of 0.9 °C (3 × the sensor sd). A moment the
-dashboard does not show within 60 s stops the demo with an error; the evidence
-stays on disk. Presenter steps: [docs/REHEARSAL.md](docs/REHEARSAL.md).
+run began. The demo finds each moment from the reports received so far only; it
+never reads or prints the injected fault. "Motor current up" is the first current
+report above every earlier one plus 0.03 A (3 × the current sensor sd); "Temperature
+rising" is the first temperature report above every one received before the
+current-up report plus 0.9 °C (3 × the temperature sensor sd). A moment the
+dashboard does not show within 60 s of the previous one stops the demo with an
+error; the evidence stays on disk. Presenter steps: [docs/REHEARSAL.md](docs/REHEARSAL.md).
 
 ## Evidence and limits
 

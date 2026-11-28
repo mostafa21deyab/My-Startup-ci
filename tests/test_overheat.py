@@ -12,6 +12,7 @@ from datetime import datetime
 import pytest
 
 from embodiq.collector import collect
+from embodiq.overheat_demo import find_moments
 from embodiq.simulator import SCENARIOS, SIGNALS, conveyor, sample, update
 from embodiq.store import Store
 from test_incidents import application, get, post
@@ -134,8 +135,9 @@ def received(row):
 async def test_real_collector_and_dashboard_show_current_up_then_rising_temperature_then_fault_code_then_stopped(
         tmp_path, endpoint):
     """Seam 1 of #78: real simulated conveyor + real collector + dashboard HTTP API, default overheat settings.
-    Seed 2 is a hard case: report 5's temperature noise alone tops the healthy reports, so "temperature rising"
-    lands on the same report as "current up" and must still not be received first."""
+    The moments come from the demo's detector (observations only, no hidden truth). Seed 2 is a hard case: report
+    5's temperature noise alone tops the healthy reports, so a rule without a margin would put "temperature
+    rising" on the same report as "current up"."""
     path, workflow, seed = tmp_path / "overheat.sqlite", tmp_path / "workflow.sqlite", 2
     assert sample(5, "overheat", seed)["MotorTemperature"] > max(
         sample(tick, "overheat", seed)["MotorTemperature"] for tick in range(5))  # the hard case holds
@@ -146,9 +148,6 @@ async def test_real_collector_and_dashboard_show_current_up_then_rising_temperat
 
     def evidence():
         return get(url, "/api/evidence")
-
-    def observations():
-        return evidence()["investigation"]["sources"][0]["observations"]
 
     def shows(tick):  # the dashboard has this report's (always noisy, so always new) temperature
         expected = sample(tick, "overheat", seed)["MotorTemperature"]
@@ -161,8 +160,6 @@ async def test_real_collector_and_dashboard_show_current_up_then_rising_temperat
             try:
                 await eventually(lambda: evidence()["live"]["sources"] and shows(0))
                 for tick in range(1, 31):
-                    if tick == 5:  # the overload begins with report 5 (hidden truth; the test knows it)
-                        healthy_until = max(row["id"] for row in observations())
                     await update(nodes, tick, scenario="overheat", seed=seed)
                     await eventually(lambda: shows(tick))
                 await eventually(lambda: evidence()["live"]["sources"][0]["machine"]["state"] == "fault")
@@ -174,13 +171,12 @@ async def test_real_collector_and_dashboard_show_current_up_then_rising_temperat
 
     rows = sorted(final["investigation"]["sources"][0]["observations"], key=lambda row: (received(row), row["id"]))
     by_signal = {name: [row for row in rows if row["signal"] == name] for name in SIGNALS}
-    healthy = {name: max(value(row) for row in by_signal[name] if row["id"] <= healthy_until)
-               for name in ("MotorCurrent", "MotorTemperature")}
-    current_up = next(row for row in by_signal["MotorCurrent"] if value(row) > healthy["MotorCurrent"])
-    rising = next(row for row in by_signal["MotorTemperature"] if value(row) > healthy["MotorTemperature"])
-    fault = next(row for row in by_signal["FaultCode"] if value(row) != 0)
-    stopped = next(row for row in by_signal["Running"] if value(row) is False)
+    current_up, rising, fault, stopped = (shown.row for shown in find_moments(rows))
 
+    # The test knows the hidden truth: the overload begins with report 5. The detector, which does not, finds the
+    # current step on that report and the rise on the next one, past report 5's noisy temperature.
+    assert value(current_up) == sample(5, "overheat", seed)["MotorCurrent"]
+    assert value(rising) == sample(6, "overheat", seed)["MotorTemperature"]
     assert received(current_up) <= received(rising)
     climb = [row for row in by_signal["MotorTemperature"] if received(rising) <= received(row) < received(fault)]
     assert len(climb) >= 5

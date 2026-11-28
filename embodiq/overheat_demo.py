@@ -3,193 +3,208 @@ clock. Simulated, physics simplified (docs/conveyor-motor.md).
 
 The demo starts the simulator, the collector and the dashboard, prints the board URL once the conveyor reports
 running, then advances one report per `report_spacing` of wall clock. It prints each of four moments only after the
-dashboard API shows it, with the source time and collector receive time read from that API:
+dashboard API shows it, with the source time and collector receive time read from that API.
 
-1. Motor current up: the first current report from the overload on above every healthy current report.
-2. Temperature rising: the first temperature report from the overload on above the healthy maximum plus a margin of
-   3 × the temperature sensor sd. The margin keeps sensor noise on the overload's first report from counting as the
-   rise (#81: 41 of seeds 0-199 put report 5's noisy reading above the five healthy ones).
+`find_moments` finds the moments from the observations received so far, nothing else (ADR 0001, CODING_STANDARDS
+model rule 2): the scenario's settings and the report where they act are hidden truth and never used or printed.
+
+1. Motor current up: the first current report above every earlier current report + 3 × the current sensor sd.
+2. Temperature rising: the first temperature report above every temperature report received before the current-up
+   report + 3 × the temperature sensor sd. The margin keeps sensor noise from counting as the rise (#81: without
+   it, 41 of seeds 0-199 put a noisy reading above the earlier ones on the current-up report).
 3. Fault code reported: the first non-zero fault code report.
 4. Conveyor Stopped: the first Running = false report.
 
-Healthy reports are the reports before the injected overload began. The demo knows that report because it plays the
-scenario; no machine report carries it. Observations only: nothing printed links one moment to another (ADR 0001).
+Observations only: nothing printed links one moment to another.
 """
 import asyncio
 import bisect
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
-from pathlib import Path
 import tempfile
-from threading import Thread
+from pathlib import Path
+from typing import Any, Callable, NamedTuple
 from urllib.parse import quote
 
-from .collector import collect
-from .dashboard import make_server
-from .demo import DemoStopped, owned_conveyor, poll, ready, request
+from .demo import DemoStopped, collected_dashboard, owned_conveyor, poll, ready, request
 from .simulator import MOTOR, update
 
-MOMENTS = ("Motor current up", "Temperature rising", "Fault code reported", "Conveyor Stopped")
-MARGIN_SDS = 3  # temperature margin over the healthy maximum, in temperature sensor sds
-STORY_SECONDS = 60.0  # each moment's deadline, wall clock from the overload's first report
+MARGIN_SDS = 3  # a rise counts once it tops the earlier reports by this many sensor sds
+STORY_SECONDS = 60.0  # each moment's deadline, wall clock from the previous moment (the first: from the story start)
 INCIDENT_SECONDS = 15.0
+
+
+def _margin(noise):
+    return MARGIN_SDS * MOTOR[noise]
+
+
+def _rise_text(unit, digits, noise, earlier):
+    def text(value, peak):
+        sd = MOTOR[noise]
+        return (f'{value:.{digits}f} {unit}, first report above every {earlier} (max {peak:.{digits}f} {unit}) + '
+                f'margin {round(_margin(noise), 6):g} {unit} ({MARGIN_SDS} × sensor sd {sd:g} {unit})')
+    return text
+
+
+@dataclass(frozen=True)
+class Moment:
+    """One moment of the story. `test(value, peak)`: a report of `signal` with this value shows the moment, given
+    `peak`, the highest earlier value the rule compares with (None: nothing to compare with yet). `detail(value,
+    peak)`: the printed description."""
+    name: str
+    signal: str
+    test: Callable[[Any, Any], bool]
+    detail: Callable[[Any, Any], str]
+
+
+MOMENTS = (
+    Moment('Motor current up', 'MotorCurrent',
+           lambda value, peak: peak is not None and value > peak + _margin('current_noise'),
+           _rise_text('A', 2, 'current_noise', 'earlier current report')),
+    Moment('Temperature rising', 'MotorTemperature',
+           lambda value, peak: peak is not None and value > peak + _margin('temperature_noise'),
+           _rise_text('°C', 1, 'temperature_noise', 'temperature report received before the current-up report')),
+    Moment('Fault code reported', 'FaultCode', lambda value, peak: value != 0,
+           lambda value, peak: f'fault code {value}'),
+    Moment('Conveyor Stopped', 'Running', lambda value, peak: value is False,
+           lambda value, peak: 'Running = false'),
+)
+
+
+class Shown(NamedTuple):
+    """A moment's first observation row, its value and the peak it was compared with."""
+    row: dict
+    value: Any
+    peak: Any
 
 
 class MomentMissed(RuntimeError):
     """The dashboard API did not show a moment of the story before its deadline."""
 
-    def __init__(self, moment, seconds, overload_report):
-        self.moment, self.seconds = moment, seconds
+    def __init__(self, moment, seconds, after):
+        self.moment = moment
         super().__init__(
-            f'The dashboard API did not show "{moment}" within {seconds:g} s of wall clock after report '
-            f'{overload_report}, the overload\'s first report. Check the collector and dashboard; with a custom '
-            '--overload-multiple, pick one that trips the conveyor inside 60 s.')
+            f'The dashboard API did not show "{moment}" within {seconds:g} s of wall clock after {after}. Check the '
+            'collector and dashboard, and that the chosen scenario settings trip the conveyor.')
+
+
+def find_moments(rows):
+    """Each of the four moments' `Shown` (None while not shown), from dashboard API observation rows in receive
+    order. Uses the observations only: each row is judged against rows received before it."""
+    rows = sorted(rows, key=lambda row: (row['received_at'], row['id']))
+    found = [None] * len(MOMENTS)
+    current_peak = temperature_peak = None  # highest current so far; temperatures before the current-up report
+    temperature_so_far = None
+    for row in rows:
+        value = json.loads(row['value_json'])
+        peaks = {'MotorCurrent': current_peak, 'MotorTemperature': temperature_peak}
+        for index, moment in enumerate(MOMENTS):
+            peak = peaks.get(moment.signal)
+            if found[index] is None and row['signal'] == moment.signal and moment.test(value, peak):
+                found[index] = Shown(row, value, peak)
+                if index == 0:
+                    temperature_peak = temperature_so_far
+        if row['signal'] == 'MotorCurrent' and value is not None:
+            current_peak = value if current_peak is None else max(current_peak, value)
+        if row['signal'] == 'MotorTemperature' and value is not None:
+            temperature_so_far = value if temperature_so_far is None else max(temperature_so_far, value)
+    return found
 
 
 def clock(time):
     return time.astimezone(timezone.utc).strftime('%H:%M:%S.%f')[:-3] + ' UTC'
 
 
-def first_overload_report(parameters):
-    """Report k plays machine time k · machine_time_per_report; the overload holds from `overload_start` (min)."""
-    report = 0
-    while report * parameters['machine_time_per_report'] < parameters['overload_start'] * 60:
-        report += 1
-    return report
-
-
-def find_moments(rows, report_of, overload_report):
-    """The four moments' rows (None while not shown) and the healthy maxima, from dashboard API observation rows.
-    `report_of(row)`: the report a row belongs to, from its source timestamp."""
-    rows = sorted(rows, key=lambda row: (row['received_at'], row['id']))
-    healthy = {name: max((json.loads(row['value_json']) for row in rows if row['signal'] == name
-                          and 0 <= report_of(row) < overload_report), default=None)
-               for name in ('MotorCurrent', 'MotorTemperature')}
-    margin = MARGIN_SDS * MOTOR['temperature_noise']
-    late = [(row, json.loads(row['value_json'])) for row in rows if report_of(row) >= overload_report]
-    tests = [
-        lambda signal, value: (signal == 'MotorCurrent' and healthy['MotorCurrent'] is not None
-                               and value > healthy['MotorCurrent']),
-        lambda signal, value: (signal == 'MotorTemperature' and healthy['MotorTemperature'] is not None
-                               and value > healthy['MotorTemperature'] + margin),
-        lambda signal, value: signal == 'FaultCode' and value != 0,
-        lambda signal, value: signal == 'Running' and value is False,
-    ]
-    found = [next((row for row, value in late if test(row['signal'], value)), None) for test in tests]
-    return found, healthy
-
-
-def moment_line(index, row, previous, healthy, report, parameters):
-    value = json.loads(row['value_json'])
-    sd = MOTOR['temperature_noise']
-    detail = [f'{value:.2f} A, first report above the healthy maximum {healthy["MotorCurrent"]:.2f} A',
-              f'{value:.1f} °C, first report above the healthy maximum {healthy["MotorTemperature"]:.1f} °C + '
-              f'margin {round(MARGIN_SDS * sd, 6):g} °C ({MARGIN_SDS} × sensor sd {sd:g} °C)',
-              f'fault code {value}', 'Running = false'][index]
-    received = datetime.fromisoformat(row['received_at'])
+def moment_line(index, shown, previous, report):
+    moment = MOMENTS[index]
+    received = datetime.fromisoformat(shown.row['received_at'])
     gap = 'first moment' if previous is None else \
-        f'gap +{(received - datetime.fromisoformat(previous["received_at"])).total_seconds():.1f} s'
-    minutes = (report * parameters['machine_time_per_report'] - parameters['overload_start'] * 60) / 60
-    return (f'Moment {index + 1} of 4 | {MOMENTS[index]} | {detail} | '
-            f'source {clock(datetime.fromisoformat(row["source_timestamp"]))} | received {clock(received)} | {gap} | '
-            f'machine +{round(minutes, 3):g} min since the injected overload began')
+        f'gap +{(received - datetime.fromisoformat(previous.row["received_at"])).total_seconds():.1f} s'
+    minutes = report * MOTOR['machine_time_per_report'] / 60
+    return (f'Moment {index + 1} of 4 | {moment.name} | {moment.detail(shown.value, shown.peak)} | '
+            f'source {clock(datetime.fromisoformat(shown.row["source_timestamp"]))} | received {clock(received)} | '
+            f'{gap} | machine +{round(minutes, 3):g} min since the run began')
 
 
 async def overheat_demo(duration, exit_event, seed=0, settings=None, deadline=STORY_SECONDS):
-    """`settings`: the overheat scenario's settings (`overload_multiple`, `overload_start`). `deadline`: seconds of
-    wall clock after the overload's first report within which the dashboard must show each moment
-    (`MomentMissed` otherwise)."""
-    settings = dict(settings or {})
-    parameters = {**MOTOR, **settings}
-    overload_report = first_overload_report(parameters)
-    if overload_report < 1:
-        raise ValueError('The overheat story needs at least one healthy report: --overload-start must be above 0')
+    """`settings`: the overheat scenario's settings, passed to the simulator only (it validates them). `deadline`:
+    seconds of wall clock within which the dashboard must show each moment after the previous one (the first:
+    after the story starts); `MomentMissed` otherwise."""
     directory = Path(tempfile.mkdtemp(prefix='embodiq-overheat-demo-'))
-    source, workflow = directory / 'evidence.sqlite', directory / 'workflow.sqlite'
     loop = asyncio.get_running_loop()
     began = datetime.now(timezone.utc)
     written = [began]  # report k's write starts at written[k]; its source timestamp is set just after
     async with AsyncExitStack() as stack:
         nodes, endpoint, config = await owned_conveyor(stack, directory, scenario='overheat', seed=seed,
                                                        settings=settings)
-        server = make_server(source, 0, workflow_path=workflow, workspace_config=config,
-                             procedure_catalog=directory / 'procedures.json', investigation_config={})
-        thread = Thread(target=server.serve_forever, daemon=True, name='embodiq-overheat-demo-http')
-        thread.start()
-        url = f'http://127.0.0.1:{server.server_port}'
-        stop = asyncio.Event()
-        task = asyncio.create_task(collect(source, endpoint, stop=stop))
-        overload_at = {}
+        url, collector = await stack.enter_async_context(collected_dashboard(directory, endpoint, config, {}))
         reporter = narration = None
 
-        def report_of(row):  # -1: no source timestamp, so no report (never healthy, never a moment)
-            if not row.get('source_timestamp'):
-                return -1
+        def report_of(row):  # the demo's own write times: report 0 from `began`, report k from its k-th write
             return bisect.bisect_right(written, datetime.fromisoformat(row['source_timestamp'])) - 1
 
         async def advance():
             tick, due = 0, loop.time()
             while True:
-                due += parameters['report_spacing']
+                due += MOTOR['report_spacing']
                 await asyncio.sleep(max(0.0, due - loop.time()))
                 tick += 1
                 written.append(datetime.now(timezone.utc))
-                if tick == overload_report:
-                    overload_at['time'] = loop.time()
                 await update(nodes, tick, 'overheat', seed, settings)
 
         def observations():
             route = f'/api/evidence?limit=2000&start={quote(began.isoformat())}'
             sources = request(url, route)['investigation']['sources']
-            return sources[0]['observations'] if sources else []
+            return [row for row in sources[0]['observations'] if row.get('source_timestamp')] if sources else []
 
         async def narrate():
-            shown = []
-            while len(shown) < 4:
-                if 'time' in overload_at and loop.time() - overload_at['time'] > deadline:
-                    raise MomentMissed(MOMENTS[len(shown)], deadline, overload_report)
+            printed, since = [], loop.time()
+            while len(printed) < len(MOMENTS):
+                if loop.time() - since > deadline:
+                    raise MomentMissed(MOMENTS[len(printed)].name, deadline,
+                                       'the previous moment' if printed else 'the story started')
                 rows = await asyncio.to_thread(poll, observations)
-                if rows:
-                    found, healthy = find_moments(rows, report_of, overload_report)
-                    for index in range(len(shown), 4):
-                        if found[index] is None:
-                            break
-                        print(moment_line(index, found[index], shown[-1] if shown else None, healthy,
-                                          report_of(found[index]), parameters), flush=True)
-                        shown.append(found[index])
+                found = find_moments(rows) if rows else []
+                for shown in found[len(printed):]:
+                    if shown is None:
+                        break
+                    print(moment_line(len(printed), shown, printed[-1] if printed else None,
+                                      report_of(shown.row)), flush=True)
+                    printed.append(shown)
+                    since = loop.time()
                 await asyncio.sleep(.1)
             print(f'All four moments shown {loop.time() - started:.1f} s after the board URL (limit 60 s). '
                   'The conveyor stays Faulted and Stopped; nothing restarts it.', flush=True)
             waited = loop.time()
             while not (await asyncio.to_thread(request, url, '/api/incidents'))['notifications']:
                 if loop.time() - waited > INCIDENT_SECONDS:
-                    raise MomentMissed('Fault incident', INCIDENT_SECONDS, overload_report)
+                    raise MomentMissed('Fault incident', INCIDENT_SECONDS, 'the last moment')
                 await asyncio.sleep(.2)
             print(f'The fault code opened a fault incident: {url}/?view=incidents', flush=True)
 
         try:
-            await ready(lambda: request(url, '/api/overview')['assets'][0]['machine']['state'] == 'running', task,
-                        exit_event)
+            await ready(lambda: request(url, '/api/overview')['assets'][0]['machine']['state'] == 'running',
+                        collector, exit_event)
             # Real token-checked action: incident detection on, before the story starts; no automatic investigation.
             await asyncio.to_thread(request, url, '/api/watch', {'enabled': True, 'automatic': False, 'limit': 1})
-            spacing, minute = parameters['report_spacing'], parameters['machine_time_per_report'] / 60
+            spacing, minute = MOTOR['report_spacing'], MOTOR['machine_time_per_report'] / 60
             print(f'\nConveyor overheat story (simulated, physics simplified; docs/conveyor-motor.md), seed {seed}.\n'
-                  f'One report every {spacing:g} s of wall clock = {minute:g} machine min. The injected overload '
-                  f'begins with report {overload_report}; no machine report carries it.\n'
-                  'Each moment prints only after the dashboard API shows it, with its times from that API. '
-                  'Observations only.', flush=True)
+                  f'One report every {spacing:g} s of wall clock = {minute:g} machine min, from report 0 at machine '
+                  'minute 0.\nEach moment prints only after the dashboard API shows it, with its times from that API, '
+                  'judged against earlier reports only. Observations only.', flush=True)
             print(f'Conveyor overheat board: {url}/evidence', flush=True)
             print(f'Owned demo data/config: {directory}\nCtrl-C stops only this demo; its evidence remains available.',
                   flush=True)
             started = loop.time()
             reporter, narration = asyncio.create_task(advance()), asyncio.create_task(narrate())
             while not exit_event.is_set() and (duration is None or loop.time() - started < duration):
-                for job in (task, reporter, narration):
+                for job in (collector, reporter, narration):
                     if job.done():
                         job.result()  # raises its error
                         if job is not narration:
-                            raise RuntimeError('Demo collector stopped unexpectedly' if job is task
+                            raise RuntimeError('Demo collector stopped unexpectedly' if job is collector
                                                else 'Demo simulator stopped unexpectedly')
                 await asyncio.sleep(.2)
             if not exit_event.is_set() and not narration.done():
@@ -197,15 +212,7 @@ async def overheat_demo(duration, exit_event, seed=0, settings=None, deadline=ST
         except DemoStopped:
             pass
         finally:
-            for job in (reporter, narration):
-                if job is not None:
-                    job.cancel()
-            await asyncio.gather(*(job for job in (reporter, narration) if job is not None), return_exceptions=True)
-            stop.set()
-            try:
-                await asyncio.wait_for(task, 8)
-            finally:
-                await asyncio.to_thread(server.shutdown)
-                server.server_close()
-                thread.join(timeout=3)
-                print(f'Demo stopped. Retained data: {directory}', flush=True)
+            jobs = [job for job in (reporter, narration) if job is not None]
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)

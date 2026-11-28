@@ -81,7 +81,7 @@ A separate, shorter story on the simulated conveyor. It needs no Ollama, no Mosq
 
 1. Run `uv run python -m embodiq demo --conveyor-scenario overheat`.
 2. Open the printed "Conveyor overheat board:" URL in the browser. The healthy reports last 5 s, so open it at once.
-3. Narrate each "Moment N of 4" line only after the terminal prints it: the terminal waits for the dashboard API to show the moment, and prints its times from that API. With the defaults (seed 0): Motor current up (+0 machine min), Temperature rising (+1), Fault code reported (+17), Conveyor Stopped (+18), about 23 s after the board URL.
+3. Narrate each "Moment N of 4" line only after the terminal prints it: the terminal waits for the dashboard API to show the moment, and prints its times from that API. With the defaults (seed 0): Motor current up (machine min 5 since the run began), Temperature rising (6), Fault code reported (22), Conveyor Stopped (23), about 23 s after the board URL. The terminal never names or times the injected fault; the demo judges each report against earlier reports only.
 4. Say what each line shows: an observation and its source time, collector receive time and gap. Do not say the overload or the temperature caused the stop (ADR 0001).
 5. After "The fault code opened a fault incident", open that link to show the incident.
 6. Press Ctrl-C to stop the demo. Its evidence stays in the printed folder.
@@ -89,6 +89,6 @@ A separate, shorter story on the simulated conveyor. It needs no Ollama, no Mosq
 Options:
 
 - `--seed N`: the sensor-noise seed (default 0).
-- `--overload-multiple`, `--overload-start`: the injected fault (defaults 1.5 × rated load, machine min 5). Seed 0 measured: 1.3 trips on report 46 (inside 60 s); 1.25 trips only on report 102; 1.2 does not trip in 600 reports. If a moment does not show within 60 s of the overload's first report, the demo stops with 'The dashboard API did not show "…" within 60 s'.
+- `--overload-multiple`, `--overload-start`: the injected fault (defaults 1.5 × rated load, machine min 5). Seed 0 measured: 1.3 trips on report 46 (inside 60 s); 1.25 trips only on report 102; 1.2 does not trip in 600 reports. If a moment does not show within 60 s of the previous one (the first: of the story start), the demo stops with 'The dashboard API did not show "…" within 60 s'.
 
-"Temperature rising" is the first temperature report above the healthy maximum plus a margin of 0.9 °C (3 × the 0.3 °C sensor sd). Without the margin, noise on the overload's first report alone counted as the rise on 41 of seeds 0-199; with it, on 1 of seeds 0-999 (seed 433).
+"Motor current up" is the first current report above every earlier current report plus 0.03 A (3 × the 0.01 A sensor sd). "Temperature rising" is the first temperature report above every temperature report received before the current-up report plus 0.9 °C (3 × the 0.3 °C sensor sd). Measured over seeds 0-999 (defaults): current up on report 5 for 979 seeds; on 21 seeds healthy current noise alone shows it earlier (report 1-4). Temperature rising on report 6 for 998 seeds. Seed 0 shows neither case.

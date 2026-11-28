@@ -19,7 +19,7 @@ from embodiq.overheat_demo import MomentMissed, overheat_demo
 MOMENTS = ["Motor current up", "Temperature rising", "Fault code reported", "Conveyor Stopped"]
 LINE = re.compile(r"^Moment (\d) of 4 \| (.+?) \| (.+?) \| source (\d\d:\d\d:\d\d\.\d{3}) UTC \| "
                   r"received (\d\d:\d\d:\d\d\.\d{3}) UTC \| (.+?) \| machine \+(\d+(?:\.\d+)?) min since the "
-                  r"injected overload began$")
+                  r"run began$")
 
 
 def get(url, route):
@@ -88,11 +88,15 @@ def test_overheat_demo_prints_the_board_url_then_four_moments_in_order_as_the_da
         gap = float(re.fullmatch(r"gap \+(\d+\.\d) s", match[6])[1])
         assert abs(gap - (after - before).total_seconds()) <= 0.06
     machine = [float(match[7]) for _, match in moments]
-    # Default settings (docs/conveyor-motor.md §5): current up on the overload's first report, the temperature on
-    # the next, the trip 17 machine min after the overload began, Stopped one report later.
-    assert machine == [0, 1, 17, 18]
-    # The temperature line states its margin: 3 × the sensor sd (0.3 °C).
+    # Default settings, seed 0 (docs/conveyor-motor.md §5): current up on report 5 (the overload's first report,
+    # known to this test only), the temperature on report 6, the trip on report 22, Stopped on report 23.
+    assert machine == [5, 6, 22, 23]
+    # Each rise line states its margin: 3 × the sensor sd.
+    assert "margin 0.03 A (3 × sensor sd 0.01 A)" in printed["Motor current up"][3]
     assert "margin 0.9 °C (3 × sensor sd 0.3 °C)" in printed["Temperature rising"][3]
+    # Live output never names or times the injected fault (ADR 0001; CODING_STANDARDS model rule 2).
+    assert not re.search(r"inject|overload", log + stderr, re.I)
+    assert not re.search(r"\breport 5\b", log + stderr)
     # Observations only: no cause stated (ADR 0001); "fault code", never "alarm".
     assert not re.search(r"\b(caus\w*|because|alarm|due to)\b", log, re.I)
 
@@ -102,14 +106,20 @@ def test_overheat_demo_prints_the_board_url_then_four_moments_in_order_as_the_da
 
 async def test_a_moment_the_dashboard_does_not_show_before_its_deadline_stops_the_demo_with_a_typed_error(capsys):
     """At 1.0 × rated load the motor settles at 105 °C, below the 150 °C trip limit (docs/conveyor-motor.md §5),
-    so the fault code never comes: the demo must fail on that moment, clearly, and keep its evidence."""
+    so the fault code never comes: the demo must fail on that moment, clearly, and keep its evidence. The
+    overload starts at report 3 here, so the printout's silence about it is checked off the default too."""
+    settings = {"overload_multiple": 1.0, "overload_start": 3}
     with pytest.raises(MomentMissed) as missed:
-        await asyncio.wait_for(overheat_demo(None, asyncio.Event(), settings={"overload_multiple": 1.0}, deadline=6),
-                               60)
+        await asyncio.wait_for(overheat_demo(None, asyncio.Event(), settings=settings, deadline=6), 60)
     assert missed.value.moment == "Fault code reported"
     assert str(missed.value).startswith('The dashboard API did not show "Fault code reported" within 6 s')
     log = capsys.readouterr().out
     assert [line.split(" | ")[1] for line in log.splitlines() if line.startswith("Moment ")] == [
         "Motor current up", "Temperature rising"]
+    assert [line.split(" | ")[-1] for line in log.splitlines() if line.startswith("Moment ")] == [
+        "machine +3 min since the run began", "machine +4 min since the run began"]
+    for text in (log, str(missed.value)):
+        assert not re.search(r"inject|overload", text, re.I)
+        assert not re.search(r"\breport 3\b", text)
     directory = Path(re.search(r"Demo stopped\. Retained data: (.+)", log)[1])
     assert (directory / "evidence.sqlite").exists()
