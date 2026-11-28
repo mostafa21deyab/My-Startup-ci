@@ -102,7 +102,7 @@ def main():
     walkthrough.add_argument("--seed", type=int, help="With --packaging: seed for the run (default: the scenario's). "
                              "With --conveyor-scenario overheat: sensor-noise seed (default 0)")
     for target in (sim, walkthrough):
-        target.add_argument("--overload-multiple", type=float, help="With overheat: the injected fault's belt load, "
+        target.add_argument("--overload-multiple", type=float, help="With overheat: the overload's belt load, "
                             "x rated load (default 1.5)")
         target.add_argument("--overload-start", type=float, help="With overheat: machine minute the overload begins "
                             "(default 5; one report = one machine minute)")
