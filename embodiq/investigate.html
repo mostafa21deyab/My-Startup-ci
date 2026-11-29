@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-languages>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embodiq Investigate</title>
+<link rel="stylesheet" href="/concept.css">
+<script src="/ui.js"></script>
+<style>
+/* Investigate in the concept design (#99): the shared header, tokens, state pills and panels of /concept.css, and
+   Live's colour rule (green running, grey stripes stopped, red fault with "!", hatches for Silent and our outage). */
+.muted{color:var(--muted);font-size:13.5px}
+.drill{padding:14px 16px 40px;max-width:1600px;margin:0 auto}
+.d-top{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:12px}
+.crumb{font:500 12px var(--mono);color:var(--muted);display:flex;gap:8px;align-items:center;flex-wrap:wrap;overflow-wrap:anywhere}
+.d-title{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin-bottom:14px;min-width:0}
+.d-title h1{font:600 24px/1.15 var(--display);letter-spacing:-.02em;margin:0;overflow-wrap:anywhere;min-width:0}
+.d-title .pill{font-size:13.5px;padding:6px 11px}
+.d-grid{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
+.d-main,.d-side{min-width:0}
+.d-side{display:flex;flex-direction:column;gap:12px}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0;padding:12px 14px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.facts dt{font:500 11px/1.9 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.facts dd{margin:0;font-size:14px;overflow-wrap:anywhere}
+.sec-h{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;margin:14px 0 6px}
+.sec-h h2{margin:0;font:600 15px var(--display)}
+.tl-scroll{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.tl-scroll svg{display:block;width:100%;min-width:680px;height:auto}
+svg text{font-family:var(--sans)}
+.ln{font-size:12.5px;font-weight:650;fill:var(--ink)}
+.ls{font-size:11.5px;fill:var(--muted)}
+.tick{font-size:11.5px;fill:var(--muted)}
+.grid{stroke:var(--line);stroke-width:1}
+.track{fill:var(--track);stroke:var(--line)}
+.f-run{fill:var(--run)}
+.f-fault{fill:var(--fault)}
+.f-stop{fill:url(#p-stop)}
+.f-unknown{fill:var(--line-2)}
+/* a machine's Silent period: bold hatch, strong outline; our outage: fine cross-hatch, no outline */
+.f-silent{fill:url(#p-silent);stroke:var(--hatch);stroke-width:2}
+.f-gap{fill:url(#p-coll)}
+.gband{fill:var(--xh-bg)}
+.sband{fill:url(#p-silent);stroke:var(--hatch);stroke-width:1.5}
+.code0{stroke:var(--line-2);stroke-width:2}
+.cv{font-size:11.5px;fill:var(--muted)}
+.vt{font-size:11.5px;fill:var(--on-mark);font-weight:650}
+.vs{font-size:11.5px;fill:var(--ink);font-weight:700;stroke:var(--panel);stroke-width:3;paint-order:stroke}
+.vf{font-size:12px;fill:var(--fault);font-weight:700;stroke:var(--panel);stroke-width:3;paint-order:stroke}
+.note{font-size:11.5px;fill:var(--ink);font-weight:600}
+.cursor{stroke:var(--ink);stroke-width:2;stroke-dasharray:4 3}
+.curl{fill:var(--ink)}
+.curt{font-size:12px;fill:var(--bg);font-weight:700;font-family:var(--mono)}
+.future{fill:var(--panel-2)}
+.futl{font-size:11.5px;fill:var(--muted)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:8px 2px 0;font-size:12.5px;color:var(--muted)}
+.legend>span{display:inline-flex;gap:6px;align-items:center}
+.legend i{display:inline-block;width:18px;height:12px;border-radius:2px;flex:none}
+.legend .lg-late{border:2px solid var(--ink);border-radius:50%;width:12px;background:var(--track)}
+.zoom-h{margin-top:18px}
+.cursor-s{stroke:var(--ink);stroke-width:2}
+.nbl{stroke:var(--muted);stroke-width:1.5;stroke-dasharray:3 3}
+.offl{font-size:12px;font-weight:700;fill:var(--ink);font-family:var(--mono);stroke:var(--panel);stroke-width:4;paint-order:stroke}
+.close{padding:0;overflow:hidden}
+.close .sec-h{margin:12px 14px 6px}
+.close ol{list-style:none;margin:0;padding:0}
+.close li{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:4px 10px;padding:10px 14px;border-top:1px solid var(--line);align-items:start}
+.close li .dot{margin-top:5px}
+.close .who{font-weight:600;font-size:14px;overflow-wrap:anywhere}
+.close .what{font-size:13px;font-family:var(--mono);overflow-wrap:anywhere}
+.close .off{font:700 14px var(--mono);text-align:right;white-space:nowrap}
+.close .rule{grid-column:2/4;font-size:13.5px;color:var(--muted)}
+.close .act{grid-column:2/4;display:flex;flex-wrap:wrap;gap:6px}
+.close .none{display:block;margin:0;padding:10px 14px;border-top:1px solid var(--line);font-size:14px;color:var(--muted)}
+/* late reports (hollow: the track colour inside a strong ring), raw reports, truncation notice */
+.late{fill:var(--track);stroke:var(--ink);stroke-width:2.2}
+.notebg{fill:var(--track)}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:4px 0 0}
+.tab{min-height:44px;padding:0 14px;border:1px solid transparent;border-bottom:none;border-radius:8px 8px 0 0;background:transparent;font:500 14px var(--sans);color:var(--muted);cursor:pointer}
+.tab:hover{color:var(--ink)}
+.tab[aria-selected="true"]{background:var(--panel);border-color:var(--line);color:var(--ink);font-weight:600;margin-bottom:-1px}
+.trunc{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px;padding:9px 12px;border:1px solid var(--line);border-left:4px solid var(--muted);background:var(--panel);border-radius:8px;font-size:14px}
+.raw{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:auto;margin-top:10px;max-height:70vh}
+.raw table{border-collapse:collapse;width:100%;font-size:13.5px}
+.raw caption{text-align:left;padding:8px 12px}
+.raw th{position:sticky;top:0;background:var(--panel-2);text-align:left;font-weight:600;font-size:12.5px;color:var(--muted);padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.raw td{padding:5px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.raw td.mono{font-size:12.5px}
+.raw td.link{padding-block:0}
+.raw td a{display:inline-flex;align-items:center;min-height:44px;min-width:44px;color:var(--ink)}
+.raw tr.cur td{background:var(--panel-2);font-weight:600}
+.raw tr.latr td{background:repeating-linear-gradient(45deg,var(--grey-soft) 0 4px,transparent 4px 8px)}
+.late-tag{display:inline-flex;align-items:center;gap:6px;font-weight:600}
+.late-tag::before{content:"";width:9px;height:9px;border:2px solid var(--ink);border-radius:50%}
+.empty-box{padding:18px 16px;font-size:14px;color:var(--muted)}
+@media (max-width:1000px){.d-grid{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
+  <pattern id="p-silent" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" style="fill:var(--hatch-bg)"/><rect width="3.2" height="8" style="fill:var(--hatch)"/></pattern>
+  <pattern id="p-coll" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" style="fill:var(--xh-bg)"/><path d="M0 0L6 6M6 0L0 6" style="stroke:var(--xh-line)" stroke-width="1"/></pattern>
+  <pattern id="p-stop" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" style="fill:var(--grey-soft)"/><rect width="6" height="3" style="fill:var(--grey)"/></pattern>
+</defs></svg>
+<header class="top" data-page="investigate"></header>
+<main class="drill" aria-labelledby="d-h">
+  <div class="d-top">
+    <a class="btn" id="back" href="/live" data-t="back">Back to board</a>
+    <div class="crumb"><span data-t="live">Live</span><span aria-hidden="true">/</span><span data-t="navInvestigate">Investigate</span><span aria-hidden="true">/</span><span id="d-crumb"></span></div>
+  </div>
+  <section id="inv-status" class="status" role="status" hidden></section>
+  <div id="inv-view" hidden>
+    <div class="d-title"><h1 id="d-h" tabindex="-1"></h1><span id="d-state"></span></div>
+    <div class="d-grid">
+      <div class="d-main" id="d-main">
+        <div id="trunc"></div>
+        <div class="tabs" id="tabs" role="tablist" data-t-aria="evidence">
+          <button type="button" role="tab" class="tab" id="tab-tl" aria-controls="p-tl" aria-selected="true" data-t="timeline">Timeline</button>
+          <button type="button" role="tab" class="tab" id="tab-raw" aria-controls="p-raw" aria-selected="false" tabindex="-1"><span data-t="rawReports">Raw reports</span> (<span id="raw-n">0</span>)</button>
+        </div>
+        <section id="p-tl" role="tabpanel" aria-labelledby="tl-h">
+          <div class="sec-h"><h2 id="tl-h" data-t="tlHead">Timeline · ±10 min</h2><span class="muted" id="tl-win"></span></div>
+          <div class="tl-scroll" id="tl"></div>
+          <div class="legend" data-t-aria="legend">
+            <span><i class="m-run"></i><span data-t="lgRun">Running</span></span>
+            <span><i class="m-stop"></i><span data-t="lgStop">Stopped</span></span>
+            <span><i class="m-fault"></i><span data-t="lgFault">Faulted</span></span>
+            <span><i class="m-silent"></i><span data-t="lgSilent">Silent (machine)</span></span>
+            <span><i class="m-gap"></i><span data-t="lgGap">Embodiq not listening</span></span>
+            <span><i class="lg-late"></i><span data-t="lgLate">Late report · time not verified</span></span>
+          </div>
+          <div class="sec-h zoom-h"><h2 id="zm-h" data-t="zoomHead">±5 s around the cursor</h2><span class="muted" id="zm-win"></span></div>
+          <div class="tl-scroll" id="zoom"></div>
+        </section>
+        <section id="p-raw" role="tabpanel" aria-labelledby="tab-raw" hidden>
+          <div class="raw" id="raw"></div>
+        </section>
+      </div>
+      <aside class="d-side" id="d-side">
+        <dl class="facts" id="facts"></dl>
+        <section class="panel close" aria-labelledby="c-h">
+          <div class="sec-h"><h2 id="c-h" data-t="closeHead">Close in time · ±5 s</h2><span class="muted" id="c-n"></span></div>
+          <div id="close"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+  <p class="foot" data-t="foot">Facts reported by machines. Embodiq does not establish why a change happened.</p>
+</main>
+<script src="/board.js"></script>
+<script src="/investigate.js"></script>
+</body>
+</html>
