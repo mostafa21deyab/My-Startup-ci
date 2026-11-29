@@ -1,0 +1,120 @@
+/* The concept design (#95), shared by every dashboard page: the concept walkthrough's look
+   (docs/demo/concept-walkthrough.html) on real data. Fonts, colour tokens for both themes, the one header, state pills,
+   cards and panels. Dark is the default; ui.js sets data-theme="light" on request.
+   Colours, as in the concept (owner, 2026-11-28): green = Running, amber = early warning only, red = fault only (with
+   "!"), periwinkle blue = model output, grey stripes = Stopped; Silent and Not listening keep their hatch patterns.
+   Every state also has a word or a pattern, never colour alone.
+   Fonts are OFL and served by Embodiq itself (ADR 0005: no internet at runtime); licences in /fonts/*-OFL.txt. */
+@font-face{font-family:"Inter";src:url("/fonts/inter.woff2") format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Space Grotesk";src:url("/fonts/space-grotesk.woff2") format("woff2");font-weight:300 700;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url("/fonts/jetbrains-mono.woff2") format("woff2");font-weight:100 800;font-display:swap}
+
+/* the concept's dark palette, copied; --warn is the concept's --stop (amber), because Stopped is grey stripes */
+:root{
+  --bg:#0f1216; --panel:#171b21; --panel-2:#1d2229; --line:#2b313a; --line-2:#3b434e;
+  --ink:#e7e9ec; --muted:#8e959f; --faint:#5a616b;
+  --run:#6ea57c; --run-soft:#1d2b22;                                  /* Running */
+  --warn:#d39b3c; --warn-soft:#33291a;                                /* early warning only */
+  --fault:#e2504f; --fault-soft:#3a1d1e;                              /* fault only */
+  --accent:#8fb0ff; --accent-soft:#1c2438; --accent-line:#33415f;     /* model output */
+  --grey:#8e959f; --grey-soft:#252a31;                                /* Stopped stripes, neutral counts */
+  --hatch:#d3d6db; --hatch-bg:#0f1216;                                /* a machine's Silent period: bold hatch */
+  --xh-line:#7a828d; --xh-bg:#1d2229;                                 /* our outage: fine cross-hatch */
+  --track:#13171c; --focus:#e7e9ec;
+  --display:"Space Grotesk","Segoe UI",system-ui,sans-serif;
+  --sans:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace;
+  color-scheme:dark;
+}
+/* light: not in the concept (one dark projector theme); derived on the prototype (branch prototype/live-concept) */
+:root[data-theme="light"]{
+  --bg:#eef0f3; --panel:#ffffff; --panel-2:#f4f5f7; --line:#d5d9df; --line-2:#b9bfc8;
+  --ink:#151a22; --muted:#555d69; --faint:#868d97;
+  --run:#2f7a46; --run-soft:#e3f1e7;
+  --warn:#a86a0c; --warn-soft:#f8eedb;
+  --fault:#c4161c; --fault-soft:#f8dcdc;
+  --accent:#3e5fcf; --accent-soft:#e8edfc; --accent-line:#b9c6f2;
+  --grey:#6f7782; --grey-soft:#e4e7ec;
+  --hatch:#1d2126; --hatch-bg:#f4f4f2;
+  --xh-line:#8a9098; --xh-bg:#dcdee1;
+  --track:#f1f2f4; --focus:#151a22;
+  color-scheme:light;
+}
+
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);font-variant-numeric:tabular-nums;overflow-x:hidden}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+.mono{font-family:var(--mono)}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.eyebrow{font:500 11px/1.2 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+
+/* the one header: brand, nav, updated time, read-only, theme and language switches */
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;min-height:56px;padding:6px 16px;border-bottom:1px solid var(--line);background:var(--bg)}
+.brand{font:700 20px/1 var(--display);letter-spacing:-.03em;color:var(--ink)}
+.brand span{color:var(--accent)}
+.nav{display:flex;gap:2px}
+.nav a{color:var(--muted);text-decoration:none;padding:0 12px;border-radius:6px;min-height:44px;display:inline-flex;align-items:center;font-size:14px}
+.nav a:hover{color:var(--ink);background:var(--panel)}
+.nav a[aria-current]{background:var(--panel);color:var(--ink);font-weight:600;box-shadow:inset 0 0 0 1px var(--line)}
+.meta{margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font:500 12px var(--mono);color:var(--muted)}
+.tag{font:500 11px var(--mono);border:1px solid var(--line);border-radius:999px;padding:2px 9px;white-space:nowrap;color:var(--muted)}
+.theme-switch,.lang-switch button{min-height:44px;min-width:44px;padding:0 10px;font:500 12px var(--mono);background:var(--panel);
+  color:var(--muted);border:1px solid var(--line);border-radius:6px;cursor:pointer}
+.theme-switch:hover,.lang-switch button:hover{color:var(--ink)}
+.lang-switch{display:inline-flex}
+.lang-switch button{border-radius:0}
+.lang-switch button:first-child{border-radius:6px 0 0 6px}
+.lang-switch button+button{border-left:0;border-radius:0 6px 6px 0}
+.lang-switch button[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent)}
+
+/* state pills: a coloured dot and the state's word; Stopped striped, Silent and Not listening hatched */
+.pill{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:999px;font:500 12px/1 var(--sans);
+  white-space:nowrap;min-width:0;max-width:100%;border:1px solid transparent}
+.pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.pill .pw{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.pill .bang{font-weight:800;flex:none}
+.pill.run{color:var(--run);background:var(--run-soft)}
+.pill.warn{color:var(--warn);background:var(--warn-soft)}
+.pill.fault{color:var(--fault);background:var(--fault-soft)}
+.pill.stop{color:var(--ink);border-color:var(--grey);background:repeating-linear-gradient(135deg,var(--grey-soft) 0 5px,transparent 5px 9px)}
+.pill.stop::before{background:var(--grey)}
+.pill.unknown{color:var(--muted);background:var(--grey-soft)}
+.pill.unknown::before{background:var(--grey)}
+/* hatched pills keep their word readable: a faint hatch behind it, the strong hatch on the dot and the edge */
+.pill.silent{color:var(--ink);border:2px solid var(--hatch);background:repeating-linear-gradient(45deg,var(--grey-soft) 0 3px,var(--panel) 3px 7px)}
+.pill.silent::before{background:repeating-linear-gradient(45deg,var(--hatch) 0 2px,var(--hatch-bg) 2px 4px);box-shadow:0 0 0 1px var(--hatch);border-radius:2px}
+.pill.gap{color:var(--ink);border:1px dashed var(--xh-line);background:repeating-linear-gradient(45deg,transparent 0 5px,var(--grey-soft) 5px 6px),repeating-linear-gradient(-45deg,transparent 0 5px,var(--grey-soft) 5px 6px),var(--panel)}
+.pill.gap::before{background:repeating-linear-gradient(45deg,transparent 0 2px,var(--xh-line) 2px 3px),repeating-linear-gradient(-45deg,transparent 0 2px,var(--xh-line) 2px 3px);border-radius:2px}
+/* the same marks as small dots and swatches (count bar, legends) */
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
+.m-run{background:var(--run)}
+.m-fault{background:var(--fault)}
+.m-warn{background:var(--warn)}
+.m-stop{background:repeating-linear-gradient(0deg,var(--grey) 0 2px,var(--grey-soft) 2px 4px);box-shadow:inset 0 0 0 1px var(--grey)}
+.m-unknown{background:var(--grey)}
+.m-silent{background:repeating-linear-gradient(45deg,var(--hatch) 0 2px,var(--hatch-bg) 2px 4px);box-shadow:inset 0 0 0 1px var(--hatch)}
+.m-quiet{background:transparent;box-shadow:inset 0 0 0 2px var(--grey)}
+.m-reporting{background:var(--grey)}
+.m-gap{background:repeating-linear-gradient(45deg,transparent 0 3px,var(--xh-line) 3px 4px),repeating-linear-gradient(-45deg,transparent 0 3px,var(--xh-line) 3px 4px),var(--xh-bg)}
+
+/* cards and panels */
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
+.panel h2{font:600 16px/1.2 var(--display);margin:0 0 8px;display:flex;align-items:center;gap:8px}
+.infer{color:var(--accent)}                                         /* model output */
+.chip{font:500 11px var(--mono);padding:4px 7px;border-radius:5px;background:var(--panel-2);color:var(--muted);border:1px solid var(--line);white-space:nowrap}
+.chip.acc{color:var(--accent);border-color:var(--accent-line);background:var(--accent-soft)}
+.btn{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:6px;background:var(--panel);
+  font:500 13px var(--sans);cursor:pointer;text-decoration:none;color:var(--ink)}
+.btn:hover{border-color:var(--muted)}
+
+/* page messages */
+.status{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--muted);border-radius:8px;padding:12px 14px;margin-bottom:12px}
+.status h2{font:600 17px var(--display);margin:0 0 4px}
+.status p{margin:0;color:var(--muted);font-size:14px;overflow-wrap:anywhere}
+.stale{display:inline-block;border:1px dashed var(--muted);border-radius:3px;padding:0 6px;font-size:13px;color:var(--muted)}
+.foot{margin-top:24px;font-size:13px;color:var(--muted)}
+
+@media (max-width:600px){.meta{margin-left:0}}

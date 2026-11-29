@@ -1,0 +1,42 @@
+[project]
+name = "embodiq-edge"
+version = "0.1.0"
+description = "Local industrial observation experiment"
+requires-python = ">=3.10"
+dependencies = [
+    "asyncua==2.1.0",
+    "crepes==0.9.1",
+    "paho-mqtt==2.1.0",
+    "protobuf==7.36.2",
+    "scikit-learn==1.7.2",
+]
+
+[dependency-groups]
+chronos = [
+    "chronos-forecasting==2.3.2 ; python_full_version < '3.14'",
+]
+dev = [
+    "pytest>=8,<10",
+    "pytest-asyncio>=0.24,<2",
+    "ruff>=0.17,<0.18",
+]
+tspulse = [
+    "granite-tsfm==0.3.3 ; python_full_version < '3.14'",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+# `-m "not slow"` is the fast local lane; the default run and CI include slow tests.
+markers = ["slow: a demo end-to-end run against real processes (about a minute each)"]
+
+[tool.ruff.lint]
+# Instant checks only, no style rules: `uv run ruff check .` (also in CI and .githooks/pre-commit).
+select = ["F", "E9"]  # pyflakes (undefined names, unused imports...) and syntax errors
+
+[tool.ruff.lint.per-file-ignores]
+# Test modules import pytest fixtures from other test modules and take them as parameters; pyflakes reads
+# that as a redefinition.
+"tests/*" = ["F811"]
