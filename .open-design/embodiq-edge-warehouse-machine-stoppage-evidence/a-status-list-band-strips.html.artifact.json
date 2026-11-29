@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "kind": "html",
+  "title": "A · Status list + band strips",
+  "entry": ".open-design/embodiq-edge-warehouse-machine-stoppage-evidence/a-status-list-band-strips.html",
+  "renderer": "html",
+  "status": "complete",
+  "exports": [
+    "html",
+    "standalone",
+    "site",
+    "png",
+    "jpeg",
+    "pdf"
+  ],
+  "createdAt": "2026-11-18T16:47:59.852Z",
+  "updatedAt": "2026-11-18T16:47:59.852Z",
+  "sourceSkillId": "od:prototype:dashboard",
+  "explorationId": "embodiq-edge-warehouse-machine-stoppage-evidence",
+  "directionId": "a-status-list-band-strips"
+}

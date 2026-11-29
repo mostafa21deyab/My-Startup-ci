@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-languages>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embodiq Edge · Conveyor investigation</title>
+<link rel="stylesheet" href="/concept.css">
+<script src="/ui.js"></script>
+<style>
+/* /evidence in the concept design (#102): the shared header and tokens (/concept.css), each part of the page a panel.
+   Colour rule as on Live: red only for a reported fault, no amber (the early warning's only), no blue on reports
+   (blue is model output); bad and uncertain quality are a hollow mark and a word, a collection gap the fine
+   cross-hatch. Times are UTC, as the header says. */
+.ev{max-width:1320px;margin:auto;padding:16px 16px 48px}
+.ev h1{font:600 26px/1.2 var(--display);letter-spacing:-.02em;margin:4px 0 6px}
+.ev h2{font:600 16px/1.2 var(--display);margin:0}
+.ev h3{font:600 14px/1.3 var(--sans);margin:0}
+.ev p{color:var(--muted);margin:8px 0}
+.heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:8px 16px}
+.lede{margin:0 0 4px}
+.controls{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;margin:16px 0 10px}
+.controls label{display:grid;gap:4px;font:500 11px var(--mono);letter-spacing:.04em;color:var(--muted)}
+.controls input{min-height:44px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:0 8px;color:var(--ink);max-width:100%;color-scheme:inherit}
+.ev button{min-height:44px;min-width:44px;padding:0 14px;border:1px solid var(--line);border-radius:6px;background:var(--panel-2);
+  color:var(--ink);font:500 13px var(--sans);cursor:pointer}
+.ev button:hover{border-color:var(--muted)}
+.ev button.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.ev button:disabled{opacity:.6;cursor:wait}
+.meta{font:11.5px/1.7 var(--mono);color:var(--muted);overflow-wrap:anywhere}
+.error{color:var(--fault)}
+.notice{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--line-2);border-radius:8px;padding:12px 16px;margin:12px 0}
+.notice p{font-size:13px;margin:4px 0 0}
+.notice.truncated{border-left-style:dashed;border-left-color:var(--ink)}
+.ev .panel{padding:0;margin:16px 0;overflow:hidden}
+.panel-title{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.pad{padding:12px 16px}
+.source{padding:16px;border-bottom:1px solid var(--line);min-width:0}
+.source:last-child{border-bottom:0}
+.source-heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.timeline-scroll,.scroll{overflow:auto}
+.timeline{display:block;width:100%;height:auto;min-width:620px}
+.timeline .label{fill:var(--muted);font:12px var(--sans)}
+.timeline .rail{stroke:var(--line)}
+.timeline .tick{stroke:var(--muted)}
+.timeline .tick-label{fill:var(--muted);font:10px var(--mono)}
+.timeline .gap-bg{fill:var(--xh-bg)}
+.timeline .gap-line{stroke:var(--xh-line)}
+.timeline circle{fill:var(--ink);cursor:pointer}
+.timeline circle.fault{fill:var(--fault)}
+.timeline circle.hollow{fill:var(--panel);stroke:var(--ink);stroke-width:2}
+.timeline circle:focus-visible{outline:none;stroke:var(--accent);stroke-width:3}
+.gap-list{display:grid;gap:8px;margin-top:10px}
+.gap-item{border:1px dashed var(--xh-line);border-radius:6px;padding:8px 12px;font-size:13px;
+  background:repeating-linear-gradient(45deg,transparent 0 5px,var(--grey-soft) 5px 6px),repeating-linear-gradient(-45deg,transparent 0 5px,var(--grey-soft) 5px 6px),var(--panel)}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12.5px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
+.legend .k-obs{background:var(--ink)}
+.legend .k-fault{background:var(--fault)}
+.legend .k-quality{box-shadow:inset 0 0 0 2px var(--ink)}
+.legend .k-gap{border-radius:2px;width:16px;background:repeating-linear-gradient(45deg,transparent 0 3px,var(--xh-line) 3px 4px),repeating-linear-gradient(-45deg,transparent 0 3px,var(--xh-line) 3px 4px),var(--xh-bg)}
+.live-source{padding:10px 0;border-bottom:1px solid var(--line)}
+.live-source:last-child{border:0}
+.live-states{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.live-states .pill{white-space:normal}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin:12px 0 16px}
+.card{border:1px solid var(--line);border-radius:8px;padding:14px;background:var(--panel);min-width:0}
+.card-top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.card p{font-size:13px}
+.quality{font:500 10.5px var(--mono);padding:3px 7px;border-radius:4px;border:1px solid var(--line);color:var(--muted);background:var(--panel-2)}
+.quality.bad{color:var(--ink);border:2px solid var(--ink)}
+.quality.uncertain{color:var(--ink);border:1px dashed var(--ink)}
+.quality.unknown{border-style:dashed}
+.value{font:500 26px var(--mono);margin:12px 0;overflow-wrap:anywhere;color:var(--ink)}
+table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap;font:12px var(--mono)}
+th,td{padding:9px 14px;border-bottom:1px solid var(--line)}
+th{font:600 11px var(--sans);color:var(--muted);background:var(--panel-2)}
+td.detail{white-space:normal;min-width:260px}
+td button{min-height:44px}
+.empty{padding:18px 16px;color:var(--muted)}
+details summary{cursor:pointer;padding:0 16px;min-height:48px;display:flex;align-items:center;font-weight:600}
+details .content{padding:0 16px 16px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel-2);border:1px solid var(--line);border-radius:6px;padding:14px;font:12px/1.7 var(--mono);color:var(--ink)}
+.ev footer{font-size:12.5px;color:var(--muted);margin-top:24px}
+.evidence-link{margin:4px 6px 0 0}
+.combined{list-style:none;margin:12px 0 0;padding:0}
+.combined li{display:grid;grid-template-columns:minmax(0,250px) minmax(0,1fr) auto;gap:6px 16px;align-items:start;padding:12px 16px;border-top:1px solid var(--line);min-width:0}
+.combined li.robot{background:var(--panel-2)}
+.combined li.empty{display:block}
+.combined .when{font:12px var(--mono);overflow-wrap:anywhere}
+.combined .what{min-width:0;overflow-wrap:anywhere}
+.combined .what strong{font:500 13px var(--mono);display:block}
+.source-label{display:inline-block;margin-bottom:4px}
+.caveat{display:inline-block;margin-top:6px;font-size:12px;padding:3px 8px;border-left:3px solid var(--ink);background:var(--grey-soft);color:var(--ink)}
+@media(max-width:700px){
+  .combined li{grid-template-columns:minmax(0,1fr);padding:12px 14px}
+  .ev h1{font-size:23px}
+  .source{padding:14px}
+  .cards{grid-template-columns:1fr}
+  .controls label{flex:1 1 200px}
+}
+</style>
+</head>
+<body>
+<header class="top" data-page="evidence"></header>
+<main class="ev">
+<div class="heading"><div><div class="eyebrow" data-t="eyebrow">Machine evidence / Investigation</div><h1 data-t="h1">Conveyor investigation</h1><p class="lede" data-t="lede">Follow the reports. Keep missing evidence visible.</p></div><span class="tag" data-t="simTag">Simulated conveyor</span></div>
+<form id="window-form" class="controls">
+<label><span data-t="windowStart">Window start</span><input type="datetime-local" step="1" id="start"></label>
+<label><span data-t="windowEnd">Window end</span><input type="datetime-local" step="1" id="end"></label>
+<button id="refresh" class="primary" type="submit" data-t="refresh">Refresh evidence</button><button id="latest-window" type="button" data-t="latestWindow">Latest recorded window</button>
+</form>
+<div id="loaded" class="meta" data-t="loading">Loading…</div><p id="error" class="error" role="alert"></p>
+<div class="notice"><strong id="collection" data-t="collection">Recorded evidence · Current health unverified</strong><p data-t="collectionNote">Historical connection records do not establish current machine or collector health. A quiet signal does not prove disconnection.</p></div>
+<div class="notice" aria-label="Live assessment" data-t-aria="liveAria"><strong data-t="liveHead">Live assessment · separate from selected history</strong><div id="live-status"><p data-t="awaiting">Awaiting collection status.</p></div><p class="meta" id="live-checked" data-t="liveChecked">Refreshes every two seconds. Monitoring is not a complete-history guarantee.</p></div>
+<section class="panel" aria-label="Aligned evidence timeline" data-t-aria="timelineAria">
+<div class="panel-title"><h2 data-t="timelineHead">Timeline and missing coverage</h2><span class="tag" data-t="timelineTag">Collector receive / diagnostic time</span></div>
+<div class="legend pad"><span><i class="k-obs"></i><span data-t="lgObs">Reported observation</span></span><span><i class="k-fault"></i><span data-t="lgFault">Reported fault</span></span><span><i class="k-quality"></i><span data-t="lgQuality">Bad or uncertain quality</span></span><span><i class="k-gap"></i><span data-t="lgGap">Missing coverage · Machine state unknown</span></span></div>
+<div id="window-info" class="meta" style="padding:0 16px 12px"></div>
+<div id="truncation" class="notice truncated" style="margin:0 16px 12px" hidden><strong data-t="truncHead">Evidence response truncated</strong><p data-t="truncNote">Some records are omitted. Narrow the window to investigate the missing detail. Absence from this response is not proof that an event did not occur.</p></div>
+<div id="timelines"></div><div id="empty" class="empty" hidden data-t="empty">No observations or diagnostics in this window. Choose another window, or start collection and select Latest recorded window.</div>
+</section>
+<section class="panel" id="combined-panel" aria-label="Conveyor and robot timeline" data-t-aria="combinedAria">
+<div class="panel-title"><h2 data-t="combinedHead">Conveyor and robot · one timeline</h2><span class="tag" data-t="combinedTag">Collector receive time</span></div>
+<p class="meta" id="combined-order" style="padding:12px 16px 0;margin:0" data-t="combinedOrder">Ordered by collector receive time, the only clock both sources share. Each row keeps its own source's time meaning. A change (a new Running, FaultCode or Mode value, or a robot birth or death) received within a few seconds of a change from the other source is marked; that closeness establishes no causal link. Periodic reports that repeat a state are not marked.</p>
+<p class="meta" id="combined-window" style="padding:0 16px;margin:4px 0 0"></p>
+<div id="combined-truncation" class="notice truncated" hidden style="margin:12px 16px"><strong data-t="combTruncHead">Timeline truncated</strong><p data-t="combTruncNote">Some reports are omitted. Narrow the window. Absence here is not proof that nothing was reported.</p></div>
+<ol id="combined-timeline" class="combined"></ol>
+</section>
+<section class="panel" id="late-panel" aria-label="Robot reports that arrived late" data-t-aria="lateAria">
+<div class="panel-title"><h2 data-t="lateHead">Arrived late · robot held data</h2><span class="tag" data-t="lateTag">Robot's claimed time · time not verified</span></div>
+<p class="meta" style="padding:12px 16px 0;margin:0" data-t="lateNote">Reports the robot held until it saw Embodiq online and sent later, marked historical. Placed at the time the robot claims (time not verified), with the time Embodiq actually received them. They are kept out of the live timeline and never fill or close a collection gap. A row says so when its claimed time falls inside one.</p>
+<ol id="late-strip" class="combined"></ol>
+</section>
+<section class="panel"><div class="panel-title"><h2 data-t="supportsHead">What this evidence supports</h2><span class="tag" data-t="supportsTag">Separate from observations</span></div>
+<div class="content pad"><p id="explanation" data-t="explanationP">Missing coverage leaves machine behavior unknown. A stopped report alone does not establish failure.</p><p class="meta" data-t="boundaries">Interruption boundaries are detection times. Subscription restoration does not guarantee complete coverage or fill the earlier gap.</p>
+<h3 data-t="ruleHead">Rule explanations</h3><div id="rule-explanations"></div>
+<p class="meta" data-t="parcel">Parcel counter: when reported by this simulator, cumulative parcels within its process; restart resets it. Session changes leave counter continuity unverified. No throughput rate or physical failure is inferred from a flat or decreasing counter.</p>
+</div></section>
+<h2 data-t="lastHead">Last reports in the selected window</h2><p class="meta" data-t="lastNote">These are recorded reports, not a verdict on current machine health. Review source quality before using a value.</p>
+<section class="cards" id="cards" aria-label="Last recorded signals in selected window" data-t-aria="cardsAria"></section>
+<details class="panel" id="raw-evidence"><summary data-t="rawSummary">Inspect source observations</summary>
+<div class="scroll"><table><thead><tr><th data-t="thSignal">Signal</th><th data-t="thValue">Reported value</th><th data-t="thQuality">Quality</th><th data-t="thReceived">Received</th><th data-t="thSource">Source</th><th data-t="thEvidence">Evidence</th></tr></thead><tbody id="recent"></tbody></table></div>
+<p class="meta" style="padding:0 16px" data-t="rawNote">Latest 20 observations returned in the selected window. Source/server timestamps and decoded DataValue are available through Inspect.</p>
+<div class="content" id="inspection" hidden><h3 id="inspection-title" data-t="inspectionTitle">Source observation</h3><pre id="inspection-data"></pre></div></details>
+<details class="panel"><summary data-t="diagSummary">Collection diagnostics · separate from machine reports</summary>
+<div class="scroll"><table><thead><tr><th data-t="thRecord">Record</th><th data-t="thRecorded">Recorded</th><th data-t="thKind">Kind</th><th data-t="thSource">Source</th><th data-t="thDetail">Detail</th></tr></thead><tbody id="diagnostics"></tbody></table></div></details>
+<details class="panel" id="robot-evidence"><summary data-t="robotSummary">Robot reports · Sparkplug B over MQTT · simulated robot</summary>
+<p class="meta" style="padding:0 16px" data-t="robotNote">Latest 100 recorded robot reports, independent of the selected window. Identity is the configured broker plus the Sparkplug topic, not an authenticated machine. Robot reports carry no OPC UA status code or source/server time. Signal quality is unknown ("quality: not reported") unless the robot sends a Sparkplug Quality property. Payload and metric times are publisher-asserted (the robot's claim, not verified); only the receive time is the collector's clock.</p>
+<div class="scroll"><table><thead><tr><th data-t="thReport">Report</th><th data-t="thReceived">Received</th><th data-t="thType">Type</th><th data-t="thTopic">Topic</th><th data-t="thMetrics">Reported metrics</th><th data-t="thQuality">Quality</th><th data-t="thPayloadTime">Payload time · publisher-asserted</th><th data-t="thDecode">Decode · birth</th><th data-t="thEvidence">Evidence</th></tr></thead><tbody id="robot-reports"></tbody></table></div>
+<div class="content" id="robot-inspection" hidden><h3 id="robot-inspection-title" data-t="robotInspTitle">Robot report</h3><pre id="robot-inspection-data"></pre></div></details>
+<details class="panel" id="robot-coverage-panel"><summary data-t="robotGapsSummary">Robot collection gaps · robot-only, separate from the conveyor</summary>
+<p class="meta" style="padding:0 16px" data-t="robotGapsNote">A robot gap (death, missed sequence numbers, or data without a valid birth) means robot reports are missing; it is not a robot fault or stop. A collector gap means Embodiq itself stopped listening (lost the broker, or was stopped until its next start). A robot gap closes only when a new valid birth arrives (observed recovery); reports during the gap stay missing.</p>
+<div class="scroll"><table><thead><tr><th data-t="thScope">Scope</th><th data-t="thCause">Cause</th><th data-t="thEdge">Edge node</th><th data-t="thStart">Start</th><th data-t="thEnd">End</th><th data-t="thMachineState">Machine state</th></tr></thead><tbody id="robot-coverage"></tbody></table></div></details>
+<details class="panel" id="outgoing-panel"><summary data-t="outSummary">Outgoing publications · everything Embodiq tried to send</summary>
+<p class="meta" style="padding:0 16px" data-t="outNote">Every attempt through the publish gate, allowed or refused. Only rebirth requests and STATE can ever be allowed, and only when configured. A rebirth stays unconfirmed until a new birth arrives.</p>
+<div class="scroll"><table><thead><tr><th data-t="thAttempt">Attempt</th><th data-t="thAttempted">Attempted</th><th data-t="thTopic">Topic</th><th data-t="thKind">Kind</th><th data-t="thReason">Reason</th><th data-t="thDecision">Decision</th><th data-t="thOutcome">Outcome</th></tr></thead><tbody id="outgoing-publications"></tbody></table></div></details>
+<footer data-t="footer">Clearly labelled simulation. No physical-cause or complete-history guarantee. Source clocks may differ. Inspectable raw evidence is decoded OPC UA DataValue, not original network packets.</footer>
+</main>
+<script>
+const E=window.Embodiq,t=E.t;
+// The page's own words. English is the page's static text itself (harvested below) plus the words its script
+// draws; German beside it. Texts the server writes (state labels, summaries, gap causes) follow #96.
+(()=>{
+ const en={};
+ for(const n of document.querySelectorAll('[data-t]'))en[n.dataset.t]=n.textContent;
+ for(const n of document.querySelectorAll('[data-t-aria]'))en[n.dataset.tAria]=n.getAttribute('aria-label');
+ const num=E.num;
+ E.words({
+  en:Object.assign(en,{
+   sigRunning:'Running',sigMotorTemperature:'Motor temperature',sigFaultCode:'Fault code',sigDownstreamAvailable:'Downstream available',sigParcelCount:'Parcel count',sigRunCommand:'Run command',sigMotorFeedback:'Motor feedback',
+   noLive:'No monitored collection status available. Machine state unknown.',staleCollection:'Collector status out of date',unknownState:'Unknown',
+   staleDetail:'Refresh status before drawing a current assessment.',collectionIs:l=>'Collection: '+l,machineIs:l=>'Machine: '+l,
+   noUsable:'Usable machine evidence is unavailable.',inspectSupporting:id=>'Inspect supporting report #'+id,
+   heartbeat:at=>'Last collector heartbeat: '+(at||'not available'),
+   checked:(at,s)=>'Assessment checked '+at+' · refreshes every two seconds; monitoring expires after '+num(s)+' seconds. Source report age and collector liveness are distinct.',
+   liveUnavailable:'Live assessment unavailable. Machine state unknown.',refreshFailed:'Status refresh failed; earlier recorded evidence remains inspectable.',
+   recordedTag:'Recorded evidence',svgAria:s=>'Recorded signals and missing collection coverage for '+s,
+   inspectDot:(s,v,at)=>'Inspect '+s+' '+v+' received '+at,noReturned:'No returned machine observations',
+   gapHead:'Missing coverage · Machine behavior unknown',gapDetected:(from,to)=>'Detected '+from+' → '+(to?'subscription restored '+to:'no restoration in this window'),
+   gapClipped:'This interruption began before the selected window.',noGap:'No detected interruption in the returned records. Continuous coverage remains unverified.',
+   retrieved:at=>'Retrieved '+at+' · Historical evidence view',
+   windowInfo:(from,to,n)=>from+' → '+to+' · Maximum '+num(n)+' observations and '+num(n)+' diagnostic records',
+   timing:(ids,basis)=>'Timing: collector record '+ids+' · '+basis,noRule:'No simulator-rule explanation supported by the returned records.',
+   noValue:'No value reported',cardSource:'Source: ',cardType:'Type: ',sourceTime:'Source time: ',serverTime:'Server time: ',receivedAt:'Received: ',
+   notProvided:'not provided',absent:'absent',qualityReview:'Quality requires review. This value does not establish a usable machine state.',
+   overflow:'Queue overflow reported. Change history is incomplete.',noReports:'No returned machine reports in this window.',inspect:'Inspect',
+   claimed:at=>'Claimed '+(at||'not provided')+' (time not verified)',noMetrics:'no metrics',
+   receivedBy:(at,type,topic)=>'Received by Embodiq '+at+' · '+type+' · '+topic,
+   inGap:'Claimed time falls inside a recorded collection gap; the gap stays recorded.',inspectLate:id=>'Inspect late robot report #'+id,
+   noLate:'No late (historical) robot reports recorded.',scopeRobot:'Robot',scopeCollector:'Collector (Embodiq)',open:'open',
+   noGaps:'No robot collection gaps recorded.',byReport:id=>' by robot report #'+id,nothingSent:'Nothing published or attempted.',
+   qualityIs:l=>'quality: '+l,historical:' (historical)',unrecognized:'unrecognized',publisherAsserted:at=>at+' (publisher-asserted)',
+   noRobot:'No robot reports recorded. Run collect-mqtt with a broker to record them.',
+   robotInsp:id=>'Robot report #'+id+' · raw payload and decoded metrics',loadingRobot:'Loading robot report…',robotUnavailable:'Robot report unavailable',
+   combinedUnavailable:'Combined timeline unavailable. Each source remains inspectable below.',
+   latestEach:'Latest recorded reports from each source',earliest:'earliest',latest:'latest',
+   combinedWindow:(span,n,s)=>span+' · Maximum '+num(n)+' per source · "Nearby" means received within '+num(s)+' s of a change from the other source.',
+   receivedEntry:at=>'Received '+at,payloadTime:at=>'Payload time: '+(at?at+' (publisher-asserted, not verified)':'not provided'),
+   inspectEntry:(label,id)=>'Inspect '+label+' report #'+id,noEntries:'No conveyor or robot reports recorded for this window.',
+   sourceObs:id=>'Source observation #'+id,loadingSource:'Loading decoded source evidence…',sourceUnavailable:'Source observation unavailable',
+   evidenceUnavailable:'Evidence unavailable. Check the database and selected window, then retry.',
+   notRefreshed:' Previous evidence, if shown, has not been refreshed.',updated:at=>'updated '+at}),
+  de:{
+   eyebrow:'Maschinenbelege / Untersuchung',h1:'Untersuchung Förderband',lede:'Den Meldungen folgen. Fehlende Belege sichtbar lassen.',
+   simTag:'Simuliertes Förderband',windowStart:'Fensterbeginn',windowEnd:'Fensterende',refresh:'Belege aktualisieren',
+   latestWindow:'Letztes aufgezeichnetes Fenster',collection:'Aufgezeichnete Belege · Aktueller Zustand nicht geprüft',
+   collectionNote:'Frühere Verbindungsaufzeichnungen belegen nicht den aktuellen Zustand von Maschine oder Collector. Ein ruhiges Signal beweist keine Trennung.',
+   liveAria:'Live-Einschätzung',liveHead:'Live-Einschätzung · getrennt vom gewählten Verlauf',awaiting:'Warte auf den Erfassungsstatus.',
+   liveChecked:'Aktualisiert alle zwei Sekunden. Die Überwachung garantiert keinen vollständigen Verlauf.',
+   timelineAria:'Ausgerichtete Belegzeitachse',timelineHead:'Zeitachse und fehlende Abdeckung',timelineTag:'Empfangs- / Diagnosezeit des Collectors',
+   lgObs:'Gemeldete Beobachtung',lgFault:'Gemeldete Störung',lgQuality:'Schlechte oder unsichere Qualität',lgGap:'Fehlende Abdeckung · Maschinenzustand unbekannt',
+   truncHead:'Belegantwort gekürzt',truncNote:'Einige Datensätze fehlen. Das Fenster verkleinern, um die fehlenden Details zu untersuchen. Fehlen in dieser Antwort beweist nicht, dass ein Ereignis nicht stattfand.',
+   empty:'Keine Beobachtungen oder Diagnosen in diesem Fenster. Ein anderes Fenster wählen oder die Erfassung starten und „Letztes aufgezeichnetes Fenster“ wählen.',
+   combinedAria:'Zeitachse Förderband und Roboter',combinedHead:'Förderband und Roboter · eine Zeitachse',combinedTag:'Empfangszeit des Collectors',
+   combinedOrder:'Geordnet nach der Empfangszeit des Collectors, der einzigen Uhr, die beide Quellen teilen. Jede Zeile behält die Zeitbedeutung ihrer Quelle. Eine Änderung (ein neuer Wert von Running, FaultCode oder Mode oder ein Birth oder Death des Roboters), die wenige Sekunden nach einer Änderung der anderen Quelle empfangen wird, ist markiert; diese zeitliche Nähe belegt keinen ursächlichen Zusammenhang. Periodische Meldungen, die einen Zustand wiederholen, sind nicht markiert.',
+   combTruncHead:'Zeitachse gekürzt',combTruncNote:'Einige Meldungen fehlen. Das Fenster verkleinern. Fehlen hier beweist nicht, dass nichts gemeldet wurde.',
+   lateAria:'Verspätet eingetroffene Robotermeldungen',lateHead:'Verspätet eingetroffen · vom Roboter zurückgehaltene Daten',
+   lateTag:'Vom Roboter angegebene Zeit · Zeit nicht geprüft',
+   lateNote:'Meldungen, die der Roboter zurückhielt, bis er Embodiq online sah, und später sendete, als historisch markiert. Platziert zur vom Roboter angegebenen Zeit (Zeit nicht geprüft), mit der Zeit, zu der Embodiq sie tatsächlich empfing. Sie bleiben aus der Live-Zeitachse heraus und füllen oder schließen nie eine Erfassungslücke. Eine Zeile sagt es, wenn ihre angegebene Zeit in einer liegt.',
+   supportsHead:'Was diese Belege stützen',supportsTag:'Getrennt von Beobachtungen',
+   explanationP:'Bei fehlender Abdeckung bleibt das Maschinenverhalten unbekannt. Eine Stillstandsmeldung allein belegt keinen Ausfall.',
+   boundaries:'Unterbrechungsgrenzen sind Erkennungszeiten. Eine wiederhergestellte Subscription garantiert keine vollständige Abdeckung und füllt die frühere Lücke nicht.',
+   ruleHead:'Regelerklärungen',
+   parcel:'Paketzähler: wenn von diesem Simulator gemeldet, kumulierte Pakete innerhalb seines Prozesses; ein Neustart setzt ihn zurück. Bei Sitzungswechseln bleibt die Zählerkontinuität ungeprüft. Aus einem flachen oder fallenden Zähler wird weder eine Durchsatzrate noch ein physischer Ausfall abgeleitet.',
+   lastHead:'Letzte Meldungen im gewählten Fenster',lastNote:'Das sind aufgezeichnete Meldungen, kein Urteil über den aktuellen Maschinenzustand. Vor der Nutzung eines Werts die Quellqualität prüfen.',
+   cardsAria:'Zuletzt aufgezeichnete Signale im gewählten Fenster',rawSummary:'Quellbeobachtungen prüfen',
+   thSignal:'Signal',thValue:'Gemeldeter Wert',thQuality:'Qualität',thReceived:'Empfangen',thSource:'Quelle',thEvidence:'Beleg',
+   rawNote:'Die letzten 20 Beobachtungen im gewählten Fenster. Quell- und Serverzeitstempel und der dekodierte DataValue über „Prüfen“.',
+   inspectionTitle:'Quellbeobachtung',diagSummary:'Erfassungsdiagnosen · getrennt von Maschinenmeldungen',
+   thRecord:'Datensatz',thRecorded:'Aufgezeichnet',thKind:'Art',thDetail:'Detail',
+   robotSummary:'Robotermeldungen · Sparkplug B über MQTT · simulierter Roboter',
+   robotNote:'Die letzten 100 aufgezeichneten Robotermeldungen, unabhängig vom gewählten Fenster. Die Identität ist der konfigurierte Broker plus das Sparkplug-Topic, keine authentifizierte Maschine. Robotermeldungen tragen keinen OPC-UA-Statuscode und keine Quell- oder Serverzeit. Die Signalqualität ist unbekannt („Qualität: nicht gemeldet“), außer der Roboter sendet eine Sparkplug-Quality-Eigenschaft. Payload- und Metrikzeiten gibt der Sender an (Angabe des Roboters, nicht geprüft); nur die Empfangszeit ist die Uhr des Collectors.',
+   thReport:'Meldung',thType:'Typ',thTopic:'Topic',thMetrics:'Gemeldete Metriken',thPayloadTime:'Payload-Zeit · vom Sender angegeben',thDecode:'Dekodierung · Birth',
+   robotInspTitle:'Robotermeldung',robotGapsSummary:'Erfassungslücken des Roboters · nur Roboter, getrennt vom Förderband',
+   robotGapsNote:'Eine Roboterlücke (Death, fehlende Sequenznummern oder Daten ohne gültiges Birth) heißt: Robotermeldungen fehlen; sie ist keine Störung und kein Stillstand des Roboters. Eine Collector-Lücke heißt: Embodiq selbst hörte nicht zu (Broker verloren oder bis zum nächsten Start gestoppt). Eine Roboterlücke schließt erst, wenn ein neues gültiges Birth eintrifft (beobachtete Wiederherstellung); Meldungen während der Lücke bleiben fehlend.',
+   thScope:'Bereich',thCause:'Grund',thEdge:'Edge-Knoten',thStart:'Beginn',thEnd:'Ende',thMachineState:'Maschinenzustand',
+   outSummary:'Ausgehende Veröffentlichungen · alles, was Embodiq zu senden versuchte',
+   outNote:'Jeder Versuch über das Publish-Gate, erlaubt oder abgelehnt. Nur Rebirth-Anfragen und STATE können je erlaubt sein, und nur wenn konfiguriert. Ein Rebirth bleibt unbestätigt, bis ein neues Birth eintrifft.',
+   thAttempt:'Versuch',thAttempted:'Versucht',thReason:'Grund',thDecision:'Entscheidung',thOutcome:'Ergebnis',
+   footer:'Klar gekennzeichnete Simulation. Keine Garantie für physische Ursachen oder einen vollständigen Verlauf. Quelluhren können abweichen. Prüfbare Rohbelege sind dekodierte OPC-UA-DataValues, keine ursprünglichen Netzwerkpakete.',
+   sigRunning:'Läuft',sigMotorTemperature:'Motortemperatur',sigFaultCode:'Fehlercode',sigDownstreamAvailable:'Nachgelagert verfügbar',sigParcelCount:'Paketzähler',sigRunCommand:'Laufbefehl',sigMotorFeedback:'Motorrückmeldung',
+   noLive:'Kein überwachter Erfassungsstatus verfügbar. Maschinenzustand unbekannt.',staleCollection:'Collector-Status veraltet',unknownState:'Unbekannt',
+   staleDetail:'Status aktualisieren, bevor eine aktuelle Einschätzung getroffen wird.',collectionIs:l=>'Erfassung: '+l,machineIs:l=>'Maschine: '+l,
+   noUsable:'Keine verwertbaren Maschinenbelege verfügbar.',inspectSupporting:id=>'Stützende Meldung #'+id+' prüfen',
+   heartbeat:at=>'Letzter Heartbeat des Collectors: '+(at||'nicht verfügbar'),
+   checked:(at,s)=>'Einschätzung geprüft '+at+' · aktualisiert alle zwei Sekunden; die Überwachung läuft nach '+num(s)+' Sekunden ab. Alter der Quellmeldung und Lebendigkeit des Collectors sind verschieden.',
+   liveUnavailable:'Live-Einschätzung nicht verfügbar. Maschinenzustand unbekannt.',refreshFailed:'Statusaktualisierung fehlgeschlagen; frühere aufgezeichnete Belege bleiben prüfbar.',
+   recordedTag:'Aufgezeichnete Belege',svgAria:s=>'Aufgezeichnete Signale und fehlende Erfassungsabdeckung für '+s,
+   inspectDot:(s,v,at)=>s+' '+v+', empfangen '+at+', prüfen',noReturned:'Keine zurückgegebenen Maschinenbeobachtungen',
+   gapHead:'Fehlende Abdeckung · Maschinenverhalten unbekannt',gapDetected:(from,to)=>'Erkannt '+from+' → '+(to?'Subscription wiederhergestellt '+to:'keine Wiederherstellung in diesem Fenster'),
+   gapClipped:'Diese Unterbrechung begann vor dem gewählten Fenster.',noGap:'Keine erkannte Unterbrechung in den zurückgegebenen Datensätzen. Durchgehende Abdeckung bleibt ungeprüft.',
+   retrieved:at=>'Abgerufen '+at+' · Ansicht historischer Belege',
+   windowInfo:(from,to,n)=>from+' → '+to+' · höchstens '+num(n)+' Beobachtungen und '+num(n)+' Diagnosedatensätze',
+   timing:(ids,basis)=>'Zeitpunkt: Collector-Datensatz '+ids+' · '+basis,noRule:'Keine Erklärung einer Simulatorregel durch die zurückgegebenen Datensätze gestützt.',
+   noValue:'Kein Wert gemeldet',cardSource:'Quelle: ',cardType:'Typ: ',sourceTime:'Quellzeit: ',serverTime:'Serverzeit: ',receivedAt:'Empfangen: ',
+   notProvided:'nicht angegeben',absent:'fehlt',qualityReview:'Qualität prüfen. Dieser Wert belegt keinen verwertbaren Maschinenzustand.',
+   overflow:'Überlauf der Warteschlange gemeldet. Der Änderungsverlauf ist unvollständig.',noReports:'Keine zurückgegebenen Maschinenmeldungen in diesem Fenster.',inspect:'Prüfen',
+   claimed:at=>'Angegeben '+(at||'nicht angegeben')+' (Zeit nicht geprüft)',noMetrics:'keine Metriken',
+   receivedBy:(at,type,topic)=>'Von Embodiq empfangen '+at+' · '+type+' · '+topic,
+   inGap:'Die angegebene Zeit liegt in einer aufgezeichneten Erfassungslücke; die Lücke bleibt aufgezeichnet.',inspectLate:id=>'Verspätete Robotermeldung #'+id+' prüfen',
+   noLate:'Keine verspäteten (historischen) Robotermeldungen aufgezeichnet.',scopeRobot:'Roboter',scopeCollector:'Collector (Embodiq)',open:'offen',
+   noGaps:'Keine Erfassungslücken des Roboters aufgezeichnet.',byReport:id=>' durch Robotermeldung #'+id,nothingSent:'Nichts veröffentlicht oder versucht.',
+   qualityIs:l=>'Qualität: '+l,historical:' (historisch)',unrecognized:'nicht erkannt',publisherAsserted:at=>at+' (vom Sender angegeben)',
+   noRobot:'Keine Robotermeldungen aufgezeichnet. collect-mqtt mit einem Broker starten, um sie aufzuzeichnen.',
+   robotInsp:id=>'Robotermeldung #'+id+' · Roh-Payload und dekodierte Metriken',loadingRobot:'Robotermeldung wird geladen…',robotUnavailable:'Robotermeldung nicht verfügbar',
+   combinedUnavailable:'Gemeinsame Zeitachse nicht verfügbar. Jede Quelle bleibt unten prüfbar.',
+   latestEach:'Letzte aufgezeichnete Meldungen jeder Quelle',earliest:'frühestens',latest:'zuletzt',
+   combinedWindow:(span,n,s)=>span+' · höchstens '+num(n)+' je Quelle · „In der Nähe“ heißt: innerhalb von '+num(s)+' s nach einer Änderung der anderen Quelle empfangen.',
+   receivedEntry:at=>'Empfangen '+at,payloadTime:at=>'Payload-Zeit: '+(at?at+' (vom Sender angegeben, nicht geprüft)':'nicht angegeben'),
+   inspectEntry:(label,id)=>'Meldung #'+id+' ('+label+') prüfen',noEntries:'Keine Förderband- oder Robotermeldungen für dieses Fenster aufgezeichnet.',
+   sourceObs:id=>'Quellbeobachtung #'+id,loadingSource:'Dekodierte Quellbelege werden geladen…',sourceUnavailable:'Quellbeobachtung nicht verfügbar',
+   evidenceUnavailable:'Belege nicht verfügbar. Datenbank und gewähltes Fenster prüfen, dann erneut versuchen.',
+   notRefreshed:' Frühere Belege, falls angezeigt, wurden nicht aktualisiert.',updated:at=>'aktualisiert '+at}
+ });
+})();
+const $=id=>document.getElementById(id);
+// A signal's display name; a signal the page has no name for keeps its own.
+const signalName=signal=>{const word=t('sig'+signal);return word==='sig'+signal?signal:word};
+let liveSnapshot=null,liveFailed=false,liveReceivedAt=0,liveRequestPending=false,shownData=null,shownTimeline=null,timelineFailed=false;
+// The server's own words in the header's language (#104): every evidence read asks for it; `wording` counts the
+// language switches, so an answer asked in an earlier language is never drawn over a later one.
+let shownParams=new URLSearchParams(),wording=0;
+function worded(route,params){const query=new URLSearchParams(params||undefined);query.set('lang',E.language());return route+'?'+query.toString()}
+function el(tag,text,css){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n}
+function quality(code){if(code===null)return ['UNKNOWN','unknown'];const severity=code>>>30;return severity===0?['GOOD','good']:severity===1?['UNCERTAIN','uncertain']:['BAD','bad']}
+function codeText(code){return code===null?t('absent'):'0x'+code.toString(16).padStart(8,'0')}
+function value(row){const v=JSON.parse(row.value_json);return v===null?t('noValue'):String(v)}
+function svgEl(tag,attrs,text){const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [key,v]of Object.entries(attrs||{}))n.setAttribute(key,String(v));if(text!==undefined)n.textContent=text;return n}
+// The window inputs show UTC, as the header says: an ISO time's first 19 characters, read back as UTC.
+function utcInput(iso){return new Date(iso).toISOString().slice(0,19)}
+function fromInput(value){return new Date(value+'Z').toISOString()}
+// A machine state as a concept pill: its word from the server, its colour from the state (red only for a fault).
+const PILL={running:'run',stopped:'stop',fault:'fault'};
+function renderLive(live,save=true){
+ if(save){liveSnapshot=live;liveFailed=false;liveReceivedAt=performance.now();if(live&&live.checked_at&&$('updated'))$('updated').textContent=t('updated',live.checked_at.slice(11,19))}
+ $('live-status').replaceChildren();
+ if(!live||!live.sources.length){$('live-status').append(el('p',t('noLive')));return}
+ const elapsed=(performance.now()-liveReceivedAt)/1000;
+ for(const source of live.sources){
+  const panel=el('div',undefined,'live-source'),states=el('div',undefined,'live-states');
+  let collection=source.collection,machine=source.machine;
+  const heartbeatAge=collection.last_heartbeat_at?(Date.parse(live.checked_at)-Date.parse(collection.last_heartbeat_at))/1000:0;
+  if(elapsed>live.expiry_seconds||(collection.state==='connected'&&heartbeatAge+elapsed>live.expiry_seconds)){
+   collection={state:'stale',label:t('staleCollection')};machine={state:'unknown',label:t('unknownState'),detail:t('staleDetail'),evidence_ids:[]};
+  }
+  panel.append(el('strong',source.source),el('div',source.endpoint,'meta'));
+  states.append(el('span',t('collectionIs',collection.label),'chip'),el('span',t('machineIs',machine.label),'pill '+(PILL[machine.state]||'unknown')));panel.append(states);
+  panel.append(el('div',machine.detail||t('noUsable'),'meta'));
+  for(const id of machine.evidence_ids||[]){const button=el('button',t('inspectSupporting',id),'evidence-link');button.type='button';button.addEventListener('click',()=>inspect(id));panel.append(button)}
+  panel.append(el('div',t('heartbeat',source.collection.last_heartbeat_at),'meta'));$('live-status').append(panel);
+ }
+ $('live-checked').textContent=t('checked',live.checked_at,live.expiry_seconds);
+}
+function unavailableLive(){liveSnapshot=null;liveFailed=true;$('live-status').replaceChildren(el('p',t('liveUnavailable')));$('live-checked').textContent=t('refreshFailed')}
+async function refreshLive(){
+ if(liveRequestPending)return;liveRequestPending=true;const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),3000);
+ const asked=wording;
+ try{const response=await fetch(worded('/api/evidence'),{cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('Live status unavailable');const data=await response.json();if(asked===wording)renderLive(data.live)}
+ catch{unavailableLive()}finally{clearTimeout(timeout);liveRequestPending=false}
+}
+function renderTimeline(source,window,index){
+ const panel=el('article',undefined,'source'),heading=el('div',undefined,'source-heading'),identity=el('div');
+ identity.append(el('h3',source.source),el('div',source.endpoint,'meta'));heading.append(identity,el('span',t('recordedTag'),'tag'));panel.append(heading);
+ const signalKey=r=>JSON.stringify([r.namespace_uri,r.node_id]),signalMap=new Map(source.observations.map(r=>[signalKey(r),r]));
+ const signals=[...signalMap.keys()],left=160,width=1000,right=20,row=36,height=Math.max(1,signals.length)*row+62;
+ const start=Date.parse(window.start),end=Date.parse(window.end),span=Math.max(1,end-start),x=time=>Math.max(left,Math.min(width-right,left+(Date.parse(time)-start)/span*(width-left-right)));
+ const svg=svgEl('svg',{viewBox:'0 0 '+width+' '+height,class:'timeline',role:'img','aria-label':t('svgAria',source.source)});
+ // a collection gap: the fine cross-hatch of "Embodiq not listening", as on Live
+ const defs=svgEl('defs'),pattern=svgEl('pattern',{id:'gap-'+index,width:8,height:8,patternUnits:'userSpaceOnUse',patternTransform:'rotate(45)'});
+ pattern.append(svgEl('rect',{width:8,height:8,class:'gap-bg'}),svgEl('line',{x1:0,y1:0,x2:0,y2:8,class:'gap-line','stroke-width':1}),svgEl('line',{x1:0,y1:0,x2:8,y2:0,class:'gap-line','stroke-width':1}));defs.append(pattern);svg.append(defs);
+ for(const gap of source.gaps){const from=x(gap.visible_start),to=x(gap.visible_end);svg.append(svgEl('rect',{x:from,y:12,width:Math.max(2,to-from),height:height-42,fill:'url(#gap-'+index+')'}))}
+ signals.forEach((key,i)=>{const signal=signalMap.get(key).signal,y=30+i*row,label=svgEl('text',{x:0,y:y+4,class:'label'},signalName(signal));label.append(svgEl('title',{},signalMap.get(key).namespace_uri+' · '+signalMap.get(key).node_id));svg.append(label,svgEl('line',{x1:left,y1:y,x2:width-right,y2:y,class:'rail'}));
+  for(const obs of source.observations.filter(r=>signalKey(r)===key)){const [q,css]=quality(obs.status_code),fault=css==='good'&&signal==='FaultCode'&&JSON.parse(obs.value_json)!==0;
+   const dot=svgEl('circle',{cx:x(obs.received_at),cy:y,r:5,class:fault?'fault':css==='good'?'':'hollow',tabindex:0,role:'button','aria-label':t('inspectDot',signal,value(obs),obs.received_at)});
+   dot.append(svgEl('title',{},signal+': '+value(obs)+' · '+q+' · '+t('receivedEntry',obs.received_at)));
+   dot.addEventListener('click',()=>inspect(obs.id));dot.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();inspect(obs.id)}});svg.append(dot);
+  }});
+ if(!signals.length)svg.append(svgEl('text',{x:left,y:30,class:'label'},t('noReturned')));
+ for(let tick=0;tick<=4;tick++){const time=new Date(start+tick*span/4),px=left+tick*(width-left-right)/4;svg.append(svgEl('line',{x1:px,y1:height-30,x2:px,y2:height-24,class:'tick'}),svgEl('text',{x:px,y:height-8,'text-anchor':tick===0?'start':tick===4?'end':'middle',class:'tick-label'},time.toISOString().slice(11,19)))}
+ const scroll=el('div',undefined,'timeline-scroll');scroll.append(svg);panel.append(scroll);
+ const gaps=el('div',undefined,'gap-list');
+ for(const gap of source.gaps){const item=el('div',undefined,'gap-item');item.append(el('strong',t('gapHead')),el('div',t('gapDetected',gap.start,gap.end),'meta'));if(gap.clipped_start)item.append(el('div',t('gapClipped'),'meta'));gaps.append(item)}
+ if(!source.gaps.length)gaps.append(el('p',t('noGap'),'meta'));
+ panel.append(gaps);return panel;
+}
+// `redraw`: the same evidence again in another language; the live assessment keeps its own snapshot and age.
+function render(data,redraw=false){
+ shownData=data;
+ const investigation=data.investigation,window=investigation.window;
+ if(!redraw)renderLive(data.live);
+ $('loaded').textContent=t('retrieved',data.generated_at);
+ $('start').value=utcInput(window.start);$('end').value=utcInput(window.end);
+ $('window-info').textContent=t('windowInfo',window.start,window.end,window.limit);
+ $('truncation').hidden=!window.truncated;$('timelines').replaceChildren();
+ investigation.sources.forEach((source,index)=>$('timelines').append(renderTimeline(source,window,index)));
+ $('rule-explanations').replaceChildren();
+ for(const source of investigation.sources){
+  const items=[...(source.explanations||[]),...(source.counter_events||[])].sort((a,b)=>Date.parse(a.recorded_at)-Date.parse(b.recorded_at));
+  for(const item of items){const entry=el('article');entry.append(el('strong',item.label),el('div',source.source+' · '+source.endpoint+' · '+item.recorded_at,'meta'));if(item.detail)entry.append(el('p',item.detail));if(item.diagnostic_ids?.length)entry.append(el('p',t('timing',item.diagnostic_ids.map(id=>'#'+id).join(', '),item.timing_basis),'meta'));for(const id of item.evidence_ids){const button=el('button',t('inspectSupporting',id),'evidence-link');button.type='button';button.addEventListener('click',()=>inspect(id));entry.append(button)}$('rule-explanations').append(entry)}
+ }
+ if(!$('rule-explanations').children.length)$('rule-explanations').append(el('p',t('noRule')));
+ $('empty').hidden=investigation.sources.some(s=>s.observations.length||s.diagnostics.length||s.gaps.length);
+ const observations=investigation.sources.flatMap(s=>s.observations).sort((a,b)=>Date.parse(a.received_at)-Date.parse(b.received_at)||a.id-b.id);
+ const latest=new Map();for(const row of observations)latest.set(JSON.stringify([row.source,row.endpoint,row.namespace_uri,row.signal]),row);
+ $('cards').replaceChildren();
+ for(const row of latest.values()){
+  const [q,css]=quality(row.status_code),card=el('article',undefined,'card'),top=el('div',undefined,'card-top');top.append(el('h3',signalName(row.signal)),el('span',q,'quality '+css));card.append(top,el('div',value(row)+(row.signal==='MotorTemperature'&&JSON.parse(row.value_json)!==null?' °C':''),'value'));
+  for(const text of [t('cardSource')+row.source+' · '+row.endpoint,t('cardType')+row.value_type+' · '+codeText(row.status_code),t('sourceTime')+(row.source_timestamp||t('notProvided')),t('serverTime')+(row.server_timestamp||t('notProvided')),t('receivedAt')+row.received_at,row.namespace_uri+' · '+row.node_id])card.append(el('div',text,'meta'));
+  if(css!=='good')card.append(el('p',t('qualityReview')));
+  if(row.status_code!==null&&(row.status_code&0xC80)===0x480)card.append(el('p',t('overflow')));
+  $('cards').append(card);
+ }
+ if(!latest.size)$('cards').append(el('div',t('noReports'),'card'));
+ $('recent').replaceChildren();for(const row of observations.slice(-20).reverse()){const tr=el('tr');for(const text of [row.signal,value(row),quality(row.status_code)[0]+' / '+codeText(row.status_code),row.received_at,row.source])tr.append(el('td',text));const cell=el('td'),button=el('button',t('inspect'));button.type='button';button.addEventListener('click',()=>inspect(row.id));cell.append(button);tr.append(cell);$('recent').append(tr)}
+ $('diagnostics').replaceChildren();for(const row of investigation.sources.flatMap(s=>s.diagnostics).sort((a,b)=>b.id-a.id)){const tr=el('tr');for(const text of ['#'+row.id,row.recorded_at,row.kind,row.source+' · '+row.endpoint,row.detail])tr.append(el('td',text));tr.lastChild.className='detail';$('diagnostics').append(tr)}
+ renderRobot(data.robot_reports||[]);
+ renderRobotCoverage((data.robot_coverage||{}).gaps||[],data.outgoing_publications||[]);
+ renderLate(data.late_reports||[]);
+}
+function renderLate(reports){
+ $('late-strip').replaceChildren();
+ for(const row of reports){
+  const li=el('li',undefined,'robot'),what=el('div',undefined,'what'),cell=el('div');
+  li.append(el('div',t('claimed',row.claimed_time),'when'));
+  what.append(el('span',row.label,'tag source-label'),el('strong',row.metrics.map(m=>(m.name??'(alias '+m.alias+')')+' = '+JSON.stringify(m.value)).join(', ')||t('noMetrics')),
+   el('div',t('receivedBy',row.received_at,row.message_type,row.topic),'meta'));
+  if(row.during_recorded_gap)what.append(el('div',t('inGap'),'caveat'));
+  const button=el('button',t('inspect'));button.type='button';button.setAttribute('aria-label',t('inspectLate',row.id));button.addEventListener('click',()=>inspectRobot(row.id));cell.append(button);
+  li.append(what,cell);$('late-strip').append(li);
+ }
+ if(!reports.length)$('late-strip').append(el('li',t('noLate'),'empty'));
+}
+function fillRows(id,rows,cells,empty,span){
+ $(id).replaceChildren();
+ for(const row of rows){const tr=el('tr');for(const text of cells(row))tr.append(el('td',text));$(id).append(tr)}
+ if(!rows.length){const tr=el('tr'),td=el('td',empty);td.colSpan=span;tr.append(td);$(id).append(tr)}
+}
+function renderRobotCoverage(gaps,publications){
+ fillRows('robot-coverage',[...gaps].reverse(),g=>[g.scope==='robot'?t('scopeRobot'):t('scopeCollector'),g.label,g.edge_node||'—',g.start,g.open?t('open'):g.end,g.machine_state],t('noGaps'),6);
+ fillRows('outgoing-publications',publications,p=>['#'+p.id,p.attempted_at,p.topic,p.kind,p.reason,p.decision+(p.refusal_reason?' · '+p.refusal_reason:''),p.outcome+(p.confirmed_by_report_id?t('byReport',p.confirmed_by_report_id):'')],t('nothingSent'),7);
+}
+function robotQuality(metrics){const labels=[...new Set(metrics.map(m=>m.quality_label))];return labels.length?labels.map(l=>t('qualityIs',l)).join(', '):t('noMetrics')}
+function renderRobot(reports){
+ $('robot-reports').replaceChildren();
+ for(const row of reports){
+  const tr=el('tr'),metrics=row.metrics.map(m=>(m.name??'(alias '+m.alias+')')+'='+JSON.stringify(m.value)+(m.is_historical?t('historical'):'')).join(', ');
+  for(const text of ['#'+row.id,row.received_at,row.message_type||t('unrecognized'),row.topic,metrics||'—',robotQuality(row.metrics),row.publisher_asserted_time?t('publisherAsserted',row.publisher_asserted_time):t('notProvided'),row.decode_status+' · '+row.birth_status])tr.append(el('td',text));
+  const cell=el('td'),button=el('button',t('inspect'));button.type='button';button.addEventListener('click',()=>inspectRobot(row.id));cell.append(button);tr.append(cell);$('robot-reports').append(tr)
+ }
+ if(!reports.length){const tr=el('tr'),td=el('td',t('noRobot'));td.colSpan=9;tr.append(td);$('robot-reports').append(tr)}
+}
+async function inspectRobot(id){
+ $('robot-evidence').open=true;$('robot-inspection').hidden=false;$('robot-inspection-title').textContent=t('robotInsp',id);$('robot-inspection-data').textContent=t('loadingRobot');
+ try{const response=await fetch('/api/robot-reports/'+id,{cache:'no-store'});if(!response.ok)throw new Error(t('robotUnavailable'));$('robot-inspection-data').textContent=JSON.stringify(await response.json(),null,2)}
+ catch(error){$('robot-inspection-data').textContent=error.message}
+}
+async function loadCombined(params){
+ const query=new URLSearchParams();for(const key of ['start','end'])if(params.has(key))query.set(key,params.get(key));
+ const asked=wording;
+ try{const response=await fetch(worded('/api/timeline',query),{cache:'no-store'});if(!response.ok)throw new Error();const timeline=await response.json();if(asked!==wording)return;timelineFailed=false;renderCombined(timeline)}
+ catch{if(asked!==wording)return;timelineFailed=true;shownTimeline=null;$('combined-timeline').replaceChildren(el('li',t('combinedUnavailable'),'empty'))}
+}
+function renderCombined(timeline){
+ shownTimeline=timeline;
+ const w=timeline.window;
+ $('combined-window').textContent=t('combinedWindow',w.start||w.end?(w.start||t('earliest'))+' → '+(w.end||t('latest')):t('latestEach'),w.limit,timeline.nearby_seconds);
+ $('combined-truncation').hidden=!timeline.truncated;$('combined-timeline').replaceChildren();
+ for(const entry of timeline.entries){
+  const robot=entry.source_kind==='sparkplug',li=el('li',undefined,robot?'robot':'conveyor'),what=el('div',undefined,'what'),cell=el('div');
+  li.append(el('div',t('receivedEntry',entry.received_at),'when'));
+  what.append(el('span',entry.source_label,'tag source-label'),el('div',entry.source+' · '+entry.endpoint+(entry.message_type?' · '+entry.message_type:''),'meta'),el('strong',entry.summary));
+  const own=robot?[t('payloadTime',entry.own_times.publisher_asserted_time)]
+   :[t('sourceTime')+(entry.own_times.source_timestamp||t('notProvided')),t('serverTime')+(entry.own_times.server_timestamp||t('notProvided'))];
+  for(const text of own)what.append(el('div',text,'meta'));
+  what.lastChild.title=entry.time_semantics;
+  if(entry.caveat)what.append(el('div',entry.caveat,'caveat'));
+  const button=el('button',t('inspect'));button.type='button';button.setAttribute('aria-label',t('inspectEntry',entry.source_label,entry.id));button.addEventListener('click',()=>robot?inspectRobot(entry.id):inspect(entry.id));cell.append(button);
+  li.append(what,cell);$('combined-timeline').append(li);
+ }
+ if(!timeline.entries.length)$('combined-timeline').append(el('li',t('noEntries'),'empty'));
+}
+async function inspect(id){
+ $('raw-evidence').open=true;$('inspection').hidden=false;$('inspection-title').textContent=t('sourceObs',id);$('inspection-data').textContent=t('loadingSource');
+ try{const response=await fetch('/api/observations/'+id,{cache:'no-store'});if(!response.ok)throw new Error(t('sourceUnavailable'));const data=await response.json();$('inspection-data').textContent=JSON.stringify(data,null,2)}
+ catch(error){$('inspection-data').textContent=error.message}
+}
+async function refresh(latest=false,initialParams=null){
+ $('refresh').disabled=true;$('latest-window').disabled=true;$('error').textContent='';
+ try{const params=new URLSearchParams();if(initialParams){for(const key of ['start','end','limit'])if(initialParams.has(key))params.set(key,initialParams.get(key))}else if(!latest){if($('start').value)params.set('start',fromInput($('start').value));if($('end').value)params.set('end',fromInput($('end').value))}
+ const asked=wording;
+ const response=await fetch(worded('/api/evidence',params),{cache:'no-store'});if(!response.ok)throw new Error(t('evidenceUnavailable'));const data=await response.json();shownParams=params;$('inspection').hidden=true;render(data);if(asked!==wording)reword();else await loadCombined(params)}
+ catch(error){$('error').textContent=error.message+t('notRefreshed');unavailableLive()}
+ finally{$('refresh').disabled=false;$('latest-window').disabled=false}
+}
+// The same window in another language: the server's words read again (#104); the live assessment follows on its
+// next poll, the inspection panels stay open.
+async function reword(){
+ const asked=wording;
+ try{const response=await fetch(worded('/api/evidence',shownParams),{cache:'no-store'});if(!response.ok)throw new Error();const data=await response.json();if(asked!==wording)return;render(data,true);renderLive(data.live)}
+ catch{/* the shown evidence stays, redrawn in the page's words; the next refresh asks again */}
+ await loadCombined(shownParams);
+}
+// A language switch redraws at once what the script drew, then reads the server's words in the new language.
+E.onLanguage(()=>{
+ wording++;
+ if(shownData)render(shownData,true);
+ if(shownTimeline)renderCombined(shownTimeline);else if(timelineFailed)$('combined-timeline').replaceChildren(el('li',t('combinedUnavailable'),'empty'));
+ if(liveSnapshot)renderLive(liveSnapshot,false);else if(liveFailed)unavailableLive();
+ if(shownData)reword();
+});
+$('window-form').addEventListener('submit',event=>{event.preventDefault();refresh()});$('latest-window').addEventListener('click',()=>refresh(true));
+const selectedParams=new URLSearchParams(location.search);
+refresh(false,selectedParams).then(()=>{const id=selectedParams.get('observation');if(id&&/^\d+$/.test(id))inspect(id)});
+setInterval(refreshLive,2000);setInterval(()=>{if(liveSnapshot)renderLive(liveSnapshot,false)},1000);
+</script>
+</body>
+</html>

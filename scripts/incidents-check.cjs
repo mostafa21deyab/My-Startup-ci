@@ -1,0 +1,87 @@
+// Browser seam for a running real fault simulator + collector and a fresh workflow DB.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const {chromium} = require(process.env.EMBODIQ_PLAYWRIGHT_MODULE || 'playwright');
+(async () => {
+  const base = process.env.EMBODIQ_DASHBOARD_URL;
+  assert(base, 'Set EMBODIQ_DASHBOARD_URL to a test-owned live fault dashboard');
+  const output = process.env.EMBODIQ_QA_OUTPUT || 'data/qa/incidents';
+  fs.mkdirSync(output,{recursive:true});
+  const browser = await chromium.launch({headless:true});
+  const page = await browser.newPage({viewport:{width:1440,height:1000}});
+  const errors = [];
+  page.on('pageerror',error => errors.push(error.message));
+  try {
+    await page.goto(base);
+    await page.getByRole('heading',{name:'Team incidents',exact:true}).waitFor();
+    await page.getByRole('textbox',{name:'Local actor label'}).fill('Operator Ada');
+    await page.getByRole('button',{name:'Sync reports',exact:true}).click();
+    let workflow;
+    for (let attempt=0;attempt<16;attempt++) {
+      workflow = await (await page.request.get(base+'/api/incidents')).json();
+      if (workflow.notifications.length >= 2) break;
+      await page.waitForTimeout(1000);
+      await page.getByRole('button',{name:'Sync reports',exact:true}).click();
+    }
+    assert(workflow.notifications.length >= 2,'New monitored episode should notify both configured stakeholders');
+    const notification = workflow.notifications[0];
+    await page.getByRole('link',{name:/^Notifications/}).click();
+    await page.getByRole('heading',{name:'Notifications',exact:true}).waitFor();
+    assert(await page.getByText('Demo operators',{exact:false}).first().isVisible());
+    await page.screenshot({path:output+'/notifications.png',fullPage:true});
+    await page.getByRole('link',{name:notification.title,exact:true}).first().click();
+    await page.getByRole('button',{name:'Save team response'}).waitFor();
+    assert(new URL(page.url()).searchParams.get('event')===notification.incident_id);
+    assert(await page.getByRole('heading',{name:'Demo conveyor response',exact:true}).isVisible());
+    await page.locator('[data-reference]').first().click();
+    await page.waitForFunction(()=>document.querySelector('#evidence-json')?.textContent.includes('decoded_datavalue'));
+    assert((await page.locator('#evidence-json').innerText()).includes('source_timestamp'));
+    await page.getByRole('button',{name:'Close evidence inspection'}).click();
+    const peer = await browser.newPage({viewport:{width:1440,height:1000}});
+    peer.on('pageerror',error=>errors.push(error.message));
+    await peer.goto(page.url());
+    await peer.getByRole('button',{name:'Save team response'}).waitFor();
+    await peer.getByRole('textbox',{name:'Local actor label'}).fill('Technician Bo');
+    await page.getByRole('combobox',{name:'Team incident status'}).selectOption('acknowledged');
+    await page.getByRole('button',{name:'Save team response'}).click();
+    await page.waitForFunction(()=>document.querySelector('.identity')?.textContent.includes('acknowledged'));
+    await peer.getByRole('combobox',{name:'Team incident status'}).selectOption('resolved');
+    await peer.getByRole('textbox',{name:'Resolution outcome note'}).fill('Team verified the fictional response');
+    await peer.getByRole('button',{name:'Save team response'}).click();
+    await peer.getByRole('alert').filter({hasText:'Incident changed'}).waitFor();
+    await peer.getByRole('button',{name:'Refresh',exact:false}).click();
+    await peer.waitForFunction(()=>document.querySelector('.identity')?.textContent.includes('acknowledged'));
+    await peer.getByRole('combobox',{name:'Team incident status'}).selectOption('resolved');
+    await peer.getByRole('textbox',{name:'Resolution outcome note'}).fill('Team verified the fictional response');
+    await peer.getByRole('button',{name:'Save team response'}).click();
+    await peer.waitForFunction(()=>document.querySelector('.identity')?.textContent.includes('resolved'));
+    const selected = peer.url();
+    await peer.reload();
+    await peer.getByRole('button',{name:'Save team response'}).waitFor();
+    assert.equal(peer.url(),selected);
+    assert.equal(await peer.getByRole('textbox',{name:'Resolution outcome note'}).inputValue(),'Team verified the fictional response');
+    assert(await peer.getByText('Operator Ada',{exact:false}).first().isVisible());
+    await peer.screenshot({path:output+'/desktop.png',fullPage:true});
+    await peer.getByRole('link',{name:/^Notifications/}).click();
+    await peer.getByRole('button',{name:'Mark read',exact:true}).first().click();
+    await peer.getByText('Read by Technician Bo',{exact:true}).first().waitFor();
+    await peer.reload();
+    await peer.getByText('Read by Technician Bo',{exact:true}).first().waitFor();
+    await peer.goto(selected);
+    await peer.getByRole('button',{name:'Save team response'}).waitFor();
+    const search = peer.getByRole('searchbox',{name:'Search incidents'});
+    await search.fill('no-such-source');
+    await peer.getByText('No matching team incidents.',{exact:true}).waitFor();
+    await search.fill('');
+    await peer.locator('.event').first().focus();
+    await peer.keyboard.press('End');
+    await peer.getByRole('button',{name:'Save team response'}).waitFor();
+    await peer.setViewportSize({width:390,height:844});
+    assert(await peer.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Mobile page overflows');
+    await peer.screenshot({path:output+'/mobile.png',fullPage:true});
+    await peer.close();
+    assert.deepEqual(errors,[]);
+    console.log(JSON.stringify({outcome:'passed',browser:browser.version(),incident:notification.incident_id,
+      checks:['real facts-first notification','multiple recipients','notification deep link','verified decoded evidence','actor acknowledgement','visible two-page conflict','explicit noted resolution','reload persistence','notification read persistence','search','keyboard selection','mobile width','no JS errors'],screenshots:['notifications.png','desktop.png','mobile.png'].map(file=>output+'/'+file)},null,2));
+  } finally {await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

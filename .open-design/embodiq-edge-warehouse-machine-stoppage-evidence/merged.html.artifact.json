@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "kind": "html",
+  "title": "Embodiq Live + Investigate (B with A's bands)",
+  "entry": ".open-design/embodiq-edge-warehouse-machine-stoppage-evidence/merged.html",
+  "renderer": "html",
+  "status": "complete",
+  "exports": [
+    "html",
+    "standalone",
+    "site",
+    "png",
+    "jpeg",
+    "pdf"
+  ],
+  "createdAt": "2026-11-18T21:02:07.506Z",
+  "updatedAt": "2026-11-18T21:02:07.506Z",
+  "sourceSkillId": "od:prototype:dashboard",
+  "explorationId": "embodiq-edge-warehouse-machine-stoppage-evidence"
+}
