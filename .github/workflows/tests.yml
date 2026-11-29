@@ -1,0 +1,60 @@
+name: Python tests
+
+# One run per commit: PR branches run on pull_request only; main runs on push.
+# (Was [push, pull_request]: every push to a PR branch ran twice, ~40 % of Nov 2026 minutes.)
+# workflow_dispatch: start a run by hand (gh workflow run tests.yml --ref <branch>).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# CI tests on 3.12; .python-version pins 3.10.20 for local work only.
+env:
+  UV_PYTHON: '3.12'
+
+jobs:
+  # Instant checks (ruff pyflakes rules, node --check); the suite waits for them.
+  quick-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - run: python -m pip install uv==0.12.4
+      - run: scripts/quick-check.sh
+  test:
+    needs: quick-check
+    # ubuntu-latest moved to 26.04 (Nov 2026); its mosquitto cannot open a config under /tmp, failing every broker test.
+    runs-on: ubuntu-24.04
+    # The suite takes ~9-24 min on the runner (#54 onwards), 31-49 min since the physics demo tests (P48, P79);
+    # --durations shows where the time goes.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      # Robot tests need a real Mosquitto broker; fail (never skip) if it is missing.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mosquitto
+      - run: command -v mosquitto && (mosquitto -h | head -n 1 || true)
+      # The served-browser check of the evidence page needs Playwright + Chromium; required here (fails, never skips).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - run: npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright@1.64.1
+      - run: '"$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium'
+      - run: python -m pip install uv==0.12.4
+      - run: uv sync --locked --group dev
+      - run: uv run python -m pytest -q --durations=25
+        env:
+          EMBODIQ_REQUIRE_BROWSER: '1'
+          EMBODIQ_PLAYWRIGHT_MODULE: ${{ runner.temp }}/browser/node_modules/playwright

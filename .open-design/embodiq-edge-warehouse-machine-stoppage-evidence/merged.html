@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Embodiq Edge · Live + Investigate</title>
+<style>
+:root{
+  --bg:#dfe1e4; --panel:#eff0f2; --panel-2:#f7f7f8; --line:#c4c7cc; --line-2:#a9adb3;
+  --ink:#1b1f24; --ink-2:#454b53; --ink-3:#5d636b;
+  --run:#5c8a68; --run-soft:#dbe6dd;
+  --stop:#a87a22; --stop-soft:#f1e6cf;
+  --fault:#c4161c; --fault-soft:#f8dcdc;
+  --silent:#1d2126;
+  --gapline:#8a9098; --gapbg:#dcdee1;
+  --focus:#1f5fbf;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --sans:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 var(--sans);font-variant-numeric:tabular-nums;overflow-x:hidden}
+button{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+[hidden]{display:none!important}
+.mono{font-family:var(--mono)}
+.muted{color:var(--ink-3);font-size:14px}
+
+/* top bar */
+.top{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;min-height:56px;padding:6px 20px;background:#2a2e34;color:#eef0f2}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;letter-spacing:.01em}
+.brand svg{flex:none}
+.nav{display:flex;gap:2px;margin-left:8px}
+.nav a{color:#c9ccd1;text-decoration:none;padding:8px 12px;border-radius:4px;font-size:15px;min-height:36px;display:inline-flex;align-items:center}
+.nav a:hover{color:#fff;background:#383d44}
+.nav a[aria-current]{background:#41464e;color:#fff;font-weight:600}
+.top .meta{margin-left:auto;display:flex;flex-wrap:wrap;min-width:0;max-width:100%;gap:6px 14px;align-items:center;font-size:14px;color:#c9ccd1}
+.pill{border:1px solid #6b7079;border-radius:999px;padding:3px 10px;color:#eef0f2;white-space:nowrap}
+.ro{border-color:#8a8f97}
+
+/* collector outage band: fine cross-hatch, no outline */
+.outage{display:flex;align-items:center;gap:16px;padding:0 20px 0 0;min-height:46px;background:#3a3f47;color:#fff;border-bottom:3px solid #1b1f24}
+.outage .xh{align-self:stretch;width:64px;flex:none;background:
+  repeating-linear-gradient(45deg,transparent 0 5px,#9aa0a8 5px 6px),
+  repeating-linear-gradient(-45deg,transparent 0 5px,#9aa0a8 5px 6px),#3a3f47}
+.outage strong{font-size:16px}
+.outage .o-sub{color:#d5d8dc;font-size:14px}
+.outage a{margin-left:auto;color:#fff;font-size:14px;font-weight:600;text-underline-offset:3px;white-space:nowrap;padding:6px 0}
+
+/* views */
+.board{padding:18px 20px 40px;max-width:1600px;margin:0 auto}
+.drill{padding:16px 20px 40px;max-width:1600px;margin:0 auto}
+
+.h-row{display:flex;align-items:baseline;gap:12px;margin:0 0 10px;flex-wrap:wrap}
+h1{font-size:22px;margin:0;font-weight:700}
+h2{font-size:17px;margin:0;font-weight:700}
+
+/* filter cards */
+.cards{display:grid;gap:8px;margin-bottom:8px}
+.cards.state{grid-template-columns:repeat(4,1fr)}
+.cards.rep{grid-template-columns:repeat(3,1fr) 1.333fr}
+.row-l{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin:12px 0 6px}
+.card{display:grid;grid-template-columns:28px 1fr;grid-template-rows:auto auto;column-gap:10px;align-items:center;text-align:left;
+  background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px 12px;cursor:pointer;min-height:68px}
+.card:hover{border-color:var(--ink-2)}
+.card[aria-pressed="true"]{border:2px solid var(--ink);padding:9px 11px;background:#fff}
+.card .sw{grid-row:1/3;width:28px;height:44px;border-radius:3px}
+.card .n{font-size:28px;font-weight:700;line-height:1}
+.card .w{font-size:15px;font-weight:600}
+.card .w small{display:block;font-weight:400;color:var(--ink-3);font-size:14px}
+.card.fault .n{color:var(--fault)}
+.card.note{cursor:default;grid-template-columns:1fr;background:transparent;border-style:dashed}
+.card.note p{margin:0;font-size:14px;color:var(--ink-2)}
+
+/* swatches: colour + pattern + word */
+.sw{position:relative;display:inline-block;flex:none}
+.sw-run{background:var(--run)}
+.sw-stop{background:repeating-linear-gradient(0deg,var(--stop) 0 3px,var(--stop-soft) 3px 6px);box-shadow:inset 0 0 0 1.5px var(--stop)}
+.sw-fault{background:var(--fault)}
+.sw-silent{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px);box-shadow:inset 0 0 0 2px var(--silent)}
+.sw-quiet{background:var(--run-soft);box-shadow:inset 0 0 0 2px var(--run)}
+.sw-rep{background:var(--run)}
+.sw-gap{background:repeating-linear-gradient(45deg,var(--gapline) 0 1px,transparent 1px 5px),repeating-linear-gradient(-45deg,var(--gapline) 0 1px,transparent 1px 5px),var(--gapbg)}
+.bang{position:absolute;inset:0;display:grid;place-items:center;color:#fff;font-weight:900;font-size:15px;line-height:1}
+
+/* last heard */
+.lastheard{margin:14px 0 16px;background:#fff;border:2px solid var(--silent);border-radius:6px}
+.lastheard h2{font-size:15px;padding:8px 12px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}
+.lastheard h2 .sw{width:18px;height:18px;border-radius:2px}
+.scroll-x{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:7px 12px;font-size:14px;border-bottom:1px solid #e3e5e8;white-space:nowrap}
+th{font-weight:600;color:var(--ink-3);font-size:13px}
+tr:last-child td{border-bottom:0}
+.stale{display:inline-block;border:1px dashed var(--ink-2);border-radius:3px;padding:0 6px;font-size:13px;color:var(--ink-2)}
+.linkbtn{background:none;border:0;padding:4px 0;font-weight:700;text-decoration:underline;text-underline-offset:3px;cursor:pointer;min-height:24px}
+
+/* strip legend */
+.strip-key{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:0 0 12px;font-size:14px;color:var(--ink-2)}
+.strip-key span{display:inline-flex;gap:6px;align-items:center}
+.strip-key i{display:inline-block;width:20px;height:12px;border-radius:2px}
+.strip-key .hol{width:12px;height:12px;border:2px solid var(--ink);border-radius:50%;background:#fff}
+
+/* area columns */
+.areas{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.area{min-width:0}
+.area-h{border-bottom:2px solid var(--ink);margin-bottom:6px;padding-bottom:6px;display:grid;grid-template-columns:1fr auto;row-gap:2px}
+.area-h h3{margin:0;font-size:16px}
+.area-n{font-size:14px;color:var(--ink-3)}
+.area-sum{grid-column:1/3;margin:0;font-size:14px;color:var(--ink-2);display:flex;gap:6px;align-items:flex-start}
+.sum-mark{width:10px;height:10px;margin-top:5px;border-radius:2px;flex:none}
+.line-h{font-size:13px;color:var(--ink-3);margin:8px 0 3px;font-weight:600}
+.tile{display:flex;margin:0 0 3px;background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden;min-height:30px;transition:opacity .15s}
+.tile:hover{border-color:var(--ink-2)}
+.tile>.sw{width:8px;align-self:stretch}
+.tile.two>.sw{width:22px}
+.t-col{flex:1;min-width:0;display:flex;flex-direction:column}
+.t-body{display:flex;flex-direction:column;padding:4px 8px;min-width:0;width:100%;text-align:left;background:none;border:0;cursor:pointer;min-height:28px}
+.t-name{font-weight:650;font-size:14px;overflow-wrap:anywhere}
+.t-main{font-size:14px;overflow-wrap:anywhere}
+.tile:not(.two) .t-main{color:var(--ink-3)}
+.t-sub{font-size:13px;color:var(--ink-3);overflow-wrap:anywhere}
+.tile.t-fault{background:var(--fault-soft);border-color:var(--fault)}
+.tile.t-fault .t-main{color:#8f0d12;font-weight:650}
+.tile.t-stop{background:#f6efe0}
+.tile.t-stop .t-main{color:#6e4f12;font-weight:600}
+.tile.t-silent{border:2.5px solid var(--silent);background:repeating-linear-gradient(45deg,#fff 0 9px,#e6e7e9 9px 12px)}
+.tile.t-silent .t-main{font-weight:650}
+.tile.is-selected{outline:3px solid var(--ink);outline-offset:1px}
+.board[data-f] .tile{opacity:.35}
+.board[data-f="Running"] .tile[data-state="Running"],
+.board[data-f="Stopped"] .tile[data-state="Stopped"],
+.board[data-f="Faulted"] .tile[data-state="Faulted"],
+.board[data-f="Unknown"] .tile[data-state="Unknown"],
+.board[data-f="Reporting"] .tile[data-rep="Reporting"],
+.board[data-f="Quiet"] .tile[data-rep="Quiet"],
+.board[data-f="Silent"] .tile[data-rep="Silent"]{opacity:1}
+.filt-state{font-size:14px;color:var(--ink-2);min-height:20px;margin:4px 0 10px}
+
+/* 15-min state strips (from A): minimum mark width 4px */
+.mini,.band15{position:relative;background:#fff;box-shadow:inset 0 0 0 1px var(--line)}
+.mini{height:14px;margin:1px 8px 7px}
+.band15{height:30px}
+.seg{position:absolute;top:0;bottom:0;left:min(calc(var(--l)*1%),calc(100% - 4px));width:max(4px,calc(var(--w)*1%))}
+.s-run{background:var(--run)}
+.s-stop{background:repeating-linear-gradient(0deg,var(--stop) 0 3px,var(--stop-soft) 3px 6px)}
+.s-fault{background:var(--fault);z-index:3}
+.s-silent{background:repeating-linear-gradient(45deg,var(--silent) 0 2.5px,#f4f4f2 2.5px 6px);box-shadow:inset 0 0 0 2px var(--silent);z-index:2}
+.s-gap{background:repeating-linear-gradient(45deg,var(--gapline) 0 1px,transparent 1px 5px),repeating-linear-gradient(-45deg,var(--gapline) 0 1px,transparent 1px 5px),var(--gapbg);z-index:1}
+.hol{position:absolute;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border:2px solid var(--ink);border-radius:50%;background:#fff;left:calc(var(--l)*1%);z-index:4}
+.hit{position:absolute;top:-5px;height:24px;z-index:6;padding:0;border:0;background:transparent;cursor:pointer;border-radius:3px;
+  left:clamp(0px,calc(var(--l)*1% - 10px),calc(100% - 24px));width:min(100%,max(24px,calc(var(--w)*1% + 20px)))}
+.band15 .hit{top:-3px;height:36px}
+.hit:hover{box-shadow:0 0 0 2px var(--ink-2)}
+.hit[aria-current="true"]{box-shadow:0 0 0 3px var(--ink)}
+.b-axis{position:relative;height:20px;margin-top:3px}
+.b-axis span{position:absolute;transform:translateX(-50%);font:500 13px var(--mono);color:var(--ink-3);white-space:nowrap}
+.b-axis span:first-child{transform:none}
+.b-axis span:last-child{transform:translateX(-100%)}
+
+/* states section */
+.states{margin-top:30px;border-top:1px solid var(--line-2);padding-top:14px}
+.states>p{margin:4px 0 10px;font-size:14px;color:var(--ink-3)}
+.st-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
+.st-card{background:var(--panel-2);border:1px solid var(--line);border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.st-tag{font-size:13px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-3)}
+.st-card h3{margin:0;font-size:15px}
+.st-card p{margin:0;font-size:14px;color:var(--ink-2)}
+.st-card .btn{align-self:flex-start;margin-top:4px}
+.st-card.err{border-left:4px solid var(--ink)}
+.zero{display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:#fff;align-self:flex-start}
+.zero .sw{width:16px;height:28px;border-radius:2px}
+.zero b{font-size:22px}
+.sk{height:12px;border-radius:3px;background:linear-gradient(90deg,#e1e3e6 0,#eef0f2 50%,#e1e3e6 100%);background-size:200% 100%;animation:sh 1.4s linear infinite}
+@keyframes sh{from{background-position:200% 0}to{background-position:0 0}}
+
+/* drill-in */
+.d-top{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:10px}
+.crumb{font-size:14px;color:var(--ink-3);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.d-title{display:flex;gap:12px;align-items:center;margin-bottom:12px}
+.d-title .sw{width:36px;height:36px;border-radius:4px}
+.d-title h2{font-size:20px;outline-offset:4px}
+.d-state{font-size:16px;font-weight:700}
+.ds-Faulted{color:#8f0d12}.ds-Stopped{color:#6e4f12}.ds-Unknown,.ds-Running{color:var(--ink)}
+.d-band{background:var(--panel-2);border:1px solid var(--line);border-radius:6px;padding:10px 14px 8px;margin-bottom:14px}
+.d-grid{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:18px;align-items:start}
+.d-main{min-width:0}
+.d-side{min-width:0;display:flex;flex-direction:column;gap:12px}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin:0;padding:10px 12px;background:#fff;border:1px solid var(--line);border-radius:6px}
+.facts dt{font-size:14px;color:var(--ink-3)}
+.facts dd{margin:0;font-size:14px;overflow-wrap:anywhere}
+.sec-h{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;margin:14px 0 6px}
+.sec-h h3{margin:0;font-size:15px}
+.tabs{display:flex;gap:4px;border-bottom:2px solid var(--line-2);margin-top:4px}
+.tab{min-height:40px;padding:0 14px;border:0;background:none;font-weight:600;border-bottom:3px solid transparent;margin-bottom:-2px;cursor:pointer;color:var(--ink-2)}
+.tab:hover{color:var(--ink)}
+.tab[aria-selected="true"]{border-bottom-color:var(--ink);color:var(--ink)}
+.tl-scroll{overflow-x:auto;background:#fff;border:1px solid var(--line);border-radius:6px}
+.tl-scroll svg{display:block;width:100%;min-width:680px;height:auto}
+svg text{font-family:var(--sans)}
+.ln{font-size:12.5px;font-weight:650;fill:var(--ink)}
+.ls{font-size:11.5px;fill:var(--ink-3)}
+.tick{font-size:11.5px;fill:var(--ink-3)}
+.grid{stroke:#e6e8eb;stroke-width:1}
+.f-run{fill:var(--run)}
+.f-fault{fill:var(--fault)}
+.f-stop{fill:url(#p-stop)}
+.f-silent{fill:url(#p-silent);stroke:var(--silent);stroke-width:2}
+.f-gap{fill:url(#p-coll)}
+.track{fill:#f3f4f5;stroke:#d6d8dc}
+.code0{stroke:#9aa0a8;stroke-width:2}
+.cv{font-size:11.5px;fill:var(--ink-3)}
+.late{fill:#fff;stroke:var(--ink);stroke-width:2.2}
+.gband{fill:#3a3f47}
+.note{font-size:11.5px;fill:var(--ink-2)}
+.notebg{fill:#f3f4f5}
+.cursor{stroke:var(--ink);stroke-width:2;stroke-dasharray:4 3}
+.cursor-s{stroke:var(--ink);stroke-width:2}
+.cwin{fill:rgba(29,32,36,.10)}
+.curl{fill:var(--ink)}
+.curt{font-size:12px;fill:#fff;font-weight:700;font-family:var(--mono)}
+.vt{font-size:11.5px;fill:#fff;font-weight:650}
+.vs{font-size:11.5px;fill:#3a2a08;font-weight:700;stroke:#f6efe0;stroke-width:3;paint-order:stroke}
+.vf{font-size:12px;fill:#8f0d12;font-weight:700}
+.vk{font-size:12px;fill:var(--ink);font-weight:700}
+.future{fill:#f1f2f3}
+.futl{font-size:11.5px;fill:var(--ink-3)}
+.axis{stroke:var(--line-2);stroke-width:1.5}
+.nbl{stroke:var(--ink-2);stroke-width:1.5;stroke-dasharray:3 3}
+.offl{font-size:12px;font-weight:700;fill:var(--ink);font-family:var(--mono)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:8px 0 0;font-size:13px;color:var(--ink-2)}
+.legend span{display:inline-flex;gap:6px;align-items:center}
+.legend i{display:inline-block;width:18px;height:12px;border-radius:2px}
+.legend .lg-late{border:2px solid var(--ink);border-radius:50%;width:12px;background:#fff}
+
+.close{background:#fff;border:1px solid var(--line);border-radius:6px}
+.close .sec-h{margin:10px 12px 6px}
+.close ol{list-style:none;margin:0;padding:0}
+.close li{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:4px 10px;padding:10px 12px;border-top:1px solid #e3e5e8;align-items:start}
+.close li .sw{width:14px;height:14px;margin-top:3px;border-radius:2px}
+.close .who{font-weight:650;font-size:14px}
+.close .what{font-size:14px;font-family:var(--mono);overflow-wrap:anywhere}
+.close .off{font-size:15px;font-weight:700;font-family:var(--mono);text-align:right}
+.close .rule{grid-column:2/4;font-size:14px;color:var(--ink-2)}
+.close .act{grid-column:2/4}
+.close .none{display:block;padding:10px 12px;border-top:1px solid #e3e5e8;font-size:14px;color:var(--ink-2)}
+
+.trunc{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px;padding:9px 12px;border:1px solid var(--line-2);border-left:4px solid var(--ink-2);background:#fff;border-radius:4px;font-size:14px}
+.btn{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border:1px solid var(--ink-2);border-radius:4px;background:#fff;font-weight:600;font-size:14px;cursor:pointer;text-decoration:none;color:var(--ink)}
+.btn:hover{background:#eceef0}
+.btn.sm{min-height:30px;font-size:14px}
+.raw{background:#fff;border:1px solid var(--line);border-radius:6px;overflow:auto;margin-top:10px}
+.raw td.mono{font-size:13px}
+.raw tr.cur td{background:#eef0f2;font-weight:600}
+.raw tr.latr td{background:repeating-linear-gradient(45deg,rgba(138,144,152,.13) 0 4px,transparent 4px 8px)}
+.raw tr.gaprow td{background:repeating-linear-gradient(45deg,var(--gapline) 0 1px,transparent 1px 5px),repeating-linear-gradient(-45deg,var(--gapline) 0 1px,transparent 1px 5px),var(--gapbg);font-weight:600;color:var(--ink)}
+.raw tr.gaprow td span{background:var(--gapbg);padding:1px 6px}
+.late-tag{display:inline-flex;align-items:center;gap:6px;font-weight:600}
+.late-tag::before{content:"";width:9px;height:9px;border:2px solid var(--ink);border-radius:50%}
+.empty-box{background:#fff;border:1px solid var(--line);border-radius:6px;padding:18px 16px;margin-top:10px}
+.empty-box h4{margin:0 0 4px;font-size:15px}
+.empty-box p{margin:0 0 8px;font-size:14px;color:var(--ink-2)}
+.foot{margin-top:14px;font-size:13px;color:var(--ink-3)}
+
+@media (max-width:1180px){
+  .areas{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .d-grid{grid-template-columns:1fr}
+}
+@media (max-width:640px){
+  .cards.state{grid-template-columns:1fr 1fr}
+  .cards.rep{grid-template-columns:1fr 1fr}
+  .cards.rep .note{grid-column:1/-1}
+  .areas{grid-template-columns:1fr}
+  .top{padding:6px 16px;gap:4px 12px}
+  .nav{order:3;width:100%;margin-left:-12px}
+  .top .meta .pill:not(.ro),.tz{display:none}
+  .outage{flex-wrap:wrap;padding:8px 16px;gap:4px 12px}
+  .outage .xh{display:none}
+  .outage a{margin-left:0}
+  .board,.drill{padding-left:16px;padding-right:16px}
+  .lastheard th,.lastheard td{padding:7px 8px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
+  <pattern id="p-silent" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#f4f4f2"/><rect width="3.2" height="8" fill="#1d2126"/></pattern>
+  <pattern id="p-coll" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="#dcdee1"/><path d="M0 0L6 6M6 0L0 6" stroke="#8a9098" stroke-width="1"/></pattern>
+  <pattern id="p-stop" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="#f1e6cf"/><rect width="6" height="3" fill="#a87a22"/></pattern>
+</defs></svg>
+
+<header class="top" data-od-id="topbar">
+  <div class="brand"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="1" y="1" width="20" height="20" rx="4" fill="none" stroke="#eef0f2" stroke-width="2"/><path d="M5 15h3l2-8 2 8h5" fill="none" stroke="#eef0f2" stroke-width="2"/></svg>Embodiq Edge</div>
+  <nav class="nav" aria-label="Main">
+    <a href="#live" data-nav="live" aria-current="page">Live</a><a href="#investigate" data-nav="investigate">Investigate</a><a href="#raw" data-nav="raw">Raw reports</a>
+  </nav>
+  <div class="meta">
+    <span class="pill">Site: DC-North · fleet simulated</span>
+    <span class="pill ro">Read-only</span>
+    <span><span class="mono">14:06:40</span><span class="tz"> · times in UTC+01:00</span></span>
+  </div>
+</header>
+
+<div class="outage" role="status" data-od-id="collector-outage">
+  <span class="xh" aria-hidden="true"></span>
+  <strong>Embodiq not listening 14:02:10–14:04:05</strong>
+  <span class="o-sub">Our collector stopped for 1 m 55 s. No machine's reports were received. 3 late reports from Robot-1 arrived 14:04:07.</span>
+  <a href="#investigate" data-open="Robot-1">See in Investigate</a>
+</div>
+
+<!-- ============ LIVE BOARD ============ -->
+<main class="board" id="view-live" data-od-id="status-board">
+  <div class="h-row"><h1 id="live-h" tabindex="-1">Live</h1><span class="muted"><span id="total">50</span> simulated machines · 4 areas · updated 14:06:40</span></div>
+
+  <div class="row-l" id="rl-state">Reported state · what the machine says</div>
+  <div class="cards state" role="group" aria-labelledby="rl-state" data-od-id="cards-reported-state">
+    <button type="button" class="card fault" data-f="Faulted" aria-pressed="false"><span class="sw sw-fault" aria-hidden="true"><span class="bang">!</span></span><span class="n">3</span><span class="w">Faulted<small>active fault code</small></span></button>
+    <button type="button" class="card" data-f="Stopped" aria-pressed="false"><span class="sw sw-stop" aria-hidden="true"></span><span class="n">4</span><span class="w">Stopped<small>says not moving</small></span></button>
+    <button type="button" class="card" data-f="Running" aria-pressed="false"><span class="sw sw-run" aria-hidden="true"></span><span class="n">41</span><span class="w">Running<small>says moving</small></span></button>
+    <button type="button" class="card" data-f="Unknown" aria-pressed="false"><span class="sw sw-silent" aria-hidden="true"></span><span class="n">2</span><span class="w">Unknown<small>Silent, so stale</small></span></button>
+  </div>
+  <div class="row-l" id="rl-rep">Reporting status · are we hearing it</div>
+  <div class="cards rep" role="group" aria-labelledby="rl-rep" data-od-id="cards-reporting-status">
+    <button type="button" class="card" data-f="Silent" aria-pressed="false"><span class="sw sw-silent" aria-hidden="true"></span><span class="n">2</span><span class="w">Silent<small>reports not reaching us</small></span></button>
+    <button type="button" class="card" data-f="Quiet" aria-pressed="false"><span class="sw sw-quiet" aria-hidden="true"></span><span class="n">7</span><span class="w">Quiet<small>connected, no changes</small></span></button>
+    <button type="button" class="card" data-f="Reporting" aria-pressed="false"><span class="sw sw-rep" aria-hidden="true"></span><span class="n">41</span><span class="w">Reporting<small>changes arriving</small></span></button>
+    <div class="card note"><p>Counts are filters. Click one to dim the rest. Board order never changes: area, then line.</p></div>
+  </div>
+  <p class="filt-state" id="filt" aria-live="polite">Showing all 50 machines.</p>
+
+  <section class="lastheard" aria-labelledby="lh-h" data-od-id="last-heard">
+    <h2 id="lh-h"><span class="sw sw-silent" aria-hidden="true"></span>Last heard · 2 Silent machines</h2>
+    <div class="scroll-x">
+    <table>
+      <thead><tr><th scope="col">Machine</th><th scope="col">Area</th><th scope="col">Last heard</th><th scope="col">Last reported state</th><th scope="col">Value</th></tr></thead>
+      <tbody>
+        <tr><td><button type="button" class="linkbtn" data-open="Induct-2">Induct-2</button></td><td>Sortation · Loop 1</td><td class="mono">14:06:11.0</td><td>Stopped</td><td><span class="stale">stale</span></td></tr>
+        <tr><td><button type="button" class="linkbtn" data-open="IB-Scan-2">IB-Scan-2</button></td><td>Inbound · Line A</td><td class="mono">14:05:58.4</td><td>Running</td><td><span class="stale">stale</span></td></tr>
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  <div class="strip-key" aria-label="Strip legend">
+    <span><b>Strips:</b> last 15 min, 13:51:40–14:06:40, on tiles not Running. Click a mark to investigate it.</span>
+    <span><i class="sw-run"></i>Running</span>
+    <span><i class="sw-stop"></i>Stopped · stripes</span>
+    <span><i class="sw-fault"></i>Faulted · solid</span>
+    <span><i class="sw-silent"></i>Silent · bold hatch, outlined</span>
+    <span><i class="sw-gap"></i>Embodiq not listening · fine cross-hatch</span>
+  </div>
+
+  <div class="areas" id="areas" data-od-id="area-columns"></div>
+
+  <section class="states" aria-labelledby="st-h" data-od-id="states">
+    <h2 id="st-h">States</h2>
+    <p>How each surface looks when it has nothing, is waiting, or Embodiq is not ready.</p>
+    <div class="st-grid">
+      <div class="st-card" data-od-state="empty">
+        <span class="st-tag">Filter · zero matches</span>
+        <div class="zero"><span class="sw sw-stop" aria-hidden="true"></span><b>0</b> Stopped</div>
+        <h3>No machines are Stopped right now</h3>
+        <p>0 of 50. Tiles stay in place, all dimmed. Nothing is hidden.</p>
+        <button type="button" class="btn sm" data-clear>Show all 50 machines</button>
+      </div>
+      <div class="st-card" data-od-state="empty">
+        <span class="st-tag">Investigate · nothing selected</span>
+        <h3>Nothing selected yet</h3>
+        <p>Choose a tile, or a mark on its strip. You see one change with ±10 min around it.</p>
+        <button type="button" class="btn sm" data-go="live">Back to board</button>
+      </div>
+      <div class="st-card" data-od-state="empty">
+        <span class="st-tag">Investigate · no data</span>
+        <h3>No reports in this window</h3>
+        <p><span class="mono">12:52:40–13:12:40</span> · Conveyor-3. No machine sent a report. Collection was running, so this is not a collection gap.</p>
+        <button type="button" class="btn sm" data-go="live">Choose another change</button>
+      </div>
+      <div class="st-card" data-od-state="loading" role="status">
+        <span class="st-tag">Loading</span>
+        <h3 id="ld-h">Loading reports for 13:56:32–14:16:32…</h3>
+        <div class="sk" style="width:92%"></div><div class="sk" style="width:76%"></div><div class="sk" style="width:84%"></div>
+        <p id="ld-p">Still loading after 15 s? You can cancel and keep the board.</p>
+        <button type="button" class="btn sm" id="ld-b">Cancel loading</button>
+      </div>
+      <div class="st-card err" data-od-state="error" role="status">
+        <span class="st-tag">Embodiq starting up</span>
+        <h3>Embodiq is starting up</h3>
+        <p>The collector is not listening yet, so no machine states are shown. This is not a collection gap.</p>
+        <p class="muted" id="su-p">Next try in 4 s.</p>
+        <button type="button" class="btn sm" id="su-b">Retry now</button>
+      </div>
+    </div>
+  </section>
+  <p class="foot">Fleet of 50 is simulated. Robot-1 and Conveyor-1 run the demo script. Embodiq shows what machines report. It does not establish why.</p>
+</main>
+
+<!-- ============ INVESTIGATE (full view) ============ -->
+<main class="drill" id="view-inv" hidden data-od-id="investigate-drill-in" aria-labelledby="d-h">
+  <div class="d-top">
+    <button type="button" class="btn" data-go="live">Back to board</button>
+    <div class="crumb"><span>Live</span><span aria-hidden="true">/</span><span>Investigate</span><span aria-hidden="true">/</span><span id="d-crumb">Conveyor-1</span></div>
+  </div>
+  <div class="d-title">
+    <span class="sw" id="d-sw" aria-hidden="true"></span>
+    <div><h2 id="d-h" tabindex="-1">Conveyor-1</h2>
+    <div class="d-state" id="d-state"></div></div>
+  </div>
+
+  <section class="d-band" aria-labelledby="b-h" data-od-id="drill-band">
+    <div class="sec-h" style="margin-top:0"><h3 id="b-h">Last 15 min</h3><span class="muted">13:51:40–14:06:40 · click a mark to investigate it</span></div>
+    <div id="d-band"></div>
+    <div class="b-axis" aria-hidden="true"><span style="left:0">13:51:40</span><span style="left:22.2%">13:55</span><span style="left:55.6%">14:00</span><span style="left:88.9%">14:05</span><span style="left:100%">now</span></div>
+  </section>
+
+  <div class="d-grid">
+    <div class="d-main">
+      <div id="d-trunc"></div>
+      <div class="tabs" role="tablist" aria-label="Evidence">
+        <button type="button" role="tab" class="tab" id="tab-tl" aria-controls="p-tl" aria-selected="true">Timeline</button>
+        <button type="button" role="tab" class="tab" id="tab-raw" aria-controls="p-raw" aria-selected="false" tabindex="-1">Raw reports (<span id="raw-n">0</span>)</button>
+      </div>
+      <section role="tabpanel" id="p-tl" aria-labelledby="tab-tl" data-od-id="timeline">
+        <div class="sec-h"><h3>Timeline · ±10 min</h3><span class="muted" id="tl-win">by arrival time</span></div>
+        <div class="tl-scroll" id="tl"></div>
+        <div class="legend" aria-label="Legend">
+          <span><i class="sw-run"></i>Running</span>
+          <span><i class="sw-stop"></i>Stopped</span>
+          <span><i class="sw-fault"></i>Faulted</span>
+          <span><i class="sw-silent"></i>Silent (machine)</span>
+          <span><i class="sw-gap"></i>Embodiq not listening</span>
+          <span><i class="lg-late"></i>Late report · time not verified</span>
+        </div>
+        <div class="sec-h"><h3>±5 s around the cursor</h3><span class="muted" id="zm-win"></span></div>
+        <div class="tl-scroll" id="zoom" data-od-id="zoom-strip"></div>
+      </section>
+      <section role="tabpanel" id="p-raw" aria-labelledby="tab-raw" hidden data-od-id="raw-reports">
+        <div id="raw"></div>
+      </section>
+    </div>
+    <aside class="d-side">
+      <dl class="facts" id="facts" data-od-id="header-facts"></dl>
+      <section class="close" aria-labelledby="c-h" data-od-id="close-in-time">
+        <div class="sec-h"><h3 id="c-h">Close in time · ±5 s</h3><span class="muted" id="c-n"></span></div>
+        <div id="close"></div>
+      </section>
+    </aside>
+  </div>
+  <p class="foot">Facts reported by machines. Embodiq does not establish a cause. Fleet is simulated.</p>
+</main>
+
+<script>
+(function(){
+'use strict';
+function T(s){var p=s.split(':');return (+p[0])*3600+(+p[1])*60+parseFloat(p[2]||0);}
+function pad(n){return (n<10?'0':'')+n;}
+function F(s,dp){var t=Math.round(s*10),h=Math.floor(t/36000),m=Math.floor(t%36000/600),d=t%600;
+  var b=pad(h)+':'+pad(m)+':'+pad(Math.floor(d/10));return dp===0?b:b+'.'+(d%10);}
+function off(d){var r=Math.round(d*10)/10;if(r===0)return '0.0 s';return (r>0?'+':'−')+Math.abs(r).toFixed(1)+' s';}
+function dur(str){var h=/(\d+) h/.exec(str),m=/(\d+) m/.exec(str),s=/(\d+) s/.exec(str);return (h?+h[1]*3600:0)+(m?+m[1]*60:0)+(s?+s[1]:0);}
+
+var NOW=T('14:06:40.0'),GAP=[T('14:02:10.0'),T('14:04:05.0')],B0=NOW-900;
+
+/* ---------- fleet (simulated) ---------- */
+var AREAS=[
+ ['IB','Inbound',[['Line A',['Conveyor-1','Robot-1','Robot-2','Conveyor-2','Depal-1','IB-Scan-2']],['Line B',['Conveyor-3','Dock-Leveller-1','Dock-Leveller-2','Dock-Leveller-3','Scale-1','IB-Scan-1']]]],
+ ['SO','Sortation',[['Loop 1',['Induct-1','Induct-2','Sorter-1','Sorter-2','Sorter-3','Divert-1','Divert-2']],['Loop 2',['Divert-3','Divert-4','Divert-5','Divert-6','Divert-7','Recirc-1','Sort-Scan-1']]]],
+ ['OB','Outbound',[['Lanes 1–6',['Lane-1','Lane-2','Lane-3','Lane-4','Lane-5','Lane-6']],['Spiral + dock',['Spiral-1','Spiral-2','OB-Scan-1','Labeller-1','Labeller-2','Dock-Conv-1']]]],
+ ['PA','Palletising',[['Cell 1',['Palletiser-1','Pal-Robot-1','Wrapper-1','Pal-Conv-1','Pal-Conv-2','Pal-Scan-1']],['Cell 2',['Palletiser-2','Pal-Robot-2','Wrapper-2','Pal-Conv-3','Pal-Conv-4','Stretch-Hood-1']]]]
+];
+var SPEC={
+ 'Conveyor-1':{state:'Faulted',code:42,kind:'simulated conveyor',main:'Faulted 42 · reports not running',sub:'OPC UA · for 8 s'},
+ 'Robot-1':{state:'Faulted',code:17,proto:'Sparkplug B',kind:'simulated robot',main:'Faulted 17 · robot says faulted',sub:'Sparkplug B · for 9 s'},
+ 'Robot-2':{state:'Stopped',proto:'Sparkplug B',kind:'simulated robot',main:'Stopped (robot says idle)',sub:'Sparkplug B · for 2 m 20 s'},
+ 'IB-Scan-2':{state:'Unknown',rep:'Silent',main:'Silent · last said Running · stale',sub:'last heard 14:05:58.4',heard:'14:05:58.4'},
+ 'Induct-2':{state:'Unknown',rep:'Silent',main:'Silent · last said Stopped · stale',sub:'last heard 14:06:11.0',heard:'14:06:11.0'},
+ 'Sorter-3':{state:'Faulted',code:31,main:'Faulted 31 · still reports running',sub:'OPC UA · for 1 m 02 s'},
+ 'Divert-7':{state:'Stopped',main:'Stopped for 5 s',sub:'Running=false'},
+ 'Spiral-1':{state:'Stopped',main:'Stopped for 12 m 30 s',sub:'Running=false'},
+ 'Wrapper-2':{state:'Stopped',main:'Stopped for 6 m 02 s',sub:'Running=false'}
+};
+var RUNFOR={'Conveyor-2':'1 h 12 m','Depal-1':'21 s','Conveyor-3':'2 h 04 m','Dock-Leveller-1':'48 m','Dock-Leveller-2':'48 m','Dock-Leveller-3':'6 m 10 s','Scale-1':'35 m','IB-Scan-1':'1 h 12 m',
+ 'Induct-1':'1 h 40 m','Sorter-1':'2 h 19 m','Sorter-2':'2 h 19 m','Divert-1':'17 m','Divert-2':'17 m','Divert-3':'54 m','Divert-4':'54 m','Divert-5':'11 m','Divert-6':'11 m','Recirc-1':'3 h 02 m','Sort-Scan-1':'2 h 19 m',
+ 'Lane-1':'26 m','Lane-2':'26 m','Lane-3':'4 m 51 s','Lane-4':'26 m','Lane-5':'1 h 05 m','Lane-6':'1 h 05 m','Spiral-2':'2 h 40 m','OB-Scan-1':'2 h 40 m','Labeller-1':'33 m','Labeller-2':'33 m','Dock-Conv-1':'9 m 14 s',
+ 'Palletiser-1':'41 m','Pal-Robot-1':'41 m','Wrapper-1':'2 m 08 s','Pal-Conv-1':'41 m','Pal-Conv-2':'41 m','Pal-Scan-1':'1 h 50 m','Palletiser-2':'19 m','Pal-Robot-2':'19 m','Pal-Conv-3':'19 m','Pal-Conv-4':'1 h 02 m','Stretch-Hood-1':'3 h 15 m'};
+var QUIET=['Dock-Leveller-1','Dock-Leveller-2','Divert-2','Recirc-1','Lane-5','Labeller-2','Pal-Conv-2'];
+
+/* changes, by arrival (received_at) */
+var C=[
+ {m:'Spiral-1',t:'13:54:10.0',sig:['Running=false'],to:'stop'},
+ {m:'Wrapper-2',t:'14:00:38.0',sig:['Running=false'],to:'stop'},
+ {m:'Robot-1',t:'14:01:40.3',sig:['death'],what:'death · reports stopped',to:'silent',death:true},
+ {m:'Robot-1',t:'14:01:52.1',claim:'14:01:52.0',sig:['rebirth','Mode=running'],what:'rebirth · Mode=running',to:'run'},
+ {m:'Robot-2',t:'14:04:20.0',claim:'14:04:19.9',sig:['Mode=idle'],to:'stop'},
+ {m:'Induct-2',t:'14:05:30.0',sig:['Running=false'],to:'stop'},
+ {m:'Sorter-3',t:'14:05:38.0',sig:['FaultCode=31'],what:'FaultCode=31 · still reports Running=true',to:'fault'},
+ {m:'IB-Scan-2',t:'14:05:58.4',sig:[],what:'last heard · reports stopped reaching Embodiq',to:'silent',heard:true},
+ {m:'Induct-2',t:'14:06:11.0',sig:[],what:'last heard · reports stopped reaching Embodiq',to:'silent',heard:true},
+ {m:'Robot-1',t:'14:06:31.2',claim:'14:06:31.2',sig:['Mode=faulted','FaultCode=17'],to:'fault'},
+ {m:'Conveyor-1',t:'14:06:32.2',sig:['Running=false','FaultCode=42'],to:'fault'},
+ {m:'Divert-7',t:'14:06:35.0',sig:['Running=false'],to:'stop'}
+];
+var LATE=[
+ {m:'Robot-1',claim:'14:02:40.0',r:'14:04:07.0',sv:'PickCycleCount=4812'},
+ {m:'Robot-1',claim:'14:03:15.4',r:'14:04:07.0',sv:'PickCycleCount=4813'},
+ {m:'Robot-1',claim:'14:03:51.9',r:'14:04:07.0',sv:'PickCycleCount=4814'}
+];
+var EXTRA=[
+ {m:'Conveyor-1',r:'13:58:12.6',sv:'MotorTemp=38.1 °C'},
+ {m:'Conveyor-1',r:'14:04:05.4',sv:'MotorTemp=38.6 °C',note:'initial report'},
+ {m:'IB-Scan-2',r:'14:05:58.4',sv:'ReadRate=97 %',note:'last heard'},
+ {m:'Induct-2',r:'14:06:11.0',sv:'MotorTemp=41.2 °C',note:'last heard'}
+];
+
+var M={},ORDER=[];
+AREAS.forEach(function(a){a[2].forEach(function(l){l[1].forEach(function(n){
+  var s=SPEC[n]||{},m={name:n,area:a[1],line:l[0],proto:s.proto||'OPC UA',kind:s.kind||'simulated machine',state:s.state||'Running',
+    rep:s.rep||(QUIET.indexOf(n)>=0?'Quiet':'Reporting'),code:s.code||0,heard:s.heard};
+  if(m.state==='Running'){m.main='Running for '+RUNFOR[n];m.sub=m.rep==='Quiet'?'Quiet · connected, no changes':'';
+    C.push({m:n,t:NOW-dur(RUNFOR[n]),sig:['Running=true'],to:'run'});}
+  else{m.main=s.main;m.sub=s.sub;}
+  M[n]=m;ORDER.push(n);});});});
+C.forEach(function(c){if(typeof c.t==='string')c.t=T(c.t);if(c.claim)c.claim=T(c.claim);if(!c.what)c.what=c.sig.join(', ');});
+C.sort(function(a,b){return a.t-b.t;});
+LATE.forEach(function(l){l.claim=T(l.claim);l.r=T(l.r);});
+EXTRA.forEach(function(e){e.r=T(e.r);});
+function isRobot(n){return M[n].proto==='Sparkplug B';}
+function changesOf(n){return C.filter(function(c){return c.m===n;});}
+function segsOf(n){var ch=changesOf(n),cur=ch.length&&ch[0].to==='run'?'stop':'run',s=-1e7,out=[];
+  ch.forEach(function(c){if(c.t>s)out.push({s:s,e:c.t,k:cur});cur=c.to;s=c.t;});out.push({s:s,e:NOW,k:cur});return out;}
+function clip(segs,a,b){return segs.map(function(x){return {s:Math.max(x.s,a),e:Math.min(x.e,b),k:x.k};}).filter(function(x){return x.e>x.s;});}
+function cutGap(segs){var out=[];segs.forEach(function(x){
+  if(x.e<=GAP[0]||x.s>=GAP[1]){out.push(x);return;}
+  if(x.s<GAP[0])out.push({s:x.s,e:GAP[0],k:x.k});if(x.e>GAP[1])out.push({s:GAP[1],e:x.e,k:x.k});});return out;}
+var WORD={run:'Running',stop:'Stopped',fault:'Faulted',silent:'Silent'};
+var SWC={Faulted:'sw-fault',Stopped:'sw-stop',Running:'sw-run',Unknown:'sw-silent'};
+var KSW={run:'sw-run',stop:'sw-stop',fault:'sw-fault',silent:'sw-silent'};
+var TOTAL=ORDER.length;
+
+/* ---------- 15-min strip (from A) ---------- */
+function P(t){return ((t-B0)/900*100).toFixed(2);}
+function strip(n,big,anchor){
+  var h='',segs=clip(segsOf(n),B0,NOW);
+  segs.forEach(function(x){h+='<i class="seg s-'+x.k+'" style="--l:'+P(x.s)+';--w:'+((x.e-x.s)/9).toFixed(2)+'"></i>';});
+  h+='<i class="seg s-gap" style="--l:'+P(GAP[0])+';--w:'+((GAP[1]-GAP[0])/9).toFixed(2)+'"></i>';
+  if(big)LATE.filter(function(l){return l.m===n;}).forEach(function(l){h+='<i class="hol" style="--l:'+P(l.claim)+'" title="Late report, time not verified, arrived '+F(l.r)+'"></i>';});
+  var ch=changesOf(n);
+  ch.forEach(function(c,i){if(c.to==='run'||c.t<B0)return;var e=i+1<ch.length?ch[i+1].t:NOW;
+    var w=WORD[c.to]+(c.to==='fault'?' '+M[n].code:'');
+    h+='<button type="button" class="hit" data-open="'+n+'" data-t="'+c.t+'" style="--l:'+P(c.t)+';--w:'+((e-c.t)/9).toFixed(2)+'"'+
+      (anchor&&anchor.m===n&&anchor.t===c.t?' aria-current="true"':'')+' aria-label="'+n+': '+w+' at '+F(c.t)+'. Investigate this change" title="'+w+' at '+F(c.t)+'"></button>';});
+  return '<div class="'+(big?'band15':'mini')+'" role="group" aria-label="'+n+', state over the last 15 min, 13:51:40 to 14:06:40">'+h+'</div>';
+}
+
+/* ---------- board ---------- */
+var cls={Faulted:'t-fault',Stopped:'t-stop',Running:'t-run',Unknown:'t-silent'};
+function tile(n){var m=M[n],two=m.state!=='Running'||m.sub;
+  return '<div class="tile '+cls[m.state]+(two?' two':'')+'" data-name="'+n+'" data-state="'+m.state+'" data-rep="'+m.rep+'">'+
+   '<span class="sw '+SWC[m.state]+'" aria-hidden="true">'+(m.state==='Faulted'?'<span class="bang">!</span>':'')+'</span>'+
+   '<div class="t-col"><button type="button" class="t-body" data-open="'+n+'" title="'+n+': '+m.main+'" aria-label="'+n+': '+m.main+(m.sub?' · '+m.sub:'')+'. Open in Investigate">'+
+   '<span class="t-name">'+n+'</span><span class="t-main">'+m.main+'</span>'+(m.sub?'<span class="t-sub">'+m.sub+'</span>':'')+'</button>'+
+   (m.state!=='Running'?strip(n,false):'')+'</div></div>';}
+var html='';
+AREAS.forEach(function(a){var names=[];a[2].forEach(function(l){names=names.concat(l[1]);});
+  var c={Faulted:0,Unknown:0,Stopped:0,Running:0};names.forEach(function(n){c[M[n].state]++;});
+  var parts=[];if(c.Faulted)parts.push(c.Faulted+' Faulted');if(c.Unknown)parts.push(c.Unknown+' Silent');if(c.Stopped)parts.push(c.Stopped+' Stopped');if(c.Running)parts.push(c.Running+' Running');
+  var mark=c.Faulted?'sw-fault':c.Unknown?'sw-silent':c.Stopped?'sw-stop':'sw-run';
+  html+='<section class="area" aria-labelledby="a-'+a[0]+'" data-od-id="area-'+a[0].toLowerCase()+'"><header class="area-h"><h3 id="a-'+a[0]+'">'+a[1]+'</h3><span class="area-n">'+names.length+'</span>'+
+    '<p class="area-sum"><span class="sum-mark '+mark+'" aria-hidden="true"></span>'+a[1]+' '+parts.join(' · ')+'</p></header>';
+  a[2].forEach(function(l){html+='<div class="line-h">'+l[0]+'</div>';l[1].forEach(function(n){html+=tile(n);});});
+  html+='</section>';});
+document.getElementById('areas').innerHTML=html;
+
+/* counts always from data */
+var cnt={};ORDER.forEach(function(n){var m=M[n];cnt[m.state]=(cnt[m.state]||0)+1;cnt[m.rep]=(cnt[m.rep]||0)+1;});
+document.getElementById('total').textContent=TOTAL;
+var board=document.getElementById('view-live'),out=document.getElementById('filt');
+var cards=[].slice.call(document.querySelectorAll('.card[data-f]'));
+cards.forEach(function(c){c.querySelector('.n').textContent=cnt[c.dataset.f]||0;});
+function clearF(){cards.forEach(function(o){o.setAttribute('aria-pressed','false');});board.removeAttribute('data-f');out.textContent='Showing all '+TOTAL+' machines.';}
+cards.forEach(function(c){c.addEventListener('click',function(){
+  var on=c.getAttribute('aria-pressed')!=='true';clearF();
+  if(on){c.setAttribute('aria-pressed','true');board.setAttribute('data-f',c.dataset.f);
+    var n=+c.querySelector('.n').textContent,w=c.querySelector('.w').firstChild.textContent;
+    out.textContent=n===0?'No machines are '+w+' right now. 0 of '+TOTAL+'. Click the card again to clear.':'Showing '+n+' '+w+' of '+TOTAL+'. Others dimmed, order kept. Click the card again to clear.';}
+});});
+
+/* ---------- investigate ---------- */
+var anchor=null;
+function neighbours(a){return C.filter(function(c){return c.m!==a.m&&Math.abs(c.t-a.t)<=5;});}
+function rule(a,c){return off(c.t-a.t)+' by arrival'+(isRobot(a.m)||isRobot(c.m)?' · robot time unverified':'')+' · Close in time; cause not established.';}
+
+function timeline(a,nbs){
+  var A=a.t-600,B=a.t+600,Bc=Math.min(B,NOW),LX=132,RX=748,W=760;
+  function X(t){return LX+(t-A)/(B-A)*(RX-LX);}
+  var names=[a.m];nbs.forEach(function(c){if(names.indexOf(c.m)<0)names.push(c.m);});
+  var lanes=[];names.forEach(function(n){lanes.push({n:n,t:'state'});
+    if(LATE.some(function(l){return l.m===n&&l.claim>=A&&l.claim<=Bc;}))lanes.push({n:n,t:'late'});
+    if(M[n].code)lanes.push({n:n,t:'code'});});
+  var top=36,PT=48,LH=26,bot=top+lanes.length*PT,H=bot+42,g0=Math.max(GAP[0],A),g1=Math.min(GAP[1],Bc),hasGap=g1>g0;
+  var s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-labelledby="tl-t tl-d"><title id="tl-t">'+names.join(' and ')+', '+F(A,0)+' to '+F(B,0)+'</title><desc id="tl-d">'+
+    lanes.length+' lanes by arrival time. Cursor at '+F(a.t)+'.'+(hasGap?' Embodiq not listening 14:02:10 to 14:04:05, cross-hatched on every lane.':'')+'</desc>';
+  for(var g=Math.ceil(A/120)*120;g<=B;g+=120){var gx=X(g).toFixed(1);s+='<line x1="'+gx+'" y1="'+(top-4)+'" x2="'+gx+'" y2="'+bot+'" class="grid"/><text x="'+gx+'" y="'+(H-6)+'" class="tick" text-anchor="middle">'+F(g,0).slice(0,5)+'</text>';}
+  if(NOW<B){s+='<rect x="'+X(NOW).toFixed(1)+'" y="'+(top-4)+'" width="'+(RX-X(NOW)).toFixed(1)+'" height="'+(bot-top+4)+'" class="future"/>';
+    if(RX-X(NOW)>130)s+='<text x="'+(RX-6)+'" y="'+(bot+14)+'" class="futl" text-anchor="end">not yet · fills live</text>';}
+  if(hasGap){s+='<rect x="'+X(g0).toFixed(1)+'" y="8" width="'+(X(g1)-X(g0)).toFixed(1)+'" height="18" class="gband"/>';
+    var lx=X(g1)+6;s+=lx+250<RX?'<text x="'+lx.toFixed(1)+'" y="21" class="note" style="font-weight:600">Embodiq not listening 14:02:10–14:04:05</text>':
+      '<text x="'+(X(g0)-6).toFixed(1)+'" y="21" class="note" style="font-weight:600" text-anchor="end">Embodiq not listening 14:02:10–14:04:05</text>';}
+  var cx=X(a.t);
+  s+='<rect x="'+(X(a.t-5)).toFixed(1)+'" y="'+(top-6)+'" width="'+(X(a.t+5)-X(a.t-5)).toFixed(1)+'" height="'+(bot-top+6)+'" class="cwin"/>';
+  lanes.forEach(function(L,i){
+    var y=top+i*PT+6,m=M[L.n];
+    s+='<text x="0" y="'+(y+11)+'" class="ln">'+L.n+'</text><text x="0" y="'+(y+25)+'" class="ls">'+(L.t==='state'?'reported state':L.t==='late'?'late reports':'fault code')+'</text>';
+    var st=clip(segsOf(L.n),A,Bc);
+    if(L.t==='state'){
+      cutGap(st).forEach(function(x){var x0=X(x.s),w=Math.max(4,X(x.e)-x0);
+        s+='<rect x="'+x0.toFixed(1)+'" y="'+y+'" width="'+w.toFixed(1)+'" height="'+LH+'" class="f-'+x.k+'"/>';
+        if(w>=70&&x.k!=='silent')s+='<text x="'+(x0+6).toFixed(1)+'" y="'+(y+17)+'" class="'+(x.k==='stop'?'vs':'vt')+'">'+(x.k==='fault'?'! Faulted '+m.code:WORD[x.k])+'</text>';
+        else if(w<70&&x.k!=='run'&&Math.abs(x.s-a.t)<=5)s+='<text x="'+(x0+w+4).toFixed(1)+'" y="'+(y+17)+'" class="'+(x.k==='fault'?'vf':'vk')+'">'+(x.k==='fault'?'! Faulted '+m.code:WORD[x.k])+'</text>';});
+      changesOf(L.n).forEach(function(c,ci,arr){if(!c.death||c.t<A||c.t>Bc)return;var nx=arr[ci+1],txt='robot_death '+F(c.t,0)+(nx?' · rebirth '+F(nx.t,0):''),dx=X(c.t);
+        s+=dx-210>LX?'<text x="'+(dx-4).toFixed(1)+'" y="'+(y-4)+'" class="note" text-anchor="end">'+txt+'</text>':'<text x="'+(dx+8).toFixed(1)+'" y="'+(y-4)+'" class="note">'+txt+'</text>';});
+    } else if(L.t==='late'){
+      s+='<rect x="'+LX+'" y="'+y+'" width="'+(X(Bc)-LX).toFixed(1)+'" height="'+LH+'" class="track"/>';
+    } else {
+      var tf=changesOf(L.n).filter(function(c){return c.to==='fault';}).pop().t;
+      cutGap([{s:A,e:Math.min(tf,Bc),k:'z'}]).forEach(function(x){s+='<line x1="'+X(x.s).toFixed(1)+'" y1="'+(y+13)+'" x2="'+X(x.e).toFixed(1)+'" y2="'+(y+13)+'" class="code0"/>';
+        if(X(x.e)-X(x.s)>24)s+='<text x="'+(X(x.s)+6).toFixed(1)+'" y="'+(y+9)+'" class="cv">0</text>';});
+      if(tf<Bc){var fx=X(tf),fw=Math.max(4,X(Bc)-fx);s+='<rect x="'+fx.toFixed(1)+'" y="'+y+'" width="'+fw.toFixed(1)+'" height="'+LH+'" class="f-fault"/><text x="'+(fx+fw+4).toFixed(1)+'" y="'+(y+17)+'" class="vf">'+m.code+'</text>';}
+      st.forEach(function(x){if(x.k==='silent')s+='<rect x="'+X(x.s).toFixed(1)+'" y="'+y+'" width="'+Math.max(4,X(x.e)-X(x.s)).toFixed(1)+'" height="'+LH+'" class="f-silent"/>';});
+    }
+    if(hasGap)s+='<rect x="'+X(g0).toFixed(1)+'" y="'+y+'" width="'+(X(g1)-X(g0)).toFixed(1)+'" height="'+LH+'" class="f-gap"/>';
+    if(L.t==='late'){var ls=LATE.filter(function(l){return l.m===L.n&&l.claim>=A;});
+      ls.forEach(function(l){s+='<circle cx="'+X(l.claim).toFixed(1)+'" cy="'+(y+13)+'" r="6" class="late"/>';});
+      var nx=X(GAP[1])+6;s+='<rect x="'+nx.toFixed(1)+'" y="'+(y+1)+'" width="236" height="24" class="notebg"/><text x="'+(nx+4).toFixed(1)+'" y="'+(y+17)+'" class="note">'+ls.length+' late · time not verified, arrived '+F(ls[0].r,0)+'</text>';}
+  });
+  s+='<line x1="'+cx.toFixed(1)+'" y1="'+(top-6)+'" x2="'+cx.toFixed(1)+'" y2="'+bot+'" class="cursor"/>';
+  s+='<rect x="'+(cx-46).toFixed(1)+'" y="'+(bot+1)+'" width="92" height="20" rx="3" class="curl"/><text x="'+cx.toFixed(1)+'" y="'+(bot+15)+'" class="curt" text-anchor="middle">'+F(a.t)+'</text>';
+  return s+'</svg>';
+}
+
+function zoom(a,nbs){
+  var A=a.t-5,B=a.t+5,Bc=Math.min(B,NOW),LX=132,RX=748,W=760;
+  function X(t){return LX+(t-A)/(B-A)*(RX-LX);}
+  var names=[a.m];nbs.forEach(function(c){if(names.indexOf(c.m)<0)names.push(c.m);});
+  var top=28,PT=34,LH=20,bot=top+names.length*PT,H=bot+24;
+  var s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Ten seconds around the cursor at '+F(a.t)+'. '+(nbs.length?nbs.map(function(c){return c.m+' '+off(c.t-a.t)+' by arrival';}).join('; '):'No other machine changed')+'.">';
+  for(var k=-5;k<=5;k++){var x=X(a.t+k).toFixed(1);s+='<line x1="'+x+'" y1="'+(top-4)+'" x2="'+x+'" y2="'+bot+'" class="grid"/><text x="'+x+'" y="'+(H-6)+'" class="tick" text-anchor="middle">'+(k===0?'0 s · cursor':(k>0?'+':'−')+Math.abs(k)+' s')+'</text>';}
+  if(NOW<B)s+='<rect x="'+X(NOW).toFixed(1)+'" y="'+(top-4)+'" width="'+(RX-X(NOW)).toFixed(1)+'" height="'+(bot-top+4)+'" class="future"/>';
+  names.forEach(function(n,i){var y=top+i*PT+4,m=M[n];
+    s+='<text x="0" y="'+(y+15)+'" class="ln">'+n+'</text>';
+    var st=clip(segsOf(n),A,Bc);
+    cutGap(st).forEach(function(x){var x0=X(x.s),w=Math.max(4,X(x.e)-x0);
+      s+='<rect x="'+x0.toFixed(1)+'" y="'+y+'" width="'+w.toFixed(1)+'" height="'+LH+'" class="f-'+x.k+'"/>';
+      if(w>=80&&x.k!=='silent')s+='<text x="'+(x0+8).toFixed(1)+'" y="'+(y+14)+'" class="'+(x.k==='stop'?'vs':'vt')+'">'+(x.k==='fault'?'! Faulted '+m.code:WORD[x.k])+'</text>';});
+    var g0=Math.max(GAP[0],A),g1=Math.min(GAP[1],Bc);if(g1>g0)s+='<rect x="'+X(g0).toFixed(1)+'" y="'+y+'" width="'+(X(g1)-X(g0)).toFixed(1)+'" height="'+LH+'" class="f-gap"/>';
+  });
+  nbs.forEach(function(c){var x=X(c.t).toFixed(1);s+='<line x1="'+x+'" y1="16" x2="'+x+'" y2="'+bot+'" class="nbl"/><text x="'+x+'" y="13" class="offl" text-anchor="middle">'+off(c.t-a.t)+'</text>';});
+  var cx=X(a.t).toFixed(1);s+='<line x1="'+cx+'" y1="16" x2="'+cx+'" y2="'+bot+'" class="cursor-s"/>';
+  return s+'</svg>';
+}
+
+function rows(a){
+  var A=a.t-600,B=Math.min(a.t+600,NOW),r=[];
+  C.forEach(function(c){if(c.heard)return;c.sig.forEach(function(sv){
+    var label=sv==='death'?'death · reports stopped':sv==='rebirth'?'rebirth · reports resume':sv;
+    r.push({r:c.t,m:c.m,sv:label,claim:c.claim,cur:c===a});});});
+  LATE.forEach(function(l){r.push({r:l.r,m:l.m,sv:l.sv,claim:l.claim,late:true});});
+  EXTRA.forEach(function(e){r.push({r:e.r,m:e.m,sv:e.sv,note:e.note});});
+  r=r.filter(function(x){return x.r>=A&&x.r<=B;});
+  r.sort(function(x,y){return y.r-x.r||(x.claim||0)-(y.claim||0);});
+  return r;
+}
+function rawHTML(a,r){
+  if(!r.length)return '<div class="empty-box" data-od-state="empty"><h4>No reports in this window</h4><p>'+F(a.t-600,0)+'–'+F(Math.min(a.t+600,NOW),0)+'. No machine sent a report. Collection was running, so this is not a collection gap.</p><button type="button" class="btn sm" data-go="live">Choose another change</button></div>';
+  var h='<div class="raw scroll-x"><table><caption class="muted" style="text-align:left;padding:8px 12px">Newest first · '+r.length+' reports · '+F(a.t-600,0)+'–'+F(Math.min(a.t+600,NOW),0)+'</caption><thead><tr><th scope="col">received_at</th><th scope="col">Machine</th><th scope="col">Signal = value</th><th scope="col">Claimed time (source)</th><th scope="col">Quality</th><th scope="col">Note</th></tr></thead><tbody>',gapDone=false;
+  r.forEach(function(x){
+    if(!gapDone&&x.r<GAP[0]&&a.t-600<GAP[1]){gapDone=true;h+='<tr class="gaprow"><td colspan="6"><span>Embodiq not listening 14:02:10–14:04:05 · no reports received</span></td></tr>';}
+    var q=isRobot(x.m)?'<span class="muted">not reported</span>':'Good';
+    var cl=x.claim?'<td class="mono">'+F(x.claim)+' · '+(x.late?'time not verified':'unverified')+'</td>':'<td class="muted">none</td>';
+    h+='<tr class="'+(x.cur?'cur':x.late?'latr':'')+'"><td class="mono">'+F(x.r)+'</td><td>'+x.m+'</td><td class="mono">'+x.sv+'</td>'+cl+'<td>'+q+'</td><td>'+(x.late?'<span class="late-tag">Late report</span>':x.cur?'<b>cursor</b>':(x.note||''))+'</td></tr>';});
+  return h+'</tbody></table></div>';
+}
+
+function render(){
+  var a=anchor,m=M[a.m],nbs=neighbours(a),A=a.t-600,B=a.t+600,r=rows(a);
+  document.querySelectorAll('.tile').forEach(function(t){t.classList.toggle('is-selected',t.dataset.name===a.m);});
+  document.getElementById('d-crumb').textContent=a.m+' · change at '+F(a.t);
+  var sw=document.getElementById('d-sw');sw.className='sw '+SWC[m.state];sw.innerHTML=m.state==='Faulted'?'<span class="bang" style="font-size:20px">!</span>':'';
+  document.getElementById('d-h').innerHTML=a.m+' <span class="muted">· '+m.area+' · '+m.line+'</span>';
+  var ds=document.getElementById('d-state');ds.className='d-state ds-'+m.state;ds.textContent=m.main;
+  document.getElementById('d-band').innerHTML=strip(a.m,true,a);
+  var gaps=GAP[0]<Math.min(B,NOW)&&GAP[1]>A;
+  var rep=m.rep==='Silent'?'Silent · last heard '+m.heard+' · <span class="stale">stale</span>':m.rep==='Quiet'?'Quiet · connected, no changes':'Reporting';
+  document.getElementById('facts').innerHTML=
+    '<dt>Change</dt><dd><span class="mono">'+a.what+'</span> at <span class="mono">'+F(a.t)+'</span> by arrival'+(a.claim?' · robot says <span class="mono">'+F(a.claim)+'</span>, unverified':'')+'</dd>'+
+    (a.sig.length>1?'<dt>With it</dt><dd>'+a.sig.length+' signals arrived together</dd>':'')+
+    '<dt>Source</dt><dd>'+m.proto+' · '+m.kind+' · quality '+(isRobot(a.m)?'not reported':'Good')+'</dd>'+
+    '<dt>Reporting</dt><dd>'+rep+'</dd>'+
+    '<dt>Window</dt><dd><span class="mono">'+F(A,0)+' – '+F(B,0)+'</span> (±10 min)'+(gaps?' · 1 collection gap':'')+(B>NOW?' · part not yet received':'')+'</dd>';
+  document.getElementById('c-n').textContent=nbs.length===1?'1 other machine':nbs.length+' other machines';
+  var cl=nbs.length?'<ol>'+nbs.map(function(c){var o=M[c.m];return '<li><span class="sw '+KSW[c.to]+'" aria-hidden="true"></span>'+
+    '<span><span class="who">'+c.m+'</span> <span class="muted">'+o.proto+' · '+o.area+'</span><br><span class="what">'+c.what+'</span></span>'+
+    '<span class="off">'+off(c.t-a.t)+'</span><span class="rule">'+rule(a,c)+'</span>'+
+    '<span class="act"><button type="button" class="btn sm" data-open="'+c.m+'" data-t="'+c.t+'">Put cursor on '+c.m+'</button></span></li>';}).join('')+'</ol>':
+    '<p class="none" data-od-state="empty">No other machine of '+TOTAL+' changed within ±5 s of '+F(a.t)+'.</p>';
+  document.getElementById('close').innerHTML=cl;
+  document.getElementById('tl').innerHTML=timeline(a,nbs);
+  document.getElementById('tl-win').textContent=F(A,0)+'–'+F(B,0)+' · by arrival time';
+  document.getElementById('zm-win').textContent=F(a.t-5)+'–'+F(a.t+5)+' · by arrival';
+  document.getElementById('zoom').innerHTML=zoom(a,nbs);
+  document.getElementById('raw-n').textContent=r.length;
+  document.getElementById('raw').innerHTML=rawHTML(a,r);
+  document.getElementById('d-trunc').innerHTML=r.length>=12?'<div class="trunc" role="note"><span>Showing newest 500 reports. Older ones in this window not shown.</span><button type="button" class="btn sm" id="lm">Load more</button></div>':'';
+}
+
+/* ---------- routing + tabs ---------- */
+var vLive=document.getElementById('view-live'),vInv=document.getElementById('view-inv');
+function setTab(raw){var tl=document.getElementById('tab-tl'),tr=document.getElementById('tab-raw');
+  tl.setAttribute('aria-selected',String(!raw));tr.setAttribute('aria-selected',String(raw));
+  tl.tabIndex=raw?-1:0;tr.tabIndex=raw?0:-1;
+  document.getElementById('p-tl').hidden=raw;document.getElementById('p-raw').hidden=!raw;}
+function route(focus){
+  var h=(location.hash||'#live').slice(1),inv=h==='investigate'||h==='raw';
+  vLive.hidden=inv;vInv.hidden=!inv;
+  document.querySelectorAll('[data-nav]').forEach(function(a){if(a.dataset.nav===(inv?h:'live'))a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
+  if(inv){setTab(h==='raw');}
+  if(focus){window.scrollTo(0,0);var f=document.getElementById(inv?'d-h':'live-h');if(f)f.focus({preventScroll:true});}
+}
+function openInv(n,t){var ch=changesOf(n);anchor=null;
+  if(t!=null)ch.forEach(function(c){if(Math.abs(c.t-t)<.01)anchor=c;});
+  if(!anchor)anchor=ch[ch.length-1];
+  render();
+  if(location.hash==='#investigate'||location.hash==='#raw')route(true);else location.hash='investigate';}
+document.addEventListener('click',function(e){
+  var o=e.target.closest('[data-open]');if(o){e.preventDefault();openInv(o.dataset.open,o.dataset.t!=null?+o.dataset.t:null);return;}
+  var g=e.target.closest('[data-go]');if(g){location.hash=g.dataset.go;return;}
+  if(e.target.closest('[data-clear]')){location.hash='live';clearF();return;}
+  if(e.target.id==='lm'){var b=e.target;if(b.getAttribute('aria-busy'))return;b.setAttribute('aria-busy','true');b.textContent='Loading…';
+    setTimeout(function(){b.removeAttribute('aria-busy');b.textContent='Load more';},900);}
+});
+window.addEventListener('hashchange',function(){route(true);});
+document.getElementById('tab-tl').addEventListener('click',function(){location.hash='investigate';});
+document.getElementById('tab-raw').addEventListener('click',function(){location.hash='raw';});
+document.querySelector('.tabs').addEventListener('keydown',function(e){if(e.key==='ArrowRight'||e.key==='ArrowLeft'){var raw=document.getElementById('tab-raw').getAttribute('aria-selected')!=='true';location.hash=raw?'raw':'investigate';document.getElementById(raw?'tab-raw':'tab-tl').focus();}});
+/* demo state buttons */
+var ldb=document.getElementById('ld-b');ldb.addEventListener('click',function(){var c=ldb.textContent==='Cancel loading';
+  document.getElementById('ld-h').textContent=c?'Loading cancelled':'Loading reports for 13:56:32–14:16:32…';
+  document.getElementById('ld-p').textContent=c?'The board is unchanged. Load the window again when ready.':'Still loading after 15 s? You can cancel and keep the board.';
+  ldb.textContent=c?'Load again':'Cancel loading';});
+var sub=document.getElementById('su-b');sub.addEventListener('click',function(){if(sub.getAttribute('aria-busy'))return;sub.setAttribute('aria-busy','true');sub.textContent='Retrying…';
+  setTimeout(function(){sub.removeAttribute('aria-busy');sub.textContent='Retry now';document.getElementById('su-p').textContent='Still starting. Last try 0 s ago. Next try in 4 s.';},900);});
+
+anchor=changesOf('Conveyor-1').pop();render();route(false);
+})();
+</script>
+</body>
+</html>

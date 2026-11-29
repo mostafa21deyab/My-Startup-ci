@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "kind": "html",
+  "title": "B · Status board + drill-in",
+  "entry": ".open-design/embodiq-edge-warehouse-machine-stoppage-evidence/b-status-board-drill-in.html",
+  "renderer": "html",
+  "status": "complete",
+  "exports": [
+    "html",
+    "standalone",
+    "site",
+    "png",
+    "jpeg",
+    "pdf"
+  ],
+  "createdAt": "2026-11-18T16:47:34.059Z",
+  "updatedAt": "2026-11-18T16:47:34.059Z",
+  "sourceSkillId": "od:prototype:dashboard",
+  "explorationId": "embodiq-edge-warehouse-machine-stoppage-evidence",
+  "directionId": "b-status-board-drill-in"
+}

@@ -1,0 +1,10 @@
+{
+  "name": "air-leak",
+  "title": "One fault: an air leak builds up on the pusher",
+  "machine_hours": 48,
+  "seed": 45,
+  "faults": [
+    {"id": "A1", "cause": "A", "station": "pusher", "component": "fitting P1-F2",
+     "onset_hours": 10, "ramp_hours": 26}
+  ]
+}

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-languages>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Embodiq Workspace</title>
+<link rel="stylesheet" href="/concept.css">
+<link rel="stylesheet" href="/workspace.css">
+<script src="/ui.js"></script>
+<script src="/workspace.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content" data-t="skip">Skip to workspace</a>
+<header class="top" data-page="workspace"></header>
+<div class="shell">
+<aside class="sidebar">
+  <div class="workspace-label"><span class="avatar" aria-hidden="true">E</span><div><span data-t="wsName">Operations workspace</span><small data-t="wsSub">Local · shared workflow</small></div></div>
+  <nav aria-label="Workspace navigation" data-t-aria="wsNav">
+    <a href="/?view=overview" data-view="overview"><span aria-hidden="true">◫</span><span data-t="v_overview">Overview</span></a>
+    <a href="/?view=incidents" data-view="incidents"><span aria-hidden="true">◉</span><span data-t="v_incidents">Incidents</span> <span id="nav-count" class="count"></span></a>
+    <a href="/?view=warnings" data-view="warnings"><span aria-hidden="true">◬</span><span data-t="v_warnings">Warnings</span> <span id="warning-count" class="count"></span></a>
+    <a href="/?view=notifications" data-view="notifications"><span aria-hidden="true">◇</span><span data-t="v_notifications">Notifications</span> <span id="notification-count" class="count"></span></a>
+    <a href="/?view=agents" data-view="agents"><span aria-hidden="true">✧</span><span data-t="v_agents">Agents</span></a>
+    <a href="/?view=plans" data-view="plans"><span aria-hidden="true">≋</span><span data-t="v_plans">Plans</span></a>
+    <a href="/?view=checklists" data-view="checklists"><span aria-hidden="true">▤</span><span data-t="v_checklists">Checklists</span></a>
+  </nav>
+  <div class="sidebar-evidence"><div class="eyebrow" data-t="machines">Machines</div><a href="/live"><span aria-hidden="true">↗</span> <span data-t="liveBoard">Live board</span></a></div>
+  <footer><a href="/?view=recorded" data-route data-t="recordedLink">Recorded source events</a><small data-t="localLabels">Local labels · no authentication</small></footer>
+</aside>
+<main id="content" tabindex="-1">
+  <div class="topbar"><div class="crumb"><span data-t="workspace">Workspace</span><span class="slash" aria-hidden="true">/</span><strong id="view-name">Incidents</strong></div><div class="top-actions"><label class="actor-label"><span data-t="actingAs">Acting as</span> <input id="actor" aria-label="Local actor label" data-t-aria="actorAria" maxlength="100" placeholder="Your local label"></label><button id="sync" type="button" class="btn" data-t="sync">Sync reports</button><button id="refresh" type="button" class="btn" data-t="refresh">↻ Refresh</button></div></div>
+  <p id="background-status" class="background-status" role="status"></p>
+  <div id="error" class="error" role="alert" hidden></div>
+  <div id="loading" class="empty" role="status" data-t="loadingEvidence">Loading recorded evidence…</div>
+  <div id="workspace" hidden></div>
+  <noscript><p class="empty">Enable JavaScript to inspect the workspace. <a href="/api/evidence">Read evidence as JSON</a>.</p></noscript>
+</main>
+</div>
+<dialog id="evidence-dialog"><form method="dialog"><button class="btn" aria-label="Close evidence inspection" data-t-aria="closeInspection" data-t="close">Close</button></form><h2 id="inspection-title">Verified source evidence</h2><pre id="evidence-json"></pre></dialog>
+</body>
+</html>
