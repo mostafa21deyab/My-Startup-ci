@@ -1,0 +1,110 @@
+{
+  "procedures": [
+    {
+      "id": "fiktiv-p-verschraubung",
+      "version": "1.0",
+      "title": "FIKTIV: Druckluftverschraubung am Zylinder prüfen und tauschen",
+      "status": "withdrawn",
+      "fictional": true,
+      "language": "de",
+      "tags": [{"known_cause": "A", "component": "P1-F2"}, {"known_cause": "A", "component": "S1-F2"}],
+      "source": {"id": "fiktiv-betriebsanleitung-vz1", "title": "FIKTIV: Betriebsanleitung Verpackungszelle 1 (Demo, keine Freigabe für reale Maschinen)", "section": "7.2 (zurückgezogen)"},
+      "applicability": {"assets": [{"source": "pusher-sim", "endpoint": "{pusher}"}, {"source": "sealer-sim", "endpoint": "{sealer}"}], "incident_kinds": ["fault"]},
+      "steps": [
+        {"id": "v1-pruefen", "section": "7.2.1", "instruction": "Verschraubung bei laufender Zelle mit Lecksuchspray prüfen."},
+        {"id": "v1-tauschen", "section": "7.2.2", "instruction": "Undichte Verschraubung tauschen."}
+      ]
+    },
+    {
+      "id": "fiktiv-p-verschraubung",
+      "version": "1.1",
+      "title": "FIKTIV: Druckluftverschraubung am Zylinder prüfen und tauschen",
+      "status": "approved",
+      "fictional": true,
+      "language": "de",
+      "tags": [{"known_cause": "A", "component": "P1-F2"}, {"known_cause": "A", "component": "S1-F2"}],
+      "source": {"id": "fiktiv-betriebsanleitung-vz1", "title": "FIKTIV: Betriebsanleitung Verpackungszelle 1 (Demo, keine Freigabe für reale Maschinen)", "section": "7.2"},
+      "applicability": {"assets": [{"source": "pusher-sim", "endpoint": "{pusher}"}, {"source": "sealer-sim", "endpoint": "{sealer}"}], "incident_kinds": ["fault"]},
+      "steps": [
+        {"id": "sicher-stillsetzen", "section": "7.2.1", "safety": true, "instruction": "SICHERHEIT: Zelle am Hauptschalter stillsetzen und gegen Wiedereinschalten sichern. Druckluft am Wartungsventil absperren und an der Restdruckanzeige prüfen, dass 0 bar anliegen, bevor die Schutztür geöffnet wird."},
+        {"id": "lecksuche", "section": "7.2.2", "instruction": "Verschraubung an der Zylinderzuleitung mit Lecksuchspray prüfen. Blasenbildung zeigt eine Undichtigkeit."},
+        {"id": "tauschen", "section": "7.2.3", "instruction": "Undichte Verschraubung gegen das Ersatzteil laut Stückliste tauschen, handfest anziehen und eine Viertelumdrehung nachziehen."},
+        {"id": "sicher-anfahren", "section": "7.2.4", "safety": true, "instruction": "SICHERHEIT: Schutztür schließen. Druckluft langsam über das Softstartventil zuschalten. Den Testhub nur aus dem Bedienbereich auslösen."},
+        {"id": "nachweis", "section": "7.2.5", "instruction": "Hubzeit und Eingangsdruck im Testbetrieb mit den Werten vor der Störung vergleichen und im Störungsbericht eintragen."}
+      ]
+    },
+    {
+      "id": "fiktiv-p-endlagensensor",
+      "version": "2.0",
+      "title": "FIKTIV: Endlagensensor ausgefahren prüfen und einstellen",
+      "status": "approved",
+      "fictional": true,
+      "language": "de",
+      "tags": [{"known_cause": "B", "component": "P1-S2"}, {"known_cause": "B", "component": "S1-S2"}],
+      "source": {"id": "fiktiv-betriebsanleitung-vz1", "title": "FIKTIV: Betriebsanleitung Verpackungszelle 1 (Demo, keine Freigabe für reale Maschinen)", "section": "7.4"},
+      "applicability": {"assets": [{"source": "pusher-sim", "endpoint": "{pusher}"}, {"source": "sealer-sim", "endpoint": "{sealer}"}], "incident_kinds": ["fault"]},
+      "steps": [
+        {"id": "sicher-stillsetzen", "section": "7.4.1", "safety": true, "instruction": "SICHERHEIT: Zelle am Hauptschalter stillsetzen und gegen Wiedereinschalten sichern. Druckluft am Wartungsventil absperren, bevor die Schutztür geöffnet wird."},
+        {"id": "kabel", "section": "7.4.2", "instruction": "Sensorkabel und Stecker am Zylinderende auf Beschädigung und festen Sitz prüfen."},
+        {"id": "schaltpunkt", "section": "7.4.3", "instruction": "Zylinder von Hand ausfahren. Die Sensor-LED muss in der Endlage leuchten; sonst den Schaltpunkt mit dem Einstellwerkzeug nachstellen."},
+        {"id": "tauschen", "section": "7.4.4", "instruction": "Leuchtet die LED auch nach dem Nachstellen nicht, den Sensor tauschen und den Schaltpunkt neu einstellen."},
+        {"id": "sicher-anfahren", "section": "7.4.5", "safety": true, "instruction": "SICHERHEIT: Schutztür schließen. Druckluft langsam über das Softstartventil zuschalten. Den Testhub nur aus dem Bedienbereich auslösen."}
+      ]
+    },
+    {
+      "id": "fiktiv-p-fuehrung",
+      "version": "1.3",
+      "title": "FIKTIV: Führung reinigen und schmieren",
+      "status": "approved",
+      "fictional": true,
+      "language": "de",
+      "tags": [{"known_cause": "C", "component": "P1-G1"}, {"known_cause": "C", "component": "S1-G1"}],
+      "source": {"id": "fiktiv-betriebsanleitung-vz1", "title": "FIKTIV: Betriebsanleitung Verpackungszelle 1 (Demo, keine Freigabe für reale Maschinen)", "section": "7.5"},
+      "applicability": {"assets": [{"source": "pusher-sim", "endpoint": "{pusher}"}, {"source": "sealer-sim", "endpoint": "{sealer}"}], "incident_kinds": ["fault"]},
+      "steps": [
+        {"id": "sicher-stillsetzen", "section": "7.5.1", "safety": true, "instruction": "SICHERHEIT: Zelle am Hauptschalter stillsetzen und gegen Wiedereinschalten sichern. Druckluft am Wartungsventil absperren, bevor die Schutztür geöffnet wird."},
+        {"id": "sichtpruefung", "section": "7.5.2", "instruction": "Führungsschiene auf Verschmutzung, Riefen und Fremdkörper prüfen."},
+        {"id": "reinigen", "section": "7.5.3", "instruction": "Führung reinigen und mit dem freigegebenen Schmierstoff dünn einfetten."},
+        {"id": "leichtgang", "section": "7.5.4", "instruction": "Zylinder von Hand über den ganzen Hub bewegen. Er muss ohne Haken laufen."},
+        {"id": "sicher-anfahren", "section": "7.5.5", "safety": true, "instruction": "SICHERHEIT: Schutztür schließen. Druckluft langsam über das Softstartventil zuschalten. Den Testhub nur aus dem Bedienbereich auslösen."}
+      ]
+    },
+    {
+      "id": "fiktiv-l-kompressor",
+      "version": "1.0",
+      "title": "FIKTIV: Druckabfall der Druckluftversorgung am Kompressor prüfen",
+      "status": "approved",
+      "fictional": true,
+      "language": "de",
+      "tags": [{"known_cause": "D", "component": "AL-K1"}],
+      "source": {"id": "fiktiv-betriebsanleitung-vz1", "title": "FIKTIV: Betriebsanleitung Verpackungszelle 1 (Demo, keine Freigabe für reale Maschinen)", "section": "8.1"},
+      "applicability": {"assets": [{"source": "pusher-sim", "endpoint": "{pusher}"}, {"source": "sealer-sim", "endpoint": "{sealer}"}], "incident_kinds": ["fault"]},
+      "steps": [
+        {"id": "sicher-kompressorraum", "section": "8.1.1", "safety": true, "instruction": "SICHERHEIT: Kompressorraum nur mit Gehörschutz betreten. Keine Arbeiten am Druckbehälter, solange er unter Druck steht."},
+        {"id": "netzdruck", "section": "8.1.2", "instruction": "Netzdruck am Manometer der Sammelleitung ablesen und mit dem Sollwert auf dem Typenschild vergleichen."},
+        {"id": "filter", "section": "8.1.3", "instruction": "Ansaugfilter und Kondensatablass des Kompressors prüfen und bei Bedarf reinigen."},
+        {"id": "hersteller", "section": "8.1.4", "instruction": "Zeigt der Kompressor eine Störungsmeldung, den Kundendienst des Herstellers verständigen."},
+        {"id": "sicher-anfahren", "section": "8.1.5", "safety": true, "instruction": "SICHERHEIT: Vor dem Wiederanfahren der Zelle alle Schutztüren schließen und den Testhub nur aus dem Bedienbereich auslösen."}
+      ]
+    },
+    {
+      "id": "fiktiv-erstpruefung",
+      "version": "1.0",
+      "title": "FIKTIV: Erstprüfung nach Störung an einer Pneumatikstation",
+      "status": "approved",
+      "fictional": true,
+      "language": "de",
+      "tags": [{"first_checks": true}],
+      "source": {"id": "fiktiv-betriebsanleitung-vz1", "title": "FIKTIV: Betriebsanleitung Verpackungszelle 1 (Demo, keine Freigabe für reale Maschinen)", "section": "7.1"},
+      "applicability": {"assets": [{"source": "pusher-sim", "endpoint": "{pusher}"}, {"source": "sealer-sim", "endpoint": "{sealer}"}], "incident_kinds": ["fault"]},
+      "steps": [
+        {"id": "sicher-stillsetzen", "section": "7.1.1", "safety": true, "instruction": "SICHERHEIT: Zelle am Hauptschalter stillsetzen und gegen Wiedereinschalten sichern. Druckluft am Wartungsventil absperren, bevor die Schutztür geöffnet wird."},
+        {"id": "meldung", "section": "7.1.2", "instruction": "Störungsmeldung und Uhrzeit am Bedienpanel ablesen und im Störungsbericht notieren."},
+        {"id": "sichtpruefung", "section": "7.1.3", "instruction": "Station auf sichtbare Schäden prüfen: Schläuche, Verschraubungen, Sensoren, Ventile und Führung."},
+        {"id": "druck", "section": "7.1.4", "instruction": "Druckluftversorgung am Manometer der Station prüfen."},
+        {"id": "melden", "section": "7.1.5", "instruction": "Befund an die Instandhaltung melden. Keine Bauteile ohne Freigabe tauschen."},
+        {"id": "sicher-anfahren", "section": "7.1.6", "safety": true, "instruction": "SICHERHEIT: Schutztür schließen. Druckluft langsam über das Softstartventil zuschalten. Den Testhub nur aus dem Bedienbereich auslösen."}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "name": "full-story",
+  "title": "Full story: all five faults, the unfamiliar one twice, the cell reset after each",
+  "machine_hours": 48,
+  "seed": 47,
+  "reset_hours": 2,
+  "faults": [
+    {"id": "A1", "cause": "A", "station": "pusher", "component": "fitting P1-F2",
+     "onset_hours": 2, "ramp_hours": 8},
+    {"id": "B1", "cause": "B", "station": "pusher", "component": "extended end sensor P1-S2", "mode": "dead",
+     "onset_hours": 12},
+    {"id": "E1", "cause": "E", "station": "sealer", "component": "valve S1-V1",
+     "onset_hours": 15, "ramp_hours": 2},
+    {"id": "C1", "cause": "C", "station": "sealer", "component": "guide S1-G1",
+     "onset_hours": 22.5, "ramp_hours": 6, "severity": 1.2},
+    {"id": "D1", "cause": "D", "station": "air-line", "component": "compressor AL-K1",
+     "onset_hours": 31.5, "ramp_hours": 5},
+    {"id": "E2", "cause": "E", "station": "sealer", "component": "valve S1-V1",
+     "onset_hours": 40, "ramp_hours": 2}
+  ]
+}

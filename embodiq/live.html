@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-languages>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embodiq Live</title>
+<link rel="stylesheet" href="/concept.css">
+<script src="/ui.js"></script>
+<style>
+/* Live in the concept design (#95): the counts as a slim bar that filters, machine cards in one row per line with
+   a state pill, the amber callout under a warned machine, the 15-min strip at each card's foot. Below the row, the
+   panel area for one selected machine (filled by #89–#91). One column on narrow screens. Tokens: /concept.css. */
+.board{padding:12px 16px 40px;max-width:1680px;margin:0 auto}
+/* the count bar: Reported state and Reporting status counts, each a filter */
+.counts{display:flex;flex-wrap:wrap;align-items:center;gap:0 14px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:2px 8px;margin-bottom:6px}
+.grp{display:flex;flex-wrap:wrap;align-items:center;gap:0 2px;min-width:0}
+.row-l{font:500 11.5px/1.2 var(--mono);letter-spacing:.02em;color:var(--muted);margin-right:6px}
+.sep{width:1px;height:22px;background:var(--line)}
+.card{display:inline-flex;align-items:center;gap:6px;min-height:44px;min-width:44px;padding:0 8px;border:1px solid transparent;border-radius:6px;
+  background:transparent;cursor:pointer;font-size:13px;color:var(--muted)}
+.card:hover{color:var(--ink);background:var(--panel-2)}
+.card[aria-pressed="true"]{color:var(--ink);border-color:var(--accent);background:var(--accent-soft)}
+.card .n{font:600 13px var(--mono);color:var(--ink)}
+.card.fault .n{color:var(--fault)}
+/* red only when at least one machine is faulted; grey at 0 (owner, 2026-11-28) */
+.card.fault[data-zero="true"] .n{color:var(--muted)}
+.card.fault[data-zero="true"] .dot{background:var(--grey)}
+.filt{margin:0 2px 10px;font-size:12.5px;color:var(--muted)}
+/* areas stack; inside a line, the machine cards sit in one row */
+.area{min-width:0;margin-bottom:14px}
+.area-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;margin:0 2px 8px}
+.area-h h2{margin:0;font:600 15px var(--display)}
+.area-n{font:500 12px var(--mono);color:var(--muted)}
+.area-sum{margin:0;font-size:12.5px;color:var(--muted)}
+.line-h{font:500 12px var(--mono);letter-spacing:.04em;color:var(--muted);margin:6px 2px 6px}
+.tiles{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:10px;align-items:stretch}
+.tile[data-match="false"]{opacity:.35}
+.tile{position:relative;display:flex;flex-direction:column;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:8px;
+  padding:11px 12px;min-width:0}
+/* Long texts fit (#98): every text wraps, none is cut off; model output shows its short label, the full text opens
+   on demand (a button) and shows on hover (its title). */
+.t-head{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-width:0}
+.t-name{font-weight:600;font-size:14px;overflow-wrap:anywhere;min-width:0}
+/* the machine name opens Investigate; the card itself selects the machine (the pick button's hit area covers it),
+   and the name, the full-text buttons, strip marks and the callout sit above that */
+.t-open{position:relative;z-index:1;display:inline-flex;align-items:center;min-height:44px;min-width:44px;color:inherit;text-decoration:none}
+.t-open:hover{text-decoration:underline}
+.t-src{font:400 11px var(--mono);color:var(--muted);overflow-wrap:anywhere;min-width:0}
+.t-pick{margin-left:auto;flex:none;padding:0;border:0;background:none;color:var(--ink);cursor:pointer;
+  font:600 10.5px var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.t-pick:not(:empty){padding:1px 6px;border:1px solid var(--line-2);border-radius:4px}
+.t-pick::after{content:"";position:absolute;inset:0;z-index:0;border-radius:8px}
+.t-pick:focus-visible{outline:none}
+.t-pick:focus-visible::after{outline:2px solid var(--accent);outline-offset:-2px}
+/* the selected machine, the one the panels below show: a ring in the ink colour (no state colour) */
+.tile[data-selected]{outline:2px solid var(--ink);outline-offset:2px}
+.t-row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;min-width:0}
+.t-last{font:400 11px var(--mono);color:var(--muted);white-space:nowrap}
+.t-main,.t-sub{font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
+.t-main{color:var(--ink)}
+/* a full-text button: its short lines, 44 px tall at least; it opens its full text below it */
+.more{position:relative;z-index:1;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;
+  width:100%;min-height:44px;margin:0;padding:2px 0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.more:hover>span{text-decoration:underline dotted}
+.more:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.t-full,.c-full{position:relative;z-index:1;margin:0 0 4px;font-size:12px;color:var(--ink);overflow-wrap:anywhere}
+.t-full p,.c-full p{margin:3px 0}
+.t-full p:last-child,.c-full p:last-child{color:var(--muted)}
+/* model output: periwinkle blue, one short line each */
+.t-dev,.t-health{font-size:12px;color:var(--accent);overflow-wrap:anywhere}
+.t-health{font-family:var(--mono);font-size:11px}
+.tile[data-state="Faulted"]{border-color:var(--fault);background:linear-gradient(var(--fault-soft),var(--panel) 70%)}
+.tile[data-warning]{border-color:var(--warn)}
+.tile[data-reporting="Silent"]{border:2px dashed var(--hatch)}
+.tile[data-reporting="Not listening"]{border-style:dashed}
+/* the amber callout under a warned machine, as in the concept: an inference, its reported state keeps its pill */
+.callout{position:absolute;z-index:4;top:calc(100% + 10px);left:0;width:max(100%,min(380px,calc(100vw - 32px)));
+  display:flex;flex-direction:column;gap:2px;background:var(--warn-soft);border:1px solid var(--warn);color:var(--ink);
+  border-radius:8px;padding:9px 11px 4px;font-size:13px;box-shadow:0 18px 30px -22px #000}
+.callout[data-end]{left:auto;right:0}
+.callout::before{content:"";position:absolute;top:-6px;left:24px;width:10px;height:10px;background:inherit;
+  border-left:1px solid var(--warn);border-top:1px solid var(--warn);transform:rotate(45deg)}
+.callout[data-end]::before{left:auto;right:24px}
+.c-eye{color:var(--warn);font:600 11px var(--mono);letter-spacing:.08em;text-transform:uppercase}
+.t-warn{font-weight:600;overflow-wrap:anywhere}
+.t-warn-detail{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.t-warn-episode{display:flex;align-items:center;min-height:44px;font-size:12.5px;font-weight:600;color:var(--warn);overflow-wrap:anywhere}
+/* one pulse when a machine's state or warning really changes between redraws; none with reduced motion */
+@keyframes pulse{from{box-shadow:0 0 0 0 var(--ring)}to{box-shadow:0 0 0 14px transparent}}
+.tile.changed{--ring:var(--muted);animation:pulse 1.2s ease-out 1}
+.tile.changed[data-warning]{--ring:var(--warn)}
+.tile.changed[data-state="Faulted"]{--ring:var(--fault)}
+@media (prefers-reduced-motion:reduce){.tile.changed{animation:none}}
+/* our outage: fine cross-hatch, no outline (a Silent machine is a bold hatch with a strong outline) */
+.outage{display:flex;align-items:center;gap:16px;padding:0 20px 0 0;min-height:46px;background:var(--panel-2);color:var(--ink);border-bottom:1px solid var(--line)}
+.outage .xh{align-self:stretch;width:64px;flex:none}
+.xh{background:repeating-linear-gradient(45deg,transparent 0 5px,var(--xh-line) 5px 6px),repeating-linear-gradient(-45deg,transparent 0 5px,var(--xh-line) 5px 6px),var(--xh-bg)}
+.o-text{display:flex;flex-direction:column;gap:2px;padding:6px 0;min-width:0}
+.outage strong{font:600 15px var(--display);overflow-wrap:anywhere}
+.o-sub{color:var(--muted);font-size:13px}
+.lastheard{margin:0 0 14px;padding:0;border:2px solid var(--hatch)}
+.lastheard h2{font:600 15px var(--display);margin:0;padding:8px 12px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}
+.scroll-x{overflow-x:auto}
+.lastheard table{border-collapse:collapse;width:100%}
+.lastheard th,.lastheard td{text-align:left;padding:7px 12px;font-size:13.5px;border-bottom:1px solid var(--line);white-space:nowrap}
+.lastheard th{font-weight:600;color:var(--muted);font-size:12.5px}
+.lastheard tr:last-child td{border-bottom:0}
+/* 15-min state strips at each card's foot: the server sends segments; marks are never narrower than 4 px */
+.strip{position:relative;z-index:1;flex:none;height:22px;margin:auto 0 0;border-radius:3px;background:var(--track);box-shadow:inset 0 0 0 1px var(--line)}
+.tile:has(.strip){padding-bottom:5px}
+.seg{position:absolute;top:0;bottom:0;cursor:pointer}
+/* a mark's target is 44 px tall (22 px mark + 12 px above + 10 px below); the focused mark sits on top */
+.seg::before{content:"";position:absolute;left:0;right:0;top:-12px;bottom:-10px}
+.seg:focus-visible{z-index:5}
+.s-run{background:var(--run)}
+.s-stop{background:repeating-linear-gradient(0deg,var(--grey) 0 3px,var(--grey-soft) 3px 6px)}
+.s-fault{background:var(--fault);z-index:3}
+.s-unknown{background:var(--line-2)}
+.s-silent{background:repeating-linear-gradient(45deg,var(--hatch) 0 2.5px,var(--hatch-bg) 2.5px 6px);box-shadow:inset 0 0 0 2px var(--hatch);z-index:2}
+.s-gap{background:repeating-linear-gradient(45deg,var(--xh-line) 0 1px,transparent 1px 5px),repeating-linear-gradient(-45deg,var(--xh-line) 0 1px,transparent 1px 5px),var(--xh-bg);z-index:1}
+.strip-key{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;margin:0 2px 12px;font-size:12.5px;color:var(--muted)}
+.strip-key>span{display:inline-flex;gap:6px;align-items:center}
+.strip-key>span:first-child{display:inline}
+.strip-key i{display:inline-block;width:20px;height:12px;border-radius:2px;flex:none}
+/* the selected machine's panels, as in the concept: Signals | Brain | Agent | Chat (#89; Signals #90, Chat #91).
+   Blue is model output only: inference tags, the orb, done and running ticks. Motion only on a real change. */
+.panels{display:grid;grid-template-columns:1.2fr 1.1fr 1.1fr 1.15fr;gap:16px;align-items:start;margin-top:4px}
+.p{display:flex;flex-direction:column;gap:10px}
+.p h2{margin:0}
+.p .sub{margin:-6px 0 0;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.p .empty{margin:0;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.p .btn{align-self:flex-start;max-width:100%;text-align:left}
+.p .state{margin-left:auto;font:500 11px var(--mono);color:var(--muted);text-align:right}
+.p .state.live,.p .state.ok{color:var(--accent)}
+.orb{width:22px;height:22px;position:relative;flex:none}
+.orb i{position:absolute;inset:0;border-radius:50%;border:1.5px solid var(--accent);opacity:.9}
+.orb i:nth-child(2){inset:5px;opacity:.6}
+.orb i:nth-child(3){inset:9px;background:var(--accent);border:0}
+.models{display:flex;flex-direction:column;gap:8px}
+.mdl{background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:9px 10px;display:grid;gap:5px;min-width:0}
+.mdl[data-state="output"]{border-color:var(--accent-line)}
+.mdl-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;min-width:0}
+.mdl .nm{font-weight:600;font-size:13px}
+.mdl .kind{font:400 10.5px var(--mono);color:var(--faint);text-transform:uppercase;letter-spacing:.08em;text-align:right;overflow-wrap:anywhere}
+.mdl .out{display:flex;flex-direction:column;align-items:flex-start;gap:3px;font-size:13px;color:var(--muted);min-width:0}
+.mdl .out b{color:var(--ink);font-weight:600;overflow-wrap:anywhere}
+.mdl[data-state="output"] .out b{color:var(--accent)}
+.mdl .out small{font-size:11.5px;overflow-wrap:anywhere}
+.mdl[data-state="off"] .out b,.mdl[data-state="error"] .out b{color:var(--muted);font-weight:500}
+.mdl[data-state="error"] .out b::before{content:"⚠ "}
+.mdl .bar{align-self:stretch;height:6px;background:var(--line);border-radius:3px;overflow:hidden}
+.mdl .bar i{display:block;height:100%;background:var(--accent);border-radius:3px}
+.mdl[data-model="early-warning"][data-state="output"] .bar i{background:var(--warn)}
+.p .tag{font:500 10px var(--mono);color:var(--accent);border:1px solid var(--accent-line);border-radius:4px;padding:2px 5px;letter-spacing:.06em}
+.memo{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted);border-top:1px dashed var(--line);padding-top:8px}
+.memo b{color:var(--ink);font:500 12px var(--mono);text-align:right;overflow-wrap:anywhere}
+.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px}
+.steps li{display:grid;grid-template-columns:20px minmax(0,1fr);gap:9px;align-items:start;font-size:13px;color:var(--faint)}
+.steps li small{display:block;font:400 11px var(--mono);color:var(--faint);margin-top:2px;overflow-wrap:anywhere}
+.steps li.ph{display:block;font:500 10.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--faint);margin-top:4px}
+.steps .ck{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--line-2);display:grid;place-items:center;margin-top:1px}
+.steps .st{overflow-wrap:anywhere}
+.steps li[data-status="done"],.steps li[data-status="running"]{color:var(--ink)}
+.steps li[data-status="done"] small,.steps li[data-status="running"] small{color:var(--muted)}
+.steps li[data-status="done"] .ck{border-color:var(--run);background:var(--run)}  /* finished: the run colour (owner, 2026-11-29) */
+.steps li[data-status="done"] .ck::after{content:"";width:8px;height:4px;border-left:2px solid var(--bg);border-bottom:2px solid var(--bg);transform:translateY(-1px) rotate(-45deg)}
+.steps li[data-status="running"] .ck{border-color:var(--accent);border-top-color:transparent;animation:spin .8s linear infinite}
+.steps li[data-status="skipped"] .ck::after{content:"";width:8px;height:2px;background:var(--muted)}
+.steps li[data-status="failed"]{color:var(--ink)}
+.steps li[data-status="failed"] .ck::after{content:"✕";font-size:11px;line-height:1;color:var(--ink)}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.steps li[data-status="running"] .ck{animation:none;border-style:dotted}}
+.path{margin:0;font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
+.path b{color:var(--ink);font-weight:600}
+@media (max-width:900px){
+  .tiles{grid-auto-flow:row;grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
+  .panels{grid-template-columns:1fr 1fr}
+}
+@media (max-width:640px){
+  .tiles{grid-template-columns:minmax(0,1fr)}
+  .callout{position:static;width:auto;margin:6px 0 10px}
+  .callout::before{display:none}
+  .sep{display:none}
+  .panels{grid-template-columns:1fr}
+}
+@media (max-width:600px){
+  .outage{flex-wrap:wrap;padding:8px 16px;gap:4px 12px}
+  .outage .xh{display:none}
+  .lastheard th,.lastheard td{padding:7px 8px}
+}
+</style>
+</head>
+<body>
+<header class="top" data-page="live"></header>
+<div id="outage" class="outage" role="status" hidden>
+  <span class="xh" aria-hidden="true"></span>
+  <div class="o-text"><span id="outage-labels"></span>
+    <span class="o-sub" data-t="outageSub"></span></div>
+</div>
+<main class="board" aria-labelledby="live-h">
+  <h1 id="live-h" class="vh" data-t="live">Live</h1>
+  <section id="live-status" class="status" role="status" hidden></section>
+  <section id="counts" class="counts" data-t-aria="counts" hidden>
+    <div class="grp" role="group" aria-labelledby="rl-state"><span class="row-l" id="rl-state" data-t="rlState"></span>
+      <button type="button" class="card fault" data-f="Faulted" data-zero="true" aria-pressed="false" data-t-title="hFaulted"><span class="dot m-fault" aria-hidden="true"></span><span class="w" data-t="Faulted"></span><span class="n">0</span></button>
+      <button type="button" class="card" data-f="Stopped" aria-pressed="false" data-t-title="hStopped"><span class="dot m-stop" aria-hidden="true"></span><span class="w" data-t="Stopped"></span><span class="n">0</span></button>
+      <button type="button" class="card" data-f="Running" aria-pressed="false" data-t-title="hRunning"><span class="dot m-run" aria-hidden="true"></span><span class="w" data-t="Running"></span><span class="n">0</span></button>
+      <button type="button" class="card" data-f="Unknown" aria-pressed="false" data-t-title="hUnknown"><span class="dot m-unknown" aria-hidden="true"></span><span class="w" data-t="Unknown"></span><span class="n">0</span></button>
+    </div>
+    <span class="sep" aria-hidden="true"></span>
+    <div class="grp" role="group" aria-labelledby="rl-rep"><span class="row-l" id="rl-rep" data-t="rlRep"></span>
+      <button type="button" class="card" data-f="Silent" aria-pressed="false" data-t-title="hSilent"><span class="dot m-silent" aria-hidden="true"></span><span class="w" data-t="Silent"></span><span class="n">0</span></button>
+      <button type="button" class="card" data-f="Quiet" aria-pressed="false" data-t-title="hQuiet"><span class="dot m-quiet" aria-hidden="true"></span><span class="w" data-t="Quiet"></span><span class="n">0</span></button>
+      <button type="button" class="card" data-f="Reporting" aria-pressed="false" data-t-title="hReporting"><span class="dot m-reporting" aria-hidden="true"></span><span class="w" data-t="Reporting"></span><span class="n">0</span></button>
+      <button type="button" class="card" data-f="Not listening" aria-pressed="false" data-t-title="hNotListening"><span class="dot m-gap" aria-hidden="true"></span><span class="w" data-t="Not listening"></span><span class="n">0</span></button>
+    </div>
+  </section>
+  <p class="filt" id="filt-row" hidden><span id="filt" aria-live="polite"></span> <span data-t="countsNote"></span></p>
+  <section id="last-heard" class="panel lastheard" aria-labelledby="lh-h" hidden>
+    <h2 id="lh-h"><span class="dot m-silent" aria-hidden="true"></span><span id="lh-title"></span></h2>
+    <div class="scroll-x"><table>
+      <thead><tr><th scope="col" data-t="thMachine"></th><th scope="col" data-t="thArea"></th><th scope="col" data-t="thHeard"></th><th scope="col" data-t="thState"></th><th scope="col" data-t="thValue"></th></tr></thead>
+      <tbody id="lh-rows"></tbody>
+    </table></div>
+  </section>
+  <div id="strip-key" class="strip-key" data-t-aria="stripLegend" hidden>
+    <span><b data-t="strips"></b>&nbsp;<span id="strip-window"></span></span>
+    <span><i class="s-run"></i><span data-t="Running"></span></span>
+    <span><i class="s-stop"></i><span data-t="kStop"></span></span>
+    <span><i class="s-fault"></i><span data-t="kFault"></span></span>
+    <span><i class="s-silent"></i><span data-t="kSilent"></span></span>
+    <span><i class="s-gap"></i><span data-t="kGap"></span></span>
+  </div>
+  <div id="machines" class="areas"></div>
+  <div id="panels" class="panels" data-t-aria="panels" hidden></div>
+  <p class="foot" data-t="foot"></p>
+</main>
+<script src="/board.js"></script>
+<script src="/panels.js"></script>
+<script src="/live.js"></script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "entryPath": ".open-design/embodiq-edge-warehouse-machine-stoppage-evidence/b-status-board-drill-in.html",
+      "title": "B · Status board + drill-in",
+      "skillId": "od:prototype:dashboard",
+      "explorationId": "embodiq-edge-warehouse-machine-stoppage-evidence",
+      "directionId": "b-status-board-drill-in",
+      "date": "2026-11-18T16:47:34.089Z",
+      "signature": {
+        "theme": "light",
+        "hero": "centred"
+      }
+    },
+    {
+      "entryPath": ".open-design/embodiq-edge-warehouse-machine-stoppage-evidence/a-status-list-band-strips.html",
+      "title": "A · Status list + band strips",
+      "skillId": "od:prototype:dashboard",
+      "explorationId": "embodiq-edge-warehouse-machine-stoppage-evidence",
+      "directionId": "a-status-list-band-strips",
+      "date": "2026-11-18T16:47:59.865Z",
+      "signature": {
+        "accent": "#1d2024",
+        "theme": "light",
+        "hero": "centred"
+      }
+    },
+    {
+      "entryPath": ".open-design/embodiq-edge-warehouse-machine-stoppage-evidence/c-split-list-timeline.html",
+      "title": "C · Split list + timeline",
+      "skillId": "od:prototype:dashboard",
+      "explorationId": "embodiq-edge-warehouse-machine-stoppage-evidence",
+      "directionId": "c-split-list-timeline",
+      "date": "2026-11-18T16:49:17.857Z",
+      "signature": {
+        "accent": "#f6f6f3",
+        "theme": "light",
+        "hero": "centred"
+      }
+    },
+    {
+      "entryPath": ".open-design/embodiq-edge-warehouse-machine-stoppage-evidence/merged.html",
+      "title": "Embodiq Live + Investigate (B with A's bands)",
+      "skillId": "od:prototype:dashboard",
+      "explorationId": "embodiq-edge-warehouse-machine-stoppage-evidence",
+      "date": "2026-11-18T21:02:07.512Z",
+      "signature": {
+        "theme": "light",
+        "hero": "centred"
+      }
+    }
+  ]
+}
