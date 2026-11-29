@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Embodiq Edge · Live board</title>
+<style>
+:root{
+  --bg:#dfe1e4; --panel:#eff0f2; --panel-2:#f7f7f8; --line:#c4c7cc; --line-2:#a9adb3;
+  --ink:#1b1f24; --ink-2:#454b53; --ink-3:#5d636b;
+  --run:#5c8a68; --run-soft:#dbe6dd;
+  --stop:#a87a22; --stop-soft:#f1e6cf;
+  --fault:#c4161c; --fault-soft:#f8dcdc;
+  --silent:#1d2126;
+  --focus:#1f5fbf;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --sans:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 var(--sans);font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.mono{font-family:var(--mono)}
+
+/* top bar */
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:20px;height:56px;padding:0 20px;background:#2a2e34;color:#eef0f2}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;letter-spacing:.01em}
+.brand svg{flex:none}
+.nav{display:flex;gap:2px;margin-left:8px}
+.nav a{color:#c9ccd1;text-decoration:none;padding:8px 12px;border-radius:4px;font-size:15px}
+.nav a[aria-current]{background:#41464e;color:#fff;font-weight:600}
+.top .meta{margin-left:auto;display:flex;gap:14px;align-items:center;font-size:14px;color:#c9ccd1}
+.pill{border:1px solid #6b7079;border-radius:999px;padding:3px 10px;color:#eef0f2}
+.ro{border-color:#8a8f97}
+
+/* collector outage band — the only band on the page */
+.outage{display:flex;align-items:center;gap:16px;padding:0 20px 0 0;min-height:46px;background:#3a3f47;color:#fff;border-bottom:3px solid #1b1f24}
+.outage .xh{align-self:stretch;width:64px;flex:none;background:
+  repeating-linear-gradient(45deg,transparent 0 5px,#9aa0a8 5px 6.5px),
+  repeating-linear-gradient(-45deg,transparent 0 5px,#9aa0a8 5px 6.5px),#3a3f47}
+.outage strong{font-size:16px}
+.outage .o-sub{color:#d5d8dc;font-size:14px}
+.outage a{margin-left:auto;color:#fff;font-size:14px;font-weight:600;text-underline-offset:3px}
+
+/* layout */
+.wrap{display:grid;grid-template-columns:minmax(0,60fr) minmax(0,40fr);gap:0;align-items:start}
+.board{padding:18px 20px 40px}
+.drill{position:sticky;top:56px;max-height:calc(100vh - 56px);overflow:auto;background:var(--panel-2);border-left:2px solid var(--line-2);padding:18px 22px 40px}
+
+.h-row{display:flex;align-items:baseline;gap:12px;margin:0 0 10px}
+h1{font-size:22px;margin:0;font-weight:700}
+h2{font-size:17px;margin:0;font-weight:700}
+.muted{color:var(--ink-3);font-size:14px}
+
+/* filter cards */
+.cards{display:grid;gap:8px;margin-bottom:8px}
+.cards.state{grid-template-columns:repeat(4,1fr)}
+.cards.rep{grid-template-columns:repeat(3,1fr) 1.333fr}
+.row-l{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin:12px 0 6px}
+.card{display:grid;grid-template-columns:28px 1fr;grid-template-rows:auto auto;column-gap:10px;align-items:center;text-align:left;
+  background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px 12px;cursor:pointer;min-height:68px}
+.card:hover{border-color:var(--ink-2)}
+.card[aria-pressed="true"]{border:2px solid var(--ink);padding:9px 11px;background:#fff}
+.card .sw{grid-row:1/3;width:28px;height:44px;border-radius:3px}
+.card .n{font-size:28px;font-weight:700;line-height:1}
+.card .w{font-size:15px;font-weight:600}
+.card .w small{display:block;font-weight:400;color:var(--ink-3);font-size:14px}
+.card.fault .n{color:var(--fault)}
+.card.note{cursor:default;grid-template-columns:1fr;background:transparent;border-style:dashed}
+.card.note p{margin:0;font-size:14px;color:var(--ink-2)}
+
+/* state swatches — colour + pattern + word */
+.sw{position:relative;display:inline-block;flex:none}
+.sw-run{background:var(--run)}
+.sw-stop{background:repeating-linear-gradient(0deg,var(--stop) 0 3px,var(--stop-soft) 3px 6px);box-shadow:inset 0 0 0 1.5px var(--stop)}
+.sw-fault{background:var(--fault)}
+.sw-silent{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px);box-shadow:inset 0 0 0 2px var(--silent)}
+.sw-quiet{background:var(--run-soft);box-shadow:inset 0 0 0 2px var(--run)}
+.sw-rep{background:var(--run)}
+.bang{position:absolute;inset:0;display:grid;place-items:center;color:#fff;font-weight:900;font-size:15px;line-height:1}
+
+/* last heard */
+.lastheard{margin:14px 0 16px;background:#fff;border:2px solid var(--silent);border-radius:6px}
+.lastheard h2{font-size:15px;padding:8px 12px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}
+.lastheard h2 .sw{width:18px;height:18px;border-radius:2px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:7px 12px;font-size:14px;border-bottom:1px solid #e3e5e8;white-space:nowrap}
+th{font-weight:600;color:var(--ink-3);font-size:13px}
+tr:last-child td{border-bottom:0}
+.stale{display:inline-block;border:1px dashed var(--ink-2);border-radius:3px;padding:0 6px;font-size:13px;color:var(--ink-2)}
+
+/* area columns */
+.areas{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.area{min-width:0}
+.areas{gap:10px}
+.area-h{border-bottom:2px solid var(--ink);margin-bottom:6px;padding-bottom:6px;display:grid;grid-template-columns:1fr auto;row-gap:2px}
+.area-h h3{margin:0;font-size:16px}
+.area-n{font-size:14px;color:var(--ink-3)}
+.area-sum{grid-column:1/3;margin:0;font-size:14px;color:var(--ink-2);display:flex;gap:6px;align-items:flex-start}
+.sum-mark{width:10px;height:10px;margin-top:5px;border-radius:2px;flex:none}
+.line-h{font-size:13px;color:var(--ink-3);margin:8px 0 3px;font-weight:600}
+.tile{display:flex;gap:0;width:100%;text-align:left;margin:0 0 3px;padding:0;background:var(--panel);border:1px solid var(--line);border-radius:4px;cursor:pointer;overflow:hidden;min-height:30px}
+.tile:hover{border-color:var(--ink-2)}
+.tile .sw{width:8px;align-self:stretch}
+.tile.two .sw{width:22px}
+.tile .t-body{display:flex;flex-direction:column;padding:4px 8px;min-width:0;flex:1}
+.t-name{font-weight:650;font-size:14px;overflow-wrap:anywhere}
+.t-main{font-size:14px;overflow-wrap:anywhere}
+.tile:not(.two) .t-main{color:var(--ink-3)}
+.t-sub{font-size:13px;color:var(--ink-3);overflow-wrap:anywhere}
+.tile.t-fault{background:var(--fault-soft);border-color:var(--fault)}
+.tile.t-fault .t-main{color:#8f0d12;font-weight:650}
+.tile.t-stop{background:#f6efe0}
+.tile.t-stop .t-main{color:#6e4f12;font-weight:600}
+.tile.t-silent{border:2.5px solid var(--silent);background:repeating-linear-gradient(45deg,#fff 0 9px,#e6e7e9 9px 12px)}
+.tile.t-silent .t-main{font-weight:650}
+.tile[data-rep="Quiet"] .t-main::after{content:" · Quiet";color:var(--ink-3)}
+.tile.is-selected{outline:3px solid var(--ink);outline-offset:1px;position:relative}
+.tile.is-selected::after{content:"";position:absolute}
+.board[data-f] .tile{opacity:.28}
+.board[data-f="Running"] .tile[data-state="Running"],
+.board[data-f="Stopped"] .tile[data-state="Stopped"],
+.board[data-f="Faulted"] .tile[data-state="Faulted"],
+.board[data-f="Unknown"] .tile[data-state="Unknown"],
+.board[data-f="Reporting"] .tile[data-rep="Reporting"],
+.board[data-f="Quiet"] .tile[data-rep="Quiet"],
+.board[data-f="Silent"] .tile[data-rep="Silent"]{opacity:1}
+.filt-state{font-size:14px;color:var(--ink-2);min-height:20px;margin:4px 0 10px}
+
+/* drill-in */
+.crumb{font-size:14px;color:var(--ink-3);margin-bottom:6px;display:flex;gap:8px;align-items:center}
+.crumb a{color:var(--ink-2)}
+.d-title{display:flex;gap:12px;align-items:center;margin-bottom:10px}
+.d-title .sw{width:34px;height:34px;border-radius:4px}
+.d-title h2{font-size:20px}
+.d-title .d-state{font-size:16px;font-weight:700;color:#8f0d12}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:0 0 14px;padding:10px 12px;background:#fff;border:1px solid var(--line);border-radius:6px}
+.facts dt{font-size:14px;color:var(--ink-3)}
+.facts dd{margin:0;font-size:14px}
+.sec-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:14px 0 6px}
+.sec-h h3{margin:0;font-size:15px}
+.tl,.strip{display:block;width:100%;height:auto;background:#fff;border:1px solid var(--line);border-radius:6px}
+.tl text{font-family:var(--sans)}
+.ln{font-size:12.5px;font-weight:650;fill:var(--ink)}
+.ls{font-size:11.5px;fill:var(--ink-3)}
+.tick{font-size:11px;fill:var(--ink-3)}
+.grid{stroke:#e6e8eb;stroke-width:1}
+.f-run{fill:var(--run)}
+.f-fault{fill:var(--fault)}
+.f-silent{fill:url(#p-silent);stroke:var(--silent);stroke-width:2}
+.f-collector{fill:url(#p-coll)}
+.track{fill:#f3f4f5;stroke:#d6d8dc}
+.code0{stroke:#9aa0a8;stroke-width:2}
+.cv{font-size:11px;fill:var(--ink-3)}
+.late{fill:#fff;stroke:var(--ink);stroke-width:2.2}
+.band{fill:#3a3f47}
+.bandt{font-size:11.5px;fill:#fff;font-weight:600}
+.note{font-size:11.5px;fill:var(--ink-2)}
+.tickm{stroke:var(--ink-2);stroke-width:1.2}
+.cursor{stroke:var(--ink);stroke-width:2;stroke-dasharray:4 3}
+.curl{fill:var(--ink)}
+.curt{font-size:12px;fill:#fff;font-weight:700;font-family:var(--mono)}
+.vt{font-size:11.5px;fill:#fff;font-weight:600}
+.vf{font-size:12px;fill:#8f0d12;font-weight:700}
+.future{fill:#f1f2f3}
+.futl{font-size:11.5px;fill:var(--ink-3)}
+.axis{stroke:var(--line-2);stroke-width:1.5}
+.m-fault{fill:var(--fault)}
+.m-stop{fill:var(--stop)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:8px 0 0;font-size:13px;color:var(--ink-2)}
+.legend span{display:inline-flex;gap:6px;align-items:center}
+.legend i{display:inline-block;width:18px;height:12px;border-radius:2px}
+.lg-coll{background:repeating-linear-gradient(45deg,transparent 0 3px,#3a3f47 3px 4px),repeating-linear-gradient(-45deg,transparent 0 3px,#3a3f47 3px 4px),#d9dadd}
+.lg-late{border:2px solid var(--ink);border-radius:50% !important;width:12px !important;background:#fff}
+
+.close{background:#fff;border:1px solid var(--line);border-radius:6px;margin-top:8px}
+.close ol{list-style:none;margin:0;padding:0}
+.close li{display:grid;grid-template-columns:20px 1fr auto;gap:4px 10px;padding:9px 12px;border-top:1px solid #e3e5e8;align-items:start}
+.close li .sw{width:14px;height:14px;margin-top:3px;border-radius:2px}
+.close .who{font-weight:650;font-size:14px}
+.close .what{font-size:14px;font-family:var(--mono)}
+.close .off{font-size:14px;font-weight:700;font-family:var(--mono);text-align:right}
+.close .rule{grid-column:2/4;font-size:14px;color:var(--ink-2)}
+.close .strip{border:0;border-radius:0}
+
+.trunc{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 6px;padding:9px 12px;border:1px solid var(--line-2);border-left:4px solid var(--ink-2);background:#fff;border-radius:4px;font-size:14px}
+.btn{display:inline-flex;align-items:center;min-height:34px;padding:0 12px;border:1px solid var(--ink-2);border-radius:4px;background:#fff;font-weight:600;font-size:14px;cursor:pointer;text-decoration:none;color:var(--ink)}
+.btn:hover{background:#eceef0}
+.raw td.mono{font-size:13px}
+.raw{background:#fff;border:1px solid var(--line);border-radius:6px;overflow:auto}
+.foot{margin-top:14px;font-size:13px;color:var(--ink-3)}
+
+@media (max-width:1180px){
+  .wrap{grid-template-columns:1fr}
+  .drill{position:static;max-height:none;border-left:0;border-top:2px solid var(--line-2)}
+  .areas{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:620px){
+  .areas,.cards.state,.cards.rep{grid-template-columns:1fr 1fr}
+  .nav,.top .meta .pill:not(.ro){display:none}
+  .outage{flex-wrap:wrap;padding:8px 16px}
+  .outage .xh{display:none}
+  .board,.drill{padding-left:16px;padding-right:16px}
+  th,td{white-space:normal}
+}
+</style>
+</head>
+<body>
+<header class="top" data-od-id="topbar">
+  <div class="brand"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="1" y="1" width="20" height="20" rx="4" fill="none" stroke="#eef0f2" stroke-width="2"/><path d="M5 15h3l2-8 2 8h5" fill="none" stroke="#eef0f2" stroke-width="2"/></svg>Embodiq Edge</div>
+  <nav class="nav" aria-label="Main">
+    <a href="#board" aria-current="page">Live</a><a href="#drill">Investigate</a><a href="#raw">Raw reports</a><a href="#">Sources</a>
+  </nav>
+  <div class="meta">
+    <span class="pill">Site: DC-North · fleet simulated</span>
+    <span class="pill ro">Read-only</span>
+    <span><span class="mono">14:06:40</span> · times in UTC+01:00</span>
+  </div>
+</header>
+
+<div class="outage" role="status" data-od-id="collector-outage">
+  <span class="xh" aria-hidden="true"></span>
+  <strong>Embodiq not listening 14:02:10–14:04:05</strong>
+  <span class="o-sub">Our collector stopped for 1 m 55 s. No machine's reports were received. 3 late reports from Robot-1 arrived 14:04:07.</span>
+  <a href="#drill">See in Investigate</a>
+</div>
+
+<div class="wrap">
+<main class="board" id="board" data-od-id="status-board">
+  <div class="h-row"><h1>Live</h1><span class="muted">50 simulated machines · 4 areas · updated 14:06:40</span></div>
+
+  <div class="row-l" id="rl-state">Reported state · what the machine says</div>
+  <div class="cards state" role="group" aria-labelledby="rl-state" data-od-id="cards-reported-state"><button type="button" class="card fault" data-f="Faulted" aria-pressed="false"><span class="sw sw-fault" aria-hidden="true"><span class=bang>!</span></span><span class="n">3</span><span class="w">Faulted<small>active fault code</small></span></button><button type="button" class="card " data-f="Stopped" aria-pressed="false"><span class="sw sw-stop" aria-hidden="true"></span><span class="n">4</span><span class="w">Stopped<small>says not moving</small></span></button><button type="button" class="card " data-f="Running" aria-pressed="false"><span class="sw sw-run" aria-hidden="true"></span><span class="n">41</span><span class="w">Running<small>says moving</small></span></button><button type="button" class="card " data-f="Unknown" aria-pressed="false"><span class="sw sw-silent" aria-hidden="true"></span><span class="n">2</span><span class="w">Unknown<small>Silent, so stale</small></span></button></div>
+  <div class="row-l" id="rl-rep">Reporting status · are we hearing it</div>
+  <div class="cards rep" role="group" aria-labelledby="rl-rep" data-od-id="cards-reporting-status"><button type="button" class="card " data-f="Silent" aria-pressed="false"><span class="sw sw-silent" aria-hidden="true"></span><span class="n">2</span><span class="w">Silent<small>reports not reaching us</small></span></button><button type="button" class="card " data-f="Quiet" aria-pressed="false"><span class="sw sw-quiet" aria-hidden="true"></span><span class="n">7</span><span class="w">Quiet<small>connected, no changes</small></span></button><button type="button" class="card " data-f="Reporting" aria-pressed="false"><span class="sw sw-rep" aria-hidden="true"></span><span class="n">41</span><span class="w">Reporting<small>changes arriving</small></span></button><div class="card note"><p>Counts are filters. Click one to dim the rest. Board order never changes: area, then line.</p></div></div>
+  <p class="filt-state" id="filt" aria-live="polite">Showing all 50 machines.</p>
+
+  <section class="lastheard" aria-labelledby="lh-h" data-od-id="last-heard">
+    <h2 id="lh-h"><span class="sw sw-silent" aria-hidden="true"></span>Last heard · 2 Silent machines</h2>
+    <table>
+      <thead><tr><th scope="col">Machine</th><th scope="col">Area</th><th scope="col">Last heard</th><th scope="col">Last reported state</th><th scope="col"></th></tr></thead>
+      <tbody>
+        <tr><td><b>Induct-2</b></td><td>Sortation · Loop 1</td><td class="mono">14:06:11.0</td><td>Stopped</td><td><span class="stale">stale</span></td></tr>
+        <tr><td><b>IB-Scan-2</b></td><td>Inbound · Line A</td><td class="mono">14:05:58.4</td><td>Running</td><td><span class="stale">stale</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <div class="areas" data-od-id="area-columns">
+<section class="area" aria-labelledby="a-IB" data-od-id="area-ib">
+  <header class="area-h"><h3 id="a-IB">Inbound</h3><span class="area-n">12</span>
+  <p class="area-sum"><span class="sum-mark sw-fault" aria-hidden="true"></span>Inbound 2 Faulted · 1 Silent · 1 Stopped · 8 Running</p></header>
+  <div class="line-h">Line A</div><button type="button" class="tile t-fault two is-selected" aria-current="true" data-state="Faulted" data-rep="Reporting" title="Conveyor-1: Faulted 42 · reports not running" aria-label="Conveyor-1: Faulted 42 · reports not running"><span class="sw sw-fault" aria-hidden="true"><span class="bang" aria-hidden="true">!</span></span><span class="t-body"><span class="t-name">Conveyor-1</span><span class="t-main">Faulted 42 · reports not running</span><span class="t-sub">OPC UA · for 8 s</span></span></button><button type="button" class="tile t-fault two" data-state="Faulted" data-rep="Reporting" title="Robot-1: Faulted 17 · robot says faulted" aria-label="Robot-1: Faulted 17 · robot says faulted"><span class="sw sw-fault" aria-hidden="true"><span class="bang" aria-hidden="true">!</span></span><span class="t-body"><span class="t-name">Robot-1</span><span class="t-main">Faulted 17 · robot says faulted</span><span class="t-sub">Sparkplug B · for 9 s</span></span></button><button type="button" class="tile t-stop two" data-state="Stopped" data-rep="Reporting" title="Robot-2: Stopped (robot says idle)" aria-label="Robot-2: Stopped (robot says idle)"><span class="sw sw-stop" aria-hidden="true"></span><span class="t-body"><span class="t-name">Robot-2</span><span class="t-main">Stopped (robot says idle)</span><span class="t-sub">Sparkplug B · for 3 m 40 s</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Conveyor-2: Running for 1 h 12 m" aria-label="Conveyor-2: Running for 1 h 12 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Conveyor-2</span><span class="t-main">Running for 1 h 12 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Depal-1: Running for 21 s" aria-label="Depal-1: Running for 21 s"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Depal-1</span><span class="t-main">Running for 21 s</span></span></button><button type="button" class="tile t-silent two" data-state="Unknown" data-rep="Silent" title="IB-Scan-2: Silent · last said Running · stale" aria-label="IB-Scan-2: Silent · last said Running · stale"><span class="sw sw-silent" aria-hidden="true"></span><span class="t-body"><span class="t-name">IB-Scan-2</span><span class="t-main">Silent · last said Running · stale</span><span class="t-sub">last heard 14:05:58.4</span></span></button><div class="line-h">Line B</div><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Conveyor-3: Running for 2 h 04 m" aria-label="Conveyor-3: Running for 2 h 04 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Conveyor-3</span><span class="t-main">Running for 2 h 04 m</span></span></button><button type="button" class="tile t-run two" data-state="Running" data-rep="Quiet" title="Dock-Leveller-1: Running for 48 m" aria-label="Dock-Leveller-1: Running for 48 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Dock-Leveller-1</span><span class="t-main">Running for 48 m</span><span class="t-sub">Quiet · connected, no changes</span></span></button><button type="button" class="tile t-run two" data-state="Running" data-rep="Quiet" title="Dock-Leveller-2: Running for 48 m" aria-label="Dock-Leveller-2: Running for 48 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Dock-Leveller-2</span><span class="t-main">Running for 48 m</span><span class="t-sub">Quiet · connected, no changes</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Dock-Leveller-3: Running for 6 m 10 s" aria-label="Dock-Leveller-3: Running for 6 m 10 s"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Dock-Leveller-3</span><span class="t-main">Running for 6 m 10 s</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Scale-1: Running for 35 m" aria-label="Scale-1: Running for 35 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Scale-1</span><span class="t-main">Running for 35 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="IB-Scan-1: Running for 1 h 12 m" aria-label="IB-Scan-1: Running for 1 h 12 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">IB-Scan-1</span><span class="t-main">Running for 1 h 12 m</span></span></button>
+</section>
+<section class="area" aria-labelledby="a-SO" data-od-id="area-so">
+  <header class="area-h"><h3 id="a-SO">Sortation</h3><span class="area-n">14</span>
+  <p class="area-sum"><span class="sum-mark sw-fault" aria-hidden="true"></span>Sortation 1 Faulted · 1 Silent · 1 Stopped · 11 Running</p></header>
+  <div class="line-h">Loop 1</div><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Induct-1: Running for 1 h 40 m" aria-label="Induct-1: Running for 1 h 40 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Induct-1</span><span class="t-main">Running for 1 h 40 m</span></span></button><button type="button" class="tile t-silent two" data-state="Unknown" data-rep="Silent" title="Induct-2: Silent · last said Stopped · stale" aria-label="Induct-2: Silent · last said Stopped · stale"><span class="sw sw-silent" aria-hidden="true"></span><span class="t-body"><span class="t-name">Induct-2</span><span class="t-main">Silent · last said Stopped · stale</span><span class="t-sub">last heard 14:06:11.0</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Sorter-1: Running for 2 h 19 m" aria-label="Sorter-1: Running for 2 h 19 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Sorter-1</span><span class="t-main">Running for 2 h 19 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Sorter-2: Running for 2 h 19 m" aria-label="Sorter-2: Running for 2 h 19 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Sorter-2</span><span class="t-main">Running for 2 h 19 m</span></span></button><button type="button" class="tile t-fault two" data-state="Faulted" data-rep="Reporting" title="Sorter-3: Faulted 31 · still reports running" aria-label="Sorter-3: Faulted 31 · still reports running"><span class="sw sw-fault" aria-hidden="true"><span class="bang" aria-hidden="true">!</span></span><span class="t-body"><span class="t-name">Sorter-3</span><span class="t-main">Faulted 31 · still reports running</span><span class="t-sub">for 1 m 02 s</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Divert-1: Running for 17 m" aria-label="Divert-1: Running for 17 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Divert-1</span><span class="t-main">Running for 17 m</span></span></button><button type="button" class="tile t-run two" data-state="Running" data-rep="Quiet" title="Divert-2: Running for 17 m" aria-label="Divert-2: Running for 17 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Divert-2</span><span class="t-main">Running for 17 m</span><span class="t-sub">Quiet · connected, no changes</span></span></button><div class="line-h">Loop 2</div><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Divert-3: Running for 54 m" aria-label="Divert-3: Running for 54 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Divert-3</span><span class="t-main">Running for 54 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Divert-4: Running for 54 m" aria-label="Divert-4: Running for 54 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Divert-4</span><span class="t-main">Running for 54 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Divert-5: Running for 11 m" aria-label="Divert-5: Running for 11 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Divert-5</span><span class="t-main">Running for 11 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Divert-6: Running for 11 m" aria-label="Divert-6: Running for 11 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Divert-6</span><span class="t-main">Running for 11 m</span></span></button><button type="button" class="tile t-stop two" data-state="Stopped" data-rep="Reporting" title="Divert-7: Stopped for 5 s" aria-label="Divert-7: Stopped for 5 s"><span class="sw sw-stop" aria-hidden="true"></span><span class="t-body"><span class="t-name">Divert-7</span><span class="t-main">Stopped for 5 s</span><span class="t-sub">Running=false</span></span></button><button type="button" class="tile t-run two" data-state="Running" data-rep="Quiet" title="Recirc-1: Running for 3 h 02 m" aria-label="Recirc-1: Running for 3 h 02 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Recirc-1</span><span class="t-main">Running for 3 h 02 m</span><span class="t-sub">Quiet · connected, no changes</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Sort-Scan-1: Running for 2 h 19 m" aria-label="Sort-Scan-1: Running for 2 h 19 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Sort-Scan-1</span><span class="t-main">Running for 2 h 19 m</span></span></button>
+</section>
+<section class="area" aria-labelledby="a-OB" data-od-id="area-ob">
+  <header class="area-h"><h3 id="a-OB">Outbound</h3><span class="area-n">12</span>
+  <p class="area-sum"><span class="sum-mark sw-stop" aria-hidden="true"></span>Outbound 1 Stopped · 11 Running</p></header>
+  <div class="line-h">Lanes 1–6</div><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Lane-1: Running for 26 m" aria-label="Lane-1: Running for 26 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Lane-1</span><span class="t-main">Running for 26 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Lane-2: Running for 26 m" aria-label="Lane-2: Running for 26 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Lane-2</span><span class="t-main">Running for 26 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Lane-3: Running for 4 m 51 s" aria-label="Lane-3: Running for 4 m 51 s"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Lane-3</span><span class="t-main">Running for 4 m 51 s</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Lane-4: Running for 26 m" aria-label="Lane-4: Running for 26 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Lane-4</span><span class="t-main">Running for 26 m</span></span></button><button type="button" class="tile t-run two" data-state="Running" data-rep="Quiet" title="Lane-5: Running for 1 h 05 m" aria-label="Lane-5: Running for 1 h 05 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Lane-5</span><span class="t-main">Running for 1 h 05 m</span><span class="t-sub">Quiet · connected, no changes</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Lane-6: Running for 1 h 05 m" aria-label="Lane-6: Running for 1 h 05 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Lane-6</span><span class="t-main">Running for 1 h 05 m</span></span></button><div class="line-h">Spiral + dock</div><button type="button" class="tile t-stop two" data-state="Stopped" data-rep="Reporting" title="Spiral-1: Stopped for 12 m 30 s" aria-label="Spiral-1: Stopped for 12 m 30 s"><span class="sw sw-stop" aria-hidden="true"></span><span class="t-body"><span class="t-name">Spiral-1</span><span class="t-main">Stopped for 12 m 30 s</span><span class="t-sub">Running=false</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Spiral-2: Running for 2 h 40 m" aria-label="Spiral-2: Running for 2 h 40 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Spiral-2</span><span class="t-main">Running for 2 h 40 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="OB-Scan-1: Running for 2 h 40 m" aria-label="OB-Scan-1: Running for 2 h 40 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">OB-Scan-1</span><span class="t-main">Running for 2 h 40 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Labeller-1: Running for 33 m" aria-label="Labeller-1: Running for 33 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Labeller-1</span><span class="t-main">Running for 33 m</span></span></button><button type="button" class="tile t-run two" data-state="Running" data-rep="Quiet" title="Labeller-2: Running for 33 m" aria-label="Labeller-2: Running for 33 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Labeller-2</span><span class="t-main">Running for 33 m</span><span class="t-sub">Quiet · connected, no changes</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Dock-Conv-1: Running for 9 m 14 s" aria-label="Dock-Conv-1: Running for 9 m 14 s"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Dock-Conv-1</span><span class="t-main">Running for 9 m 14 s</span></span></button>
+</section>
+<section class="area" aria-labelledby="a-PA" data-od-id="area-pa">
+  <header class="area-h"><h3 id="a-PA">Palletising</h3><span class="area-n">12</span>
+  <p class="area-sum"><span class="sum-mark sw-stop" aria-hidden="true"></span>Palletising 1 Stopped · 11 Running</p></header>
+  <div class="line-h">Cell 1</div><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Palletiser-1: Running for 41 m" aria-label="Palletiser-1: Running for 41 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Palletiser-1</span><span class="t-main">Running for 41 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Pal-Robot-1: Running for 41 m" aria-label="Pal-Robot-1: Running for 41 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Pal-Robot-1</span><span class="t-main">Running for 41 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Wrapper-1: Running for 2 m 08 s" aria-label="Wrapper-1: Running for 2 m 08 s"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Wrapper-1</span><span class="t-main">Running for 2 m 08 s</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Pal-Conv-1: Running for 41 m" aria-label="Pal-Conv-1: Running for 41 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Pal-Conv-1</span><span class="t-main">Running for 41 m</span></span></button><button type="button" class="tile t-run two" data-state="Running" data-rep="Quiet" title="Pal-Conv-2: Running for 41 m" aria-label="Pal-Conv-2: Running for 41 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Pal-Conv-2</span><span class="t-main">Running for 41 m</span><span class="t-sub">Quiet · connected, no changes</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Pal-Scan-1: Running for 1 h 50 m" aria-label="Pal-Scan-1: Running for 1 h 50 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Pal-Scan-1</span><span class="t-main">Running for 1 h 50 m</span></span></button><div class="line-h">Cell 2</div><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Palletiser-2: Running for 19 m" aria-label="Palletiser-2: Running for 19 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Palletiser-2</span><span class="t-main">Running for 19 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Pal-Robot-2: Running for 19 m" aria-label="Pal-Robot-2: Running for 19 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Pal-Robot-2</span><span class="t-main">Running for 19 m</span></span></button><button type="button" class="tile t-stop two" data-state="Stopped" data-rep="Reporting" title="Wrapper-2: Stopped for 6 m 02 s" aria-label="Wrapper-2: Stopped for 6 m 02 s"><span class="sw sw-stop" aria-hidden="true"></span><span class="t-body"><span class="t-name">Wrapper-2</span><span class="t-main">Stopped for 6 m 02 s</span><span class="t-sub">Running=false</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Pal-Conv-3: Running for 19 m" aria-label="Pal-Conv-3: Running for 19 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Pal-Conv-3</span><span class="t-main">Running for 19 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Pal-Conv-4: Running for 1 h 02 m" aria-label="Pal-Conv-4: Running for 1 h 02 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Pal-Conv-4</span><span class="t-main">Running for 1 h 02 m</span></span></button><button type="button" class="tile t-run" data-state="Running" data-rep="Reporting" title="Stretch-Hood-1: Running for 3 h 15 m" aria-label="Stretch-Hood-1: Running for 3 h 15 m"><span class="sw sw-run" aria-hidden="true"></span><span class="t-body"><span class="t-name">Stretch-Hood-1</span><span class="t-main">Running for 3 h 15 m</span></span></button>
+</section>
+  </div>
+</main>
+
+<aside class="drill" id="drill" aria-labelledby="d-h" data-od-id="investigate-drill-in">
+  <div class="crumb"><a href="#board">Live</a><span aria-hidden="true">/</span><span>Investigate</span><span aria-hidden="true">/</span><span>Conveyor-1 stoppage</span></div>
+  <div class="d-title">
+    <span class="sw sw-fault" aria-hidden="true"><span class="bang" style="font-size:20px">!</span></span>
+    <div><h2 id="d-h">Conveyor-1 <span class="muted">· Inbound · Line A</span></h2>
+    <div class="d-state">Faulted 42 · reports not running</div></div>
+  </div>
+  <dl class="facts" data-od-id="header-facts">
+    <dt>Change</dt><dd><span class="mono">Running=false</span> at <span class="mono">14:06:32.2</span> by arrival</dd>
+    <dt>With it</dt><dd><span class="mono">FaultCode=42</span>, arrived together</dd>
+    <dt>Source</dt><dd>OPC UA · simulated conveyor · quality Good</dd>
+    <dt>Reporting</dt><dd>Reporting · last report 14:06:32.2</dd>
+    <dt>Window</dt><dd><span class="mono">13:56:32 – 14:16:32</span> (±10 min) · 1 collection gap</dd>
+  </dl>
+
+  <div class="sec-h"><h3>Timeline · ±10 min</h3><span class="muted">by arrival time</span></div>
+  <svg class="tl" viewBox="0 0 600 300" role="img" aria-labelledby="tl-t tl-d">
+<title id="tl-t">Conveyor-1 and Robot-1, 13:56:32 to 14:16:32</title>
+<desc id="tl-d">Five lanes. Collector gap 14:02:10 to 14:04:05 crosshatched across all lanes. Robot-1 Silent 14:01:40 to 14:01:52, then rebirth. Three late reports drawn hollow at robot-claimed times inside the gap, arrived 14:04:07. Robot-1 Faulted 17 at 14:06:31.2 robot time, unverified. Conveyor-1 Faulted 42 at 14:06:32.2 by arrival. Cursor at 14:06:32.2.</desc>
+<defs>
+  <pattern id="p-silent" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#f4f4f2"/><rect width="3.2" height="8" fill="#1d2126"/></pattern>
+  <pattern id="p-coll" width="7" height="7" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="#d9dadd"/><path d="M0 0L7 7M7 0L0 7" stroke="#3a3f47" stroke-width="1.1"/></pattern>
+</defs>
+<text x="0" y="58" class="ln">Conveyor-1</text><text x="0" y="72" class="ls">reported state</text><text x="0" y="98" class="ln">Conveyor-1</text><text x="0" y="112" class="ls">fault code</text><text x="0" y="148" class="ln">Robot-1</text><text x="0" y="162" class="ls">reported state</text><text x="0" y="188" class="ln">Robot-1</text><text x="0" y="202" class="ls">late reports</text><text x="0" y="228" class="ln">Robot-1</text><text x="0" y="242" class="ls">fault code</text>
+<line x1="159.6" y1="34" x2="159.6" y2="262" class="grid"/><text x="159.6" y="280" class="tick" text-anchor="middle">13:58</text><line x1="202.8" y1="34" x2="202.8" y2="262" class="grid"/><text x="202.8" y="280" class="tick" text-anchor="middle">14:00</text><line x1="246.0" y1="34" x2="246.0" y2="262" class="grid"/><text x="246.0" y="280" class="tick" text-anchor="middle">14:02</text><line x1="289.2" y1="34" x2="289.2" y2="262" class="grid"/><text x="289.2" y="280" class="tick" text-anchor="middle">14:04</text><line x1="332.4" y1="34" x2="332.4" y2="262" class="grid"/><text x="332.4" y="280" class="tick" text-anchor="middle">14:06</text><line x1="375.6" y1="34" x2="375.6" y2="262" class="grid"/><text x="375.6" y="280" class="tick" text-anchor="middle">14:08</text><line x1="418.8" y1="34" x2="418.8" y2="262" class="grid"/><text x="418.8" y="280" class="tick" text-anchor="middle">14:10</text><line x1="462.0" y1="34" x2="462.0" y2="262" class="grid"/><text x="462.0" y="280" class="tick" text-anchor="middle">14:12</text><line x1="505.2" y1="34" x2="505.2" y2="262" class="grid"/><text x="505.2" y="280" class="tick" text-anchor="middle">14:14</text><line x1="548.4" y1="34" x2="548.4" y2="262" class="grid"/><text x="548.4" y="280" class="tick" text-anchor="middle">14:16</text>
+<rect x="349.8" y="34" width="210.2" height="228" class="future"/>
+<text x="465.4" y="258" class="futl" text-anchor="middle">after now · fills live</text>
+<rect x="128" y="46" width="121.6" height="26" class="f-run"/><rect x="291.0" y="46" width="53.0" height="26" class="f-run"/><rect x="344.0" y="46" width="5.8" height="26" class="f-fault"/><line x1="128" y1="99" x2="249.6" y2="99" class="code0"/><line x1="291.0" y1="99" x2="344.0" y2="99" class="code0"/><text x="134" y="95" class="cv">0</text><text x="297.0" y="95" class="cv">0</text><rect x="344.0" y="86" width="5.8" height="26" class="f-fault"/><rect x="128" y="136" width="110.8" height="26" class="f-run"/><rect x="238.8" y="136" width="4.3" height="26" class="f-silent"/><rect x="243.1" y="136" width="6.5" height="26" class="f-run"/><rect x="291.0" y="136" width="52.6" height="26" class="f-run"/><rect x="343.6" y="136" width="6.2" height="26" class="f-fault"/><rect x="128" y="176" width="432" height="26" class="track"/><line x1="128" y1="229" x2="238.8" y2="229" class="code0"/><line x1="243.1" y1="229" x2="249.6" y2="229" class="code0"/><line x1="291.0" y1="229" x2="343.6" y2="229" class="code0"/><text x="134" y="225" class="cv">0</text><rect x="343.6" y="216" width="6.2" height="26" class="f-fault"/><rect x="238.8" y="216" width="4.3" height="26" class="f-silent"/>
+<rect x="249.6" y="46" width="41.4" height="26" class="f-collector"/><rect x="249.6" y="86" width="41.4" height="26" class="f-collector"/><rect x="249.6" y="136" width="41.4" height="26" class="f-collector"/><rect x="249.6" y="176" width="41.4" height="26" class="f-collector"/><rect x="249.6" y="216" width="41.4" height="26" class="f-collector"/>
+<circle cx="260.8" cy="189" r="6" class="late"/><circle cx="274.2" cy="189" r="6" class="late"/><circle cx="286.6" cy="189" r="6" class="late"/>
+<rect x="249.6" y="8" width="41.4" height="20" class="band"/>
+<text x="296.0" y="22" class="note" style="font-weight:600">Embodiq not listening 14:02:10–14:04:05</text>
+<line x1="238.8" y1="130" x2="238.8" y2="136" class="tickm"/>
+<text x="234.8" y="130" class="note" text-anchor="end">robot_death 14:01:40</text>
+<text x="246.1" y="174" class="note">rebirth 14:01:52</text>
+<rect x="295.0" y="177" width="150" height="25" fill="#f3f4f5"/><text x="299.0" y="187" class="note">3 late · time not verified,</text>
+<text x="299.0" y="200" class="note">arrived 14:04:07</text>
+<line x1="344.0" y1="36" x2="344.0" y2="246" class="cursor"/>
+<rect x="300.0" y="245" width="88" height="20" rx="3" class="curl"/>
+<text x="344.0" y="259" class="curt" text-anchor="middle">14:06:32.2</text>
+<text x="338.0" y="63" class="vt" text-anchor="end">Running</text>
+<text x="338.0" y="153" class="vt" text-anchor="end">Running</text>
+<text x="354.8" y="63" class="vf">! Faulted 42</text>
+<text x="354.8" y="103" class="vf">42</text>
+<text x="354.8" y="153" class="vf">! Faulted 17</text>
+<text x="354.8" y="233" class="vf">17</text>
+</svg>
+  <div class="legend" aria-label="Legend">
+    <span><i class="sw-run"></i>Running</span>
+    <span><i class="sw-fault"></i>Faulted</span>
+    <span><i class="sw-silent"></i>Silent (machine)</span>
+    <span><i class="lg-coll"></i>Embodiq not listening</span>
+    <span><i class="lg-late"></i>Late report · time not verified</span>
+  </div>
+
+  <section class="close" aria-labelledby="c-h" data-od-id="close-in-time">
+    <div class="sec-h" style="margin:10px 12px 4px"><h3 id="c-h">Close in time · ±5 s of cursor</h3><span class="muted">3 changes</span></div>
+    <svg class="strip" viewBox="0 0 560 56" role="img" aria-label="Changes from 5 s before to 5 s after the cursor, by arrival">
+<line x1="20" y1="30" x2="540" y2="30" class="axis"/>
+<line x1="20.0" y1="30" x2="20.0" y2="34" class="tickm"/><text x="20.0" y="48" class="tick" text-anchor="middle">−5 s</text><line x1="72.0" y1="30" x2="72.0" y2="34" class="tickm"/><text x="72.0" y="48" class="tick" text-anchor="middle">−4 s</text><line x1="124.0" y1="30" x2="124.0" y2="34" class="tickm"/><text x="124.0" y="48" class="tick" text-anchor="middle">−3 s</text><line x1="176.0" y1="30" x2="176.0" y2="34" class="tickm"/><text x="176.0" y="48" class="tick" text-anchor="middle">−2 s</text><line x1="228.0" y1="30" x2="228.0" y2="34" class="tickm"/><text x="228.0" y="48" class="tick" text-anchor="middle">−1 s</text><line x1="280.0" y1="30" x2="280.0" y2="34" class="tickm"/><text x="280.0" y="48" class="tick" text-anchor="middle">0 s</text><line x1="332.0" y1="30" x2="332.0" y2="34" class="tickm"/><text x="332.0" y="48" class="tick" text-anchor="middle">+1 s</text><line x1="384.0" y1="30" x2="384.0" y2="34" class="tickm"/><text x="384.0" y="48" class="tick" text-anchor="middle">+2 s</text><line x1="436.0" y1="30" x2="436.0" y2="34" class="tickm"/><text x="436.0" y="48" class="tick" text-anchor="middle">+3 s</text><line x1="488.0" y1="30" x2="488.0" y2="34" class="tickm"/><text x="488.0" y="48" class="tick" text-anchor="middle">+4 s</text><line x1="540.0" y1="30" x2="540.0" y2="34" class="tickm"/><text x="540.0" y="48" class="tick" text-anchor="middle">+5 s</text>
+<line x1="280.0" y1="2" x2="280.0" y2="34" class="cursor"/>
+<rect x="221.0" y="14" width="14" height="14" class="m-fault" transform="rotate(45 228.0 21)"/>
+<text x="228.0" y="10" class="note" text-anchor="middle">Robot-1</text>
+<rect x="285.0" y="14" width="14" height="14" class="m-fault"/>
+<text x="292.0" y="10" class="note">Conveyor-1 ×2</text>
+<rect x="418.6" y="14" width="14" height="14" class="m-stop"/>
+<text x="425.6" y="10" class="note" text-anchor="middle">Divert-7</text>
+</svg>
+    <ol>
+      <li><span class="sw sw-fault" aria-hidden="true"></span>
+        <span><span class="who">Robot-1</span> <span class="muted">Sparkplug B</span><br><span class="what">Mode=faulted, FaultCode=17</span></span>
+        <span class="off">−1.0 s</span>
+        <span class="rule">−1.0 s by arrival · robot time unverified (says 14:06:31.2) · Close in time; cause not established.</span></li>
+      <li><span class="sw sw-fault" aria-hidden="true"></span>
+        <span><span class="who">Conveyor-1</span> <span class="muted">OPC UA</span><br><span class="what">FaultCode=42</span></span>
+        <span class="off">0.0 s</span>
+        <span class="rule">Arrived together with Running=false.</span></li>
+      <li><span class="sw sw-stop" aria-hidden="true"></span>
+        <span><span class="who">Divert-7</span> <span class="muted">Sortation · OPC UA</span><br><span class="what">Running=false</span></span>
+        <span class="off">+2.8 s</span>
+        <span class="rule">+2.8 s by arrival · Close in time; cause not established.</span></li>
+    </ol>
+  </section>
+
+  <section id="raw" aria-labelledby="r-h" data-od-id="raw-reports">
+    <div class="sec-h"><h3 id="r-h">Raw reports in this window</h3><a class="btn" href="#raw">Open raw reports</a></div>
+    <div class="trunc" role="note"><span>Showing newest 500 reports. Older ones in this window not shown.</span><button type="button" class="btn">Load more</button></div>
+    <div class="raw">
+      <table>
+        <thead><tr><th scope="col">received_at</th><th scope="col">Machine</th><th scope="col">Signal = value</th><th scope="col">Claimed time</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">14:06:32.2</td><td>Conveyor-1</td><td class="mono">FaultCode=42</td><td class="muted">none</td></tr>
+          <tr><td class="mono">14:06:32.2</td><td>Conveyor-1</td><td class="mono">Running=false</td><td class="muted">none</td></tr>
+          <tr><td class="mono">14:06:31.2</td><td>Robot-1</td><td class="mono">FaultCode=17</td><td class="mono">14:06:31.2 · unverified</td></tr>
+          <tr><td class="mono">14:06:31.2</td><td>Robot-1</td><td class="mono">Mode=faulted</td><td class="mono">14:06:31.2 · unverified</td></tr>
+          <tr><td class="mono">14:04:07.0</td><td>Robot-1</td><td class="mono">PickCount=4182 · late</td><td class="mono">14:03:52.7 · unverified</td></tr>
+          <tr><td class="mono">14:04:07.0</td><td>Robot-1</td><td class="mono">PickCount=4181 · late</td><td class="mono">14:03:18.4 · unverified</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="foot">Facts reported by machines. Embodiq does not establish a cause. Fleet is simulated.</p>
+  </section>
+</aside>
+</div>
+
+<script>
+(function(){
+  var board=document.getElementById('board'),out=document.getElementById('filt');
+  var cards=document.querySelectorAll('.card[data-f]');
+  cards.forEach(function(c){c.addEventListener('click',function(){
+    var on=c.getAttribute('aria-pressed')!=='true';
+    cards.forEach(function(o){o.setAttribute('aria-pressed','false')});
+    if(on){c.setAttribute('aria-pressed','true');board.setAttribute('data-f',c.dataset.f);
+      var n=c.querySelector('.n').textContent,w=c.querySelector('.w').firstChild.textContent;
+      out.textContent='Showing '+n+' '+w+' of 50. Others dimmed, order kept. Click the card again to clear.';}
+    else{board.removeAttribute('data-f');out.textContent='Showing all 50 machines.';}
+  })});
+})();
+</script>
+</body>
+</html>
