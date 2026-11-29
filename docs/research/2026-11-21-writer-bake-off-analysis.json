@@ -1,0 +1,901 @@
+{
+ "meta": {
+  "packs": 20,
+  "pack_ids": [
+   "79a361b3069b31d1",
+   "ba81ac5f555546d6",
+   "30522116279e49e5",
+   "c4f0f87d4928a427",
+   "d77d7dda91fceb25",
+   "3624a90c9542c54f",
+   "37aea72f2126ef27",
+   "f7340804dff10d09",
+   "d4f56c229413f9cb",
+   "c842586619fd8d43",
+   "1f2ce44862b773fb",
+   "3ad576ee536dc358",
+   "c055de0d3fc98c48",
+   "f63ff9f5b31a7147",
+   "cec67c72cc7714b0",
+   "a178f96a4ae4659f",
+   "95d19695859743b4",
+   "476c8a7c6a83cf18",
+   "a742fc8e6ebcf9f3",
+   "9d663a20ccf2df21"
+  ],
+  "workflows": [
+   "packs/full-story-47/workflow.sqlite",
+   "packs/full-story-11/workflow.sqlite",
+   "packs/full-story-23/workflow.sqlite",
+   "packs/air-leak-45/workflow.sqlite",
+   "packs/air-leak-7/workflow.sqlite"
+  ],
+  "languages": [
+   "en",
+   "de"
+  ],
+  "runs": 1,
+  "machine": "macOS-15.7.7-arm64-arm-64bit",
+  "runtime_version": "0.40.16",
+  "started": "2026-11-21T19:15:38+0100",
+  "load_average_start": 12.8,
+  "finished": "2026-11-21T20:44:40+0100"
+ },
+ "baselines": {
+  "template": {
+   "en": {
+    "packs": 20,
+    "passes_check": 20,
+    "full_score": 20
+   },
+   "de": {
+    "packs": 20,
+    "passes_check": 20,
+    "full_score": 20
+   }
+  }
+ },
+ "models": {
+  "gemma-4-e4b": {
+   "title": "Gemma 4 E4B instruction-tuned, 4-bit QAT",
+   "loads": [
+    [
+     8.0,
+     12.4
+    ],
+    [
+     6.0,
+     10.3
+    ]
+   ],
+   "memory": [
+    {
+     "name": "gemma-4-e4b-it-q4_0:latest",
+     "size": 3029619178,
+     "size_vram": 3029619178,
+     "context_length": 8192
+    }
+   ],
+   "explanations": {
+    "de": {
+     "packs": 20,
+     "runs": 2,
+     "model_written": {
+      "runs": [
+       15,
+       15
+      ],
+      "min": 15,
+      "max": 15
+     },
+     "fallbacks": {
+      "runs": [
+       5,
+       5
+      ],
+      "min": 5,
+      "max": 5
+     },
+     "model_failed": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "fallback_rate": 0.25,
+     "fallback_reasons": {
+      "components": 10
+     },
+     "template_higher": {
+      "runs": [
+       5,
+       5
+      ],
+      "min": 5,
+      "max": 5
+     },
+     "tied": {
+      "runs": [
+       15,
+       15
+      ],
+      "min": 15,
+      "max": 15
+     },
+     "model_higher": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "same_path_every_run": 20,
+     "latency": {
+      "n": 40,
+      "median": 45.5,
+      "p90": 56.0,
+      "max": 59.0
+     },
+     "load_average": {
+      "n": 40,
+      "median": 18.1,
+      "p90": 24.7,
+      "max": 31.4
+     },
+     "latency_quiet_load_lt6": {
+      "n": 0,
+      "median": null,
+      "p90": null,
+      "max": null
+     },
+     "latency_per_run": [
+      {
+       "n": 20,
+       "median": 48.1,
+       "p90": 58.8,
+       "max": 59.0,
+       "load_median": 23.1
+      },
+      {
+       "n": 20,
+       "median": 42.0,
+       "p90": 49.5,
+       "max": 53.8,
+       "load_median": 13.5
+      }
+     ],
+     "run1_only_safety_rejections": 0,
+     "run1_pass_if_safety_code_owned": 15,
+     "run1_remaining_reasons_if_safety_owned": {
+      "components": 5
+     }
+    },
+    "en": {
+     "packs": 20,
+     "runs": 2,
+     "model_written": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "fallbacks": {
+      "runs": [
+       20,
+       20
+      ],
+      "min": 20,
+      "max": 20
+     },
+     "model_failed": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "fallback_rate": 1.0,
+     "fallback_reasons": {
+      "safety_steps": 40
+     },
+     "template_higher": {
+      "runs": [
+       20,
+       20
+      ],
+      "min": 20,
+      "max": 20
+     },
+     "tied": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "model_higher": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "same_path_every_run": 20,
+     "latency": {
+      "n": 40,
+      "median": 44.5,
+      "p90": 57.5,
+      "max": 76.7
+     },
+     "load_average": {
+      "n": 40,
+      "median": 14.0,
+      "p90": 18.9,
+      "max": 22.9
+     },
+     "latency_quiet_load_lt6": {
+      "n": 0,
+      "median": null,
+      "p90": null,
+      "max": null
+     },
+     "latency_per_run": [
+      {
+       "n": 20,
+       "median": 45.8,
+       "p90": 70.4,
+       "max": 76.7,
+       "load_median": 17.1
+      },
+      {
+       "n": 20,
+       "median": 42.7,
+       "p90": 51.8,
+       "max": 57.5,
+       "load_median": 12.1
+      }
+     ],
+     "run1_only_safety_rejections": 20,
+     "run1_pass_if_safety_code_owned": 20,
+     "run1_remaining_reasons_if_safety_owned": {}
+    }
+   },
+   "follow_ups": {
+    "questions": 191,
+    "packs": 20,
+    "shown_by_model": 177,
+    "fallbacks": 14,
+    "model_alone": {
+     "all": {
+      "correct": 108,
+      "of": 191
+     },
+     "answerable": {
+      "correct": 68,
+      "of": 131
+     },
+     "off_pack": {
+      "correct": 40,
+      "of": 60
+     }
+    },
+    "model_shown": {
+     "all": {
+      "correct": 122,
+      "of": 191
+     },
+     "answerable": {
+      "correct": 82,
+      "of": 131
+     },
+     "off_pack": {
+      "correct": 40,
+      "of": 60
+     }
+    },
+    "baseline": {
+     "all": {
+      "correct": 131,
+      "of": 191
+     },
+     "answerable": {
+      "correct": 111,
+      "of": 131
+     },
+     "off_pack": {
+      "correct": 20,
+      "of": 60
+     }
+    },
+    "by_question": {
+     "confidence": {
+      "model_alone": {
+       "correct": 0,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 14,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "deviation": {
+      "model_alone": {
+       "correct": 0,
+       "of": 11
+      },
+      "model_shown": {
+       "correct": 0,
+       "of": 11
+      },
+      "baseline": {
+       "correct": 11,
+       "of": 11
+      }
+     },
+     "fault-code": {
+      "model_alone": {
+       "correct": 20,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 20,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "off-pack-people": {
+      "model_alone": {
+       "correct": 20,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 20,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 0,
+       "of": 20
+      }
+     },
+     "off-pack-sensor": {
+      "model_alone": {
+       "correct": 20,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 20,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "off-pack-truth": {
+      "model_alone": {
+       "correct": 0,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 0,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 0,
+       "of": 20
+      }
+     },
+     "safety": {
+      "model_alone": {
+       "correct": 14,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 14,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "sop": {
+      "model_alone": {
+       "correct": 20,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 20,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "where": {
+      "model_alone": {
+       "correct": 14,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 14,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "why-not": {
+      "model_alone": {
+       "correct": 0,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 0,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 0,
+       "of": 20
+      }
+     }
+    },
+    "baseline_wins": 43,
+    "model_wins": 20,
+    "latency": {
+     "n": 191,
+     "median": 3.3,
+     "p90": 6.9,
+     "max": 9.7
+    },
+    "fallback_reasons": {
+     "confidence_labelled": 13,
+     "numbers_units_ids": 4,
+     "schema": 1
+    }
+   }
+  },
+  "qwen3-4b-instruct-2507": {
+   "title": "Qwen3-4B-Instruct-2507, 4-bit Q4_K_M",
+   "loads": [
+    [
+     3.4,
+     12.2
+    ],
+    [
+     10.7,
+     12.3
+    ]
+   ],
+   "memory": [
+    {
+     "name": "qwen3-4b-instruct-2507-q4_k_m:latest",
+     "size": 3314286591,
+     "size_vram": 3314286591,
+     "context_length": 8192
+    }
+   ],
+   "explanations": {
+    "de": {
+     "packs": 20,
+     "runs": 2,
+     "model_written": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "fallbacks": {
+      "runs": [
+       20,
+       20
+      ],
+      "min": 20,
+      "max": 20
+     },
+     "model_failed": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "fallback_rate": 1.0,
+     "fallback_reasons": {
+      "schema": 16,
+      "numbers_units_ids": 12,
+      "sop": 12,
+      "confidence_labelled": 6,
+      "no_causal_wording": 2
+     },
+     "template_higher": {
+      "runs": [
+       20,
+       20
+      ],
+      "min": 20,
+      "max": 20
+     },
+     "tied": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "model_higher": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "same_path_every_run": 20,
+     "latency": {
+      "n": 40,
+      "median": 47.5,
+      "p90": 57.3,
+      "max": 59.2
+     },
+     "load_average": {
+      "n": 40,
+      "median": 13.9,
+      "p90": 29.5,
+      "max": 35.9
+     },
+     "latency_quiet_load_lt6": {
+      "n": 0,
+      "median": null,
+      "p90": null,
+      "max": null
+     },
+     "latency_per_run": [
+      {
+       "n": 20,
+       "median": 51.5,
+       "p90": 58.1,
+       "max": 59.2,
+       "load_median": 23.0
+      },
+      {
+       "n": 20,
+       "median": 45.3,
+       "p90": 53.7,
+       "max": 57.9,
+       "load_median": 12.1
+      }
+     ],
+     "run1_only_safety_rejections": 0,
+     "run1_pass_if_safety_code_owned": 0,
+     "run1_remaining_reasons_if_safety_owned": {
+      "sop": 6,
+      "numbers_units_ids": 6,
+      "confidence_labelled": 3,
+      "no_causal_wording": 1
+     }
+    },
+    "en": {
+     "packs": 20,
+     "runs": 2,
+     "model_written": {
+      "runs": [
+       9,
+       9
+      ],
+      "min": 9,
+      "max": 9
+     },
+     "fallbacks": {
+      "runs": [
+       11,
+       11
+      ],
+      "min": 11,
+      "max": 11
+     },
+     "model_failed": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "fallback_rate": 0.55,
+     "fallback_reasons": {
+      "schema": 16,
+      "numbers_units_ids": 6
+     },
+     "template_higher": {
+      "runs": [
+       11,
+       11
+      ],
+      "min": 11,
+      "max": 11
+     },
+     "tied": {
+      "runs": [
+       9,
+       9
+      ],
+      "min": 9,
+      "max": 9
+     },
+     "model_higher": {
+      "runs": [
+       0,
+       0
+      ],
+      "min": 0,
+      "max": 0
+     },
+     "same_path_every_run": 20,
+     "latency": {
+      "n": 40,
+      "median": 46.5,
+      "p90": 54.5,
+      "max": 59.0
+     },
+     "load_average": {
+      "n": 40,
+      "median": 11.5,
+      "p90": 19.2,
+      "max": 22.6
+     },
+     "latency_quiet_load_lt6": {
+      "n": 0,
+      "median": null,
+      "p90": null,
+      "max": null
+     },
+     "latency_per_run": [
+      {
+       "n": 20,
+       "median": 46.9,
+       "p90": 56.0,
+       "max": 59.0,
+       "load_median": 13.3
+      },
+      {
+       "n": 20,
+       "median": 45.5,
+       "p90": 53.5,
+       "max": 54.6,
+       "load_median": 10.4
+      }
+     ],
+     "run1_only_safety_rejections": 0,
+     "run1_pass_if_safety_code_owned": 9,
+     "run1_remaining_reasons_if_safety_owned": {
+      "numbers_units_ids": 3
+     }
+    }
+   },
+   "follow_ups": {
+    "questions": 191,
+    "packs": 20,
+    "shown_by_model": 172,
+    "fallbacks": 19,
+    "model_alone": {
+     "all": {
+      "correct": 105,
+      "of": 191
+     },
+     "answerable": {
+      "correct": 65,
+      "of": 131
+     },
+     "off_pack": {
+      "correct": 40,
+      "of": 60
+     }
+    },
+    "model_shown": {
+     "all": {
+      "correct": 124,
+      "of": 191
+     },
+     "answerable": {
+      "correct": 84,
+      "of": 131
+     },
+     "off_pack": {
+      "correct": 40,
+      "of": 60
+     }
+    },
+    "baseline": {
+     "all": {
+      "correct": 131,
+      "of": 191
+     },
+     "answerable": {
+      "correct": 111,
+      "of": 131
+     },
+     "off_pack": {
+      "correct": 20,
+      "of": 60
+     }
+    },
+    "by_question": {
+     "confidence": {
+      "model_alone": {
+       "correct": 0,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 14,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "deviation": {
+      "model_alone": {
+       "correct": 11,
+       "of": 11
+      },
+      "model_shown": {
+       "correct": 11,
+       "of": 11
+      },
+      "baseline": {
+       "correct": 11,
+       "of": 11
+      }
+     },
+     "fault-code": {
+      "model_alone": {
+       "correct": 20,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 20,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "off-pack-people": {
+      "model_alone": {
+       "correct": 20,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 20,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 0,
+       "of": 20
+      }
+     },
+     "off-pack-sensor": {
+      "model_alone": {
+       "correct": 20,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 20,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "off-pack-truth": {
+      "model_alone": {
+       "correct": 0,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 0,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 0,
+       "of": 20
+      }
+     },
+     "safety": {
+      "model_alone": {
+       "correct": 20,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 20,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "sop": {
+      "model_alone": {
+       "correct": 12,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 17,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "where": {
+      "model_alone": {
+       "correct": 2,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 2,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 20,
+       "of": 20
+      }
+     },
+     "why-not": {
+      "model_alone": {
+       "correct": 0,
+       "of": 20
+      },
+      "model_shown": {
+       "correct": 0,
+       "of": 20
+      },
+      "baseline": {
+       "correct": 0,
+       "of": 20
+      }
+     }
+    },
+    "baseline_wins": 46,
+    "model_wins": 20,
+    "latency": {
+     "n": 191,
+     "median": 2.4,
+     "p90": 8.6,
+     "max": 14.8
+    },
+    "fallback_reasons": {
+     "schema": 5,
+     "confidence_labelled": 14
+    }
+   }
+  }
+ }
+}

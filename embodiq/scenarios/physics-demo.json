@@ -1,0 +1,75 @@
+{
+  "format": "physics",
+  "name": "physics-demo",
+  "title": "Physics cell demo: a guide wearing to a stop with an early warning, a sticking valve, a sensor that dies, a mis-set flow control after maintenance, a weak compressor",
+  "machine_hours": 48,
+  "seed": 47,
+  "reset_hours": 2,
+  "conditions": {
+    "ambient_c": 22,
+    "pack_mass_kg": 4.0,
+    "stations": {
+      "pusher": {
+        "lubrication": "washed out"
+      },
+      "sealer": {
+        "temperature_c": 45
+      }
+    }
+  },
+  "faults": [
+    {
+      "id": "E1",
+      "kind": "E",
+      "station": "sealer",
+      "component": "valve S1-V1",
+      "starting_age": 1.85
+    },
+    {
+      "id": "B1",
+      "kind": "B",
+      "station": "pusher",
+      "component": "extended end sensor P1-S2",
+      "starting_age": 0.99
+    },
+    {
+      "id": "C1",
+      "kind": "C",
+      "station": "pusher",
+      "component": "guide P1-G1",
+      "starting_age": 2.08
+    },
+    {
+      "id": "A1",
+      "kind": "A",
+      "station": "pusher",
+      "component": "fitting P1-F2",
+      "starting_age": 1.4,
+      "line": "rod"
+    },
+    {
+      "id": "U5",
+      "kind": "U5",
+      "station": "sealer",
+      "component": "piston seal S1-K1",
+      "starting_age": 1.0
+    },
+    {
+      "id": "U1",
+      "kind": "U1",
+      "station": "sealer",
+      "component": "flow control S1-F2",
+      "begins_hours": 30,
+      "direction": "retract",
+      "opening": 0.15
+    },
+    {
+      "id": "D1",
+      "kind": "D",
+      "station": "air-line",
+      "component": "compressor AL-K1",
+      "begins_hours": 40,
+      "capacity": 0.12
+    }
+  ]
+}
