@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gh:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git merge:*)",
+      "Bash(git switch:*)",
+      "Bash(git worktree add:*)",
+      "Bash(.venv/bin/python -m pytest:*)",
+      "Write(//Users/mostafadeyab/orca/projects/My-Startup/.scratch/**)",
+      "Edit(//Users/mostafadeyab/orca/projects/My-Startup/.scratch/**)"
+    ],
+    "deny": [
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git push --force-with-lease:*)",
+      "Bash(git reset --hard:*)",
+      "Bash(git clean -f:*)",
+      "Bash(git clean -fd:*)",
+      "Bash(git clean -df:*)",
+      "Bash(git branch -D:*)",
+      "Bash(git checkout .:*)",
+      "Bash(git restore .:*)"
+    ]
+  }
+}

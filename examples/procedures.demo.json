@@ -1,0 +1,16 @@
+{
+  "procedures": [{
+    "id": "fictional-conveyor-review",
+    "version": "1.0",
+    "title": "Fictional conveyor incident evidence review",
+    "status": "approved",
+    "fictional": true,
+    "source": {"id": "embodiq-fictional-handbook", "title": "FICTIONAL conveyor demo handbook — no real-machine approval", "section": "Demo review 1"},
+    "applicability": {"source": "conveyor-sim", "endpoint": "opc.tcp://127.0.0.1:4840/embodiq/", "incident_kinds": ["fault", "coverage", "rule"]},
+    "steps": [
+      {"id": "review-source", "section": "1.1", "instruction": "FICTIONAL DEMO: inspect the incident's retained supporting reports, reported quality and timestamps. Record what the source actually reported; do not infer physical cause."},
+      {"id": "review-unknowns", "section": "1.2", "instruction": "FICTIONAL DEMO: review missing coverage and unresolved physical causes with the response team. Keep an earlier collection gap unknown even after collection resumes."},
+      {"id": "record-response", "section": "1.3", "instruction": "FICTIONAL DEMO: record the team's review outcome in the incident response. Checklist completion and observed recovery do not resolve the incident automatically."}
+    ]
+  }]
+}

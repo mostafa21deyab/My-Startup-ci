@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embodiq Edge · Conveyor investigation</title>
+<style>
+:root{color-scheme:light;font:15px/1.5 system-ui,sans-serif;color:#202A30;background:#F2F3F1}
+*{box-sizing:border-box}body{margin:0}main{max-width:1320px;margin:auto;padding:30px 32px 60px}
+header,.heading,.panel-title,.controls,.card-top{display:flex;justify-content:space-between;align-items:center;gap:16px}
+header{margin-bottom:30px}.brand{font-size:20px;font-weight:650}.brand span{color:#2B5E78}
+h1{font-size:32px;line-height:1.2;letter-spacing:-1px;margin:8px 0}h2{font-size:18px;margin:0}h3{font-size:15px;margin:0}
+p{color:#55636C;margin:8px 0}.eyebrow,.tag{font:11px ui-monospace,monospace;text-transform:uppercase;letter-spacing:1px}
+.tag{border:1px solid #CCD2D3;border-radius:4px;padding:5px 8px;white-space:normal}.eyebrow{color:#55636C}
+button,input{font:inherit}button{background:#2B5E78;color:#fff;border:1px solid #2B5E78;border-radius:5px;padding:8px 14px;cursor:pointer}
+button.secondary{background:white;color:#2B5E78}button:disabled{opacity:.6;cursor:wait}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #2B5E78;outline-offset:3px}
+input{background:white;border:1px solid #CCD2D3;border-radius:4px;padding:7px;max-width:100%;color:#202A30}
+.controls{justify-content:flex-start;flex-wrap:wrap;margin:22px 0 10px}.controls label{display:grid;font-size:12px;color:#55636C;gap:4px}
+.meta{font:11px/1.7 ui-monospace,monospace;color:#55636C;overflow-wrap:anywhere}.notice{border-left:3px solid #65747A;background:#e8ecec;padding:13px 17px;margin:18px 0}
+.notice p{font-size:13px;margin:4px 0 0}.notice.warning{border-color:#8A5B12;background:#fbf3e3}.error{color:#B13C32}
+.panel{background:white;border:1px solid #CCD2D3;border-radius:7px;margin:22px 0;overflow:hidden}.panel-title{padding:16px 20px;border-bottom:1px solid #CCD2D3}
+.source{padding:20px;border-bottom:1px solid #CCD2D3;min-width:0}.source:last-child{border-bottom:0}.source-heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.timeline{display:block;width:100%;height:auto;min-width:620px}.timeline-scroll,.scroll{overflow:auto}
+.gap-list{display:grid;gap:8px;margin-top:10px}.gap-item{border-left:3px solid #65747A;padding:8px 12px;background:repeating-linear-gradient(135deg,#f2f4f4,#f2f4f4 5px,#e8ecec 5px,#e8ecec 7px);font-size:13px}
+.live-source{padding:12px 0;border-bottom:1px solid #CCD2D3}.live-source:last-child{border:0}.live-states{display:flex;flex-wrap:wrap;gap:12px;margin:8px 0}.live-states span{padding:5px 9px;background:#eaf1f4;border-radius:4px}.live-states .unknown{background:#e8ecec}.live-states .fault{color:#B13C32;background:#f9e9e7}.evidence-link{font-size:11px;padding:3px 6px;margin:3px}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:12px;color:#55636C}.legend span:before{content:'●';color:#2B5E78;margin-right:6px}.legend .fault:before{color:#B13C32}.legend .unknown:before{content:'▧';color:#65747A}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;margin:16px 0}.card{border:1px solid #CCD2D3;border-radius:7px;padding:18px;background:white;min-width:0}
+.quality{font:10px ui-monospace,monospace;padding:4px 7px;border-radius:3px;color:#2B5E78;background:#eaf1f4}
+.quality.bad{color:#B13C32;background:#f9e9e7}.quality.uncertain{color:#8A5B12;background:#fbf3e3}.quality.unknown{color:#65747A;background:#e8ecec}
+.value{font:500 28px ui-monospace,monospace;margin:15px 0;overflow-wrap:anywhere}
+table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap;font:12px ui-monospace,monospace}
+th,td{padding:11px 14px;border-bottom:1px solid #e5e8e8}th{font-size:10px;text-transform:uppercase;color:#55636C;background:#f7f8f7}td.detail{white-space:normal;min-width:260px}
+td button{padding:4px 8px;font-size:11px}.empty{padding:22px;color:#55636C}
+details summary{cursor:pointer;padding:16px 20px;font-weight:600}details .content{padding:0 20px 20px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f6;padding:16px;font:12px/1.7 ui-monospace,monospace}
+footer{font-size:12px;color:#55636C}.muted{color:#65747A}
+.combined{list-style:none;margin:12px 0 0;padding:0}.combined li{display:grid;grid-template-columns:minmax(0,250px) minmax(0,1fr) auto;gap:6px 16px;align-items:start;padding:12px 20px;border-top:1px solid #e5e8e8;min-width:0}
+.combined li.robot{background:#fafaf6}.combined .when{font:12px ui-monospace,monospace;overflow-wrap:anywhere}.combined .what{min-width:0;overflow-wrap:anywhere}.combined .what strong{font:500 13px ui-monospace,monospace}
+.source-label{display:inline-block;margin-bottom:4px}.combined li.robot .source-label{border-color:#8A5B12;color:#8A5B12}
+.caveat{display:inline-block;margin-top:6px;font-size:12px;padding:3px 8px;border-left:3px solid #8A5B12;background:#fbf3e3;color:#5c3d0c}
+@media(max-width:700px){.combined li{grid-template-columns:minmax(0,1fr);padding:12px 14px}}
+@media(max-width:700px){main{padding:20px 14px}h1{font-size:27px}header,.heading{align-items:flex-start}.panel-title{flex-wrap:wrap}.source{padding:14px}.cards{grid-template-columns:1fr}.tag{font-size:10px}.controls{gap:10px}.controls label{flex:1 1 200px}}
+</style>
+<main>
+<header><div class="brand">embodiq<span> / edge</span></div><a href="/">Operations workspace</a><span class="tag">Simulated conveyor · Read only</span></header>
+<div class="heading"><div><div class="eyebrow">Machine evidence / Investigation</div><h1>Conveyor investigation</h1><p>Follow the reports. Keep missing evidence visible.</p></div></div>
+<form id="window-form" class="controls">
+<label>Window start · local time<input type="datetime-local" step="1" id="start"></label>
+<label>Window end · local time<input type="datetime-local" step="1" id="end"></label>
+<button id="refresh" type="submit">Refresh evidence</button><button id="latest-window" class="secondary" type="button">Latest recorded window</button>
+</form>
+<div id="loaded" class="meta">Loading…</div><p id="error" class="error" role="alert"></p>
+<div class="notice"><strong id="collection">Recorded evidence · Current health unverified</strong><p>Historical connection records do not establish current machine or collector health. A quiet signal does not prove disconnection.</p></div>
+<div class="notice" aria-label="Live assessment"><strong>Live assessment · separate from selected history</strong><div id="live-status"><p>Awaiting collection status.</p></div><p class="meta" id="live-checked">Refreshes every two seconds. Monitoring is not a complete-history guarantee.</p></div>
+<section class="panel" aria-label="Aligned evidence timeline">
+<div class="panel-title"><h2>Timeline and missing coverage</h2><span class="tag">Collector receive / diagnostic time · UTC</span></div>
+<div style="padding:12px 20px" class="legend"><span>Reported observation</span><span class="fault">Reported fault / bad quality</span><span class="unknown">Missing coverage · Machine state unknown</span></div>
+<div id="window-info" class="meta" style="padding:0 20px 12px"></div>
+<div id="truncation" class="notice warning" hidden><strong>Evidence response truncated</strong><p>Some records are omitted. Narrow the window to investigate the missing detail. Absence from this response is not proof that an event did not occur.</p></div>
+<div id="timelines"></div><div id="empty" class="empty" hidden>No observations or diagnostics in this window. Choose another window, or start collection and select Latest recorded window.</div>
+</section>
+<section class="panel" id="combined-panel" aria-label="Conveyor and robot timeline">
+<div class="panel-title"><h2>Conveyor and robot · one timeline</h2><span class="tag">Collector receive time · UTC</span></div>
+<p class="meta" id="combined-order" style="padding:12px 20px 0;margin:0">Ordered by collector receive time, the only clock both sources share. Each row keeps its own source's time meaning. A change (a new Running, FaultCode or Mode value, or a robot birth or death) received within a few seconds of a change from the other source is marked; that closeness establishes no causal link. Periodic reports that repeat a state are not marked.</p>
+<p class="meta" id="combined-window" style="padding:0 20px;margin:4px 0 0"></p>
+<div id="combined-truncation" class="notice warning" hidden style="margin:12px 20px"><strong>Timeline truncated</strong><p>Some reports are omitted. Narrow the window. Absence here is not proof that nothing was reported.</p></div>
+<ol id="combined-timeline" class="combined"></ol>
+</section>
+<section class="panel" id="late-panel" aria-label="Robot reports that arrived late">
+<div class="panel-title"><h2>Arrived late · robot held data</h2><span class="tag">Robot's claimed time · time not verified</span></div>
+<p class="meta" style="padding:12px 20px 0;margin:0">Reports the robot held until it saw Embodiq online and sent later, marked historical. Placed at the time the robot claims (time not verified), with the time Embodiq actually received them. They are kept out of the live timeline and never fill or close a collection gap. A row says so when its claimed time falls inside one.</p>
+<ol id="late-strip" class="combined"></ol>
+</section>
+<section class="panel"><div class="panel-title"><h2>What this evidence supports</h2><span class="tag">Separate from observations</span></div>
+<div class="content" style="padding:16px 20px"><p id="explanation">Missing coverage leaves machine behavior unknown. A stopped report alone does not establish failure.</p><p class="meta">Interruption boundaries are detection times. Subscription restoration does not guarantee complete coverage or fill the earlier gap.</p>
+<h3>Rule explanations</h3><div id="rule-explanations"></div>
+<p class="meta">Parcel counter: when reported by this simulator, cumulative parcels within its process; restart resets it. Session changes leave counter continuity unverified. No throughput rate or physical failure is inferred from a flat or decreasing counter.</p>
+</div></section>
+<h2>Last reports in the selected window</h2><p class="meta">These are recorded reports, not a verdict on current machine health. Review source quality before using a value.</p>
+<section class="cards" id="cards" aria-label="Last recorded signals in selected window"></section>
+<details class="panel" id="raw-evidence"><summary>Inspect source observations</summary>
+<div class="scroll"><table><thead><tr><th>Signal</th><th>Reported value</th><th>Quality</th><th>Received · UTC</th><th>Source</th><th>Evidence</th></tr></thead><tbody id="recent"></tbody></table></div>
+<p class="meta" style="padding:0 20px">Latest 20 observations returned in the selected window. Source/server timestamps and decoded DataValue are available through Inspect.</p>
+<div class="content" id="inspection" hidden><h3 id="inspection-title">Source observation</h3><pre id="inspection-data"></pre></div></details>
+<details class="panel"><summary>Collection diagnostics · separate from machine reports</summary>
+<div class="scroll"><table><thead><tr><th>Record</th><th>Recorded · UTC</th><th>Kind</th><th>Source</th><th>Detail</th></tr></thead><tbody id="diagnostics"></tbody></table></div></details>
+<details class="panel" id="robot-evidence"><summary>Robot reports · Sparkplug B over MQTT · simulated robot</summary>
+<p class="meta" style="padding:0 20px">Latest 100 recorded robot reports, independent of the selected window. Identity is the configured broker plus the Sparkplug topic, not an authenticated machine. Robot reports carry no OPC UA status code or source/server time. Signal quality is unknown ("quality: not reported") unless the robot sends a Sparkplug Quality property.Payload and metric times are publisher-asserted (the robot's claim, not verified); only the receive time is the collector's clock.</p>
+<div class="scroll"><table><thead><tr><th>Report</th><th>Received · UTC</th><th>Type</th><th>Topic</th><th>Reported metrics</th><th>Quality</th><th>Payload time · publisher-asserted</th><th>Decode · birth</th><th>Evidence</th></tr></thead><tbody id="robot-reports"></tbody></table></div>
+<div class="content" id="robot-inspection" hidden><h3 id="robot-inspection-title">Robot report</h3><pre id="robot-inspection-data"></pre></div></details>
+<details class="panel" id="robot-coverage-panel"><summary>Robot collection gaps · robot-only, separate from the conveyor</summary>
+<p class="meta" style="padding:0 20px">A robot gap (death, missed sequence numbers, or data without a valid birth) means robot reports are missing; it is not a robot fault or stop. A collector gap means Embodiq itself stopped listening (lost the broker, or was stopped until its next start). A robot gap closes only when a new valid birth arrives (observed recovery); reports during the gap stay missing.</p>
+<div class="scroll"><table><thead><tr><th>Scope</th><th>Cause</th><th>Edge node</th><th>Start · UTC</th><th>End · UTC</th><th>Machine state</th></tr></thead><tbody id="robot-coverage"></tbody></table></div></details>
+<details class="panel" id="outgoing-panel"><summary>Outgoing publications · everything Embodiq tried to send</summary>
+<p class="meta" style="padding:0 20px">Every attempt through the publish gate, allowed or refused. Only rebirth requests and STATE can ever be allowed, and only when configured. A rebirth stays unconfirmed until a new birth arrives.</p>
+<div class="scroll"><table><thead><tr><th>Attempt</th><th>Attempted · UTC</th><th>Topic</th><th>Kind</th><th>Reason</th><th>Decision</th><th>Outcome</th></tr></thead><tbody id="outgoing-publications"></tbody></table></div></details>
+<footer>Clearly labelled simulation. No physical-cause or complete-history guarantee. Source clocks may differ. Inspectable raw evidence is decoded OPC UA DataValue, not original network packets.</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const labels={Running:'Running',MotorTemperature:'Motor temperature',FaultCode:'Fault code',DownstreamAvailable:'Downstream available',ParcelCount:'Parcel count',RunCommand:'Run command',MotorFeedback:'Motor feedback',MotorCurrent:'Motor current'};
+const units={MotorTemperature:'°C',MotorCurrent:'A'};
+let liveSnapshot=null,liveReceivedAt=0,liveRequestPending=false;
+function el(tag,text,css){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n}
+function quality(code){if(code===null)return ['UNKNOWN','unknown'];const severity=code>>>30;return severity===0?['GOOD','good']:severity===1?['UNCERTAIN','uncertain']:['BAD','bad']}
+function codeText(code){return code===null?'absent':'0x'+code.toString(16).padStart(8,'0')}
+function shownValue(v){return v===null?'No value reported':String(v)}
+function value(row){return shownValue(JSON.parse(row.value_json))}
+function withUnit(row){const v=JSON.parse(row.value_json);return shownValue(v)+(v!==null&&units[row.signal]?' '+units[row.signal]:'')}
+function svgEl(tag,attrs,text){const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [key,v]of Object.entries(attrs||{}))n.setAttribute(key,String(v));if(text!==undefined)n.textContent=text;return n}
+function localInput(iso){const d=new Date(iso);return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,19)}
+function renderLive(live,save=true){
+ if(save){liveSnapshot=live;liveReceivedAt=performance.now()}
+ $('live-status').replaceChildren();
+ if(!live||!live.sources.length){$('live-status').append(el('p','No monitored collection status available. Machine state unknown.'));return}
+ const elapsed=(performance.now()-liveReceivedAt)/1000;
+ for(const source of live.sources){
+  const panel=el('div',undefined,'live-source'),states=el('div',undefined,'live-states');
+  let collection=source.collection,machine=source.machine;
+  const heartbeatAge=collection.last_heartbeat_at?(Date.parse(live.checked_at)-Date.parse(collection.last_heartbeat_at))/1000:0;
+  if(elapsed>live.expiry_seconds||(collection.state==='connected'&&heartbeatAge+elapsed>live.expiry_seconds)){
+   collection={state:'stale',label:'Collector status out of date'};machine={state:'unknown',label:'Unknown',detail:'Refresh status before drawing a current assessment.',evidence_ids:[]};
+  }
+  panel.append(el('strong',source.source),el('div',source.endpoint,'meta'));
+  states.append(el('span','Collection: '+collection.label,collection.state==='connected'?'':'unknown'),el('span','Machine: '+machine.label,machine.state==='unknown'?'unknown':machine.state==='fault'?'fault':''));panel.append(states);
+  panel.append(el('div',machine.detail||'Usable machine evidence is unavailable.','meta'));
+  for(const id of machine.evidence_ids||[]){const button=el('button','Inspect supporting report #'+id,'secondary evidence-link');button.type='button';button.addEventListener('click',()=>inspect(id));panel.append(button)}
+  panel.append(el('div','Last collector heartbeat: '+(source.collection.last_heartbeat_at||'not available'),'meta'));$('live-status').append(panel);
+ }
+ $('live-checked').textContent='Assessment checked '+live.checked_at+' · refreshes every two seconds; monitoring expires after '+live.expiry_seconds+' seconds. Source report age and collector liveness are distinct.';
+}
+function unavailableLive(){liveSnapshot=null;$('live-status').replaceChildren(el('p','Live assessment unavailable. Machine state unknown.'));$('live-checked').textContent='Status refresh failed; earlier recorded evidence remains inspectable.'}
+async function refreshLive(){
+ if(liveRequestPending)return;liveRequestPending=true;const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),3000);
+ try{const response=await fetch('/api/evidence',{cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('Live status unavailable');renderLive((await response.json()).live)}
+ catch{unavailableLive()}finally{clearTimeout(timeout);liveRequestPending=false}
+}
+function renderTimeline(source,window,index){
+ const panel=el('article',undefined,'source'),heading=el('div',undefined,'source-heading'),identity=el('div');
+ identity.append(el('h3',source.source),el('div',source.endpoint,'meta'));heading.append(identity,el('span','Recorded evidence','tag'));panel.append(heading);
+ const signalKey=r=>JSON.stringify([r.namespace_uri,r.node_id]),signalMap=new Map(source.observations.map(r=>[signalKey(r),r]));
+ const signals=[...signalMap.keys()],left=160,width=1000,right=20,row=36,height=Math.max(1,signals.length)*row+62;
+ const start=Date.parse(window.start),end=Date.parse(window.end),span=Math.max(1,end-start),x=time=>Math.max(left,Math.min(width-right,left+(Date.parse(time)-start)/span*(width-left-right)));
+ const svg=svgEl('svg',{viewBox:'0 0 '+width+' '+height,class:'timeline',role:'img','aria-label':'Recorded signals and missing collection coverage for '+source.source});
+ const defs=svgEl('defs'),pattern=svgEl('pattern',{id:'gap-'+index,width:8,height:8,patternUnits:'userSpaceOnUse',patternTransform:'rotate(45)'});
+ pattern.append(svgEl('rect',{width:8,height:8,fill:'#edf0f0'}),svgEl('line',{x1:0,y1:0,x2:0,y2:8,stroke:'#c3cbcd','stroke-width':3}));defs.append(pattern);svg.append(defs);
+ for(const gap of source.gaps){const from=x(gap.visible_start),to=x(gap.visible_end);svg.append(svgEl('rect',{x:from,y:12,width:Math.max(2,to-from),height:height-42,fill:'url(#gap-'+index+')'}))}
+ signals.forEach((key,i)=>{const signal=signalMap.get(key).signal,y=30+i*row,label=svgEl('text',{x:0,y:y+4,fill:'#55636C','font-size':12},(labels[signal]||signal)+(units[signal]?' ('+units[signal]+')':''));label.append(svgEl('title',{},signalMap.get(key).namespace_uri+' · '+signalMap.get(key).node_id));svg.append(label,svgEl('line',{x1:left,y1:y,x2:width-right,y2:y,stroke:'#dfe4e5'}));
+  for(const obs of source.observations.filter(r=>signalKey(r)===key)){const [q,css]=quality(obs.status_code),fault=signal==='FaultCode'&&JSON.parse(obs.value_json)!==0;
+   const dot=svgEl('circle',{cx:x(obs.received_at),cy:y,r:5,fill:css==='bad'||(css==='good'&&fault)?'#B13C32':css==='good'?'#2B5E78':'#65747A',tabindex:0,role:'button','aria-label':'Inspect '+signal+' '+withUnit(obs)+' received '+obs.received_at});
+   dot.append(svgEl('title',{},signal+': '+withUnit(obs)+' · '+q+' · received '+obs.received_at));
+   dot.addEventListener('click',()=>inspect(obs.id));dot.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();inspect(obs.id)}});svg.append(dot);
+  }});
+ if(!signals.length)svg.append(svgEl('text',{x:left,y:30,fill:'#65747A','font-size':12},'No returned machine observations'));
+ for(let tick=0;tick<=4;tick++){const time=new Date(start+tick*span/4),px=left+tick*(width-left-right)/4;svg.append(svgEl('line',{x1:px,y1:height-30,x2:px,y2:height-24,stroke:'#65747A'}),svgEl('text',{x:px,y:height-8,'text-anchor':tick===0?'start':tick===4?'end':'middle',fill:'#55636C','font-size':10},time.toISOString().slice(11,19)))}
+ const scroll=el('div',undefined,'timeline-scroll');scroll.append(svg);panel.append(scroll);
+ const gaps=el('div',undefined,'gap-list');
+ for(const gap of source.gaps){const item=el('div',undefined,'gap-item');item.append(el('strong','Missing coverage · Machine behavior unknown'),el('div','Detected '+gap.start+' → '+(gap.end?'subscription restored '+gap.end:'no restoration in this window'),'meta'));if(gap.clipped_start)item.append(el('div','This interruption began before the selected window.','meta'));gaps.append(item)}
+ if(!source.gaps.length)gaps.append(el('p','No detected interruption in the returned records. Continuous coverage remains unverified.','meta'));
+ panel.append(gaps);return panel;
+}
+function render(data){
+ const investigation=data.investigation,window=investigation.window;
+ renderLive(data.live);
+ $('loaded').textContent='Retrieved '+data.generated_at+' · Historical evidence view';
+ $('start').value=localInput(window.start);$('end').value=localInput(window.end);
+ $('window-info').textContent=window.start+' → '+window.end+' · Maximum '+window.limit+' observations and '+window.limit+' diagnostic records';
+ $('truncation').hidden=!window.truncated;$('timelines').replaceChildren();
+ investigation.sources.forEach((source,index)=>$('timelines').append(renderTimeline(source,window,index)));
+ $('rule-explanations').replaceChildren();
+ for(const source of investigation.sources){
+  const items=[...(source.explanations||[]),...(source.counter_events||[])].sort((a,b)=>Date.parse(a.recorded_at)-Date.parse(b.recorded_at));
+  for(const item of items){const entry=el('article');entry.append(el('strong',item.label),el('div',source.source+' · '+source.endpoint+' · '+item.recorded_at,'meta'));if(item.detail)entry.append(el('p',item.detail));if(item.diagnostic_ids?.length)entry.append(el('p','Timing: collector record '+item.diagnostic_ids.map(id=>'#'+id).join(', ')+' · '+item.timing_basis,'meta'));for(const id of item.evidence_ids){const button=el('button','Inspect supporting report #'+id,'secondary evidence-link');button.type='button';button.addEventListener('click',()=>inspect(id));entry.append(button)}$('rule-explanations').append(entry)}
+ }
+ if(!$('rule-explanations').children.length)$('rule-explanations').append(el('p','No simulator-rule explanation supported by the returned records.'));
+ $('empty').hidden=investigation.sources.some(s=>s.observations.length||s.diagnostics.length||s.gaps.length);
+ const observations=investigation.sources.flatMap(s=>s.observations).sort((a,b)=>Date.parse(a.received_at)-Date.parse(b.received_at)||a.id-b.id);
+ const latest=new Map();for(const row of observations)latest.set(JSON.stringify([row.source,row.endpoint,row.namespace_uri,row.signal]),row);
+ $('cards').replaceChildren();
+ for(const row of latest.values()){
+  const [q,css]=quality(row.status_code),card=el('article',undefined,'card'),top=el('div',undefined,'card-top');top.append(el('h3',labels[row.signal]||row.signal),el('span',q,'quality '+css));card.append(top,el('div',withUnit(row),'value'));
+  for(const text of ['Source: '+row.source+' · '+row.endpoint,'Type: '+row.value_type+' · '+codeText(row.status_code),'Source time: '+(row.source_timestamp||'not provided'),'Server time: '+(row.server_timestamp||'not provided'),'Received: '+row.received_at,row.namespace_uri+' · '+row.node_id])card.append(el('div',text,'meta'));
+  if(css!=='good')card.append(el('p','Quality requires review. This value does not establish a usable machine state.'));
+  if(row.status_code!==null&&(row.status_code&0xC80)===0x480)card.append(el('p','Queue overflow reported. Change history is incomplete.'));
+  $('cards').append(card);
+ }
+ if(!latest.size)$('cards').append(el('div','No returned machine reports in this window.','card'));
+ $('recent').replaceChildren();for(const row of observations.slice(-20).reverse()){const tr=el('tr');for(const text of [row.signal,value(row),quality(row.status_code)[0]+' / '+codeText(row.status_code),row.received_at,row.source])tr.append(el('td',text));const cell=el('td'),button=el('button','Inspect');button.type='button';button.addEventListener('click',()=>inspect(row.id));cell.append(button);tr.append(cell);$('recent').append(tr)}
+ $('diagnostics').replaceChildren();for(const row of investigation.sources.flatMap(s=>s.diagnostics).sort((a,b)=>b.id-a.id)){const tr=el('tr');for(const text of ['#'+row.id,row.recorded_at,row.kind,row.source+' · '+row.endpoint,row.detail])tr.append(el('td',text));tr.lastChild.className='detail';$('diagnostics').append(tr)}
+ $('inspection').hidden=true;
+ renderRobot(data.robot_reports||[]);
+ renderRobotCoverage((data.robot_coverage||{}).gaps||[],data.outgoing_publications||[]);
+ renderLate(data.late_reports||[]);
+}
+function renderLate(reports){
+ $('late-strip').replaceChildren();
+ for(const row of reports){
+  const li=el('li',undefined,'robot'),what=el('div',undefined,'what'),cell=el('div');
+  li.append(el('div','Claimed '+(row.claimed_time||'not provided')+' (time not verified)','when'));
+  what.append(el('span',row.label,'tag source-label'),el('strong',row.metrics.map(m=>(m.name??'(alias '+m.alias+')')+' = '+JSON.stringify(m.value)).join(', ')||'no metrics'),
+   el('div','Received by Embodiq '+row.received_at+' · '+row.message_type+' · '+row.topic,'meta'));
+  if(row.during_recorded_gap)what.append(el('div','Claimed time falls inside a recorded collection gap; the gap stays recorded.','caveat'));
+  const button=el('button','Inspect','secondary');button.type='button';button.setAttribute('aria-label','Inspect late robot report #'+row.id);button.addEventListener('click',()=>inspectRobot(row.id));cell.append(button);
+  li.append(what,cell);$('late-strip').append(li);
+ }
+ if(!reports.length)$('late-strip').append(el('li','No late (historical) robot reports recorded.','empty'));
+}
+function fillRows(id,rows,cells,empty,span){
+ $(id).replaceChildren();
+ for(const row of rows){const tr=el('tr');for(const text of cells(row))tr.append(el('td',text));$(id).append(tr)}
+ if(!rows.length){const tr=el('tr'),td=el('td',empty);td.colSpan=span;tr.append(td);$(id).append(tr)}
+}
+function renderRobotCoverage(gaps,publications){
+ fillRows('robot-coverage',[...gaps].reverse(),g=>[g.scope==='robot'?'Robot':'Collector (Embodiq)',g.label,g.edge_node||'—',g.start,g.open?'open':g.end,g.machine_state],'No robot collection gaps recorded.',6);
+ fillRows('outgoing-publications',publications,p=>['#'+p.id,p.attempted_at,p.topic,p.kind,p.reason,p.decision+(p.refusal_reason?' · '+p.refusal_reason:''),p.outcome+(p.confirmed_by_report_id?' by robot report #'+p.confirmed_by_report_id:'')],'Nothing published or attempted.',7);
+}
+function robotQuality(metrics){const labels=[...new Set(metrics.map(m=>m.quality_label))];return labels.length?labels.map(l=>'quality: '+l).join(', '):'no metrics'}
+function renderRobot(reports){
+ $('robot-reports').replaceChildren();
+ for(const row of reports){
+  const tr=el('tr'),metrics=row.metrics.map(m=>(m.name??'(alias '+m.alias+')')+'='+JSON.stringify(m.value)+(m.is_historical?' (historical)':'')).join(', ');
+  for(const text of ['#'+row.id,row.received_at,row.message_type||'unrecognized',row.topic,metrics||'—',robotQuality(row.metrics),row.publisher_asserted_time?row.publisher_asserted_time+' (publisher-asserted)':'not provided',row.decode_status+' · '+row.birth_status])tr.append(el('td',text));
+  const cell=el('td'),button=el('button','Inspect');button.type='button';button.addEventListener('click',()=>inspectRobot(row.id));cell.append(button);tr.append(cell);$('robot-reports').append(tr)
+ }
+ if(!reports.length){const tr=el('tr'),td=el('td','No robot reports recorded. Run collect-mqtt with a broker to record them.');td.colSpan=9;tr.append(td);$('robot-reports').append(tr)}
+}
+async function inspectRobot(id){
+ $('robot-evidence').open=true;$('robot-inspection').hidden=false;$('robot-inspection-title').textContent='Robot report #'+id+' · raw payload and decoded metrics';$('robot-inspection-data').textContent='Loading robot report…';
+ try{const response=await fetch('/api/robot-reports/'+id,{cache:'no-store'});if(!response.ok)throw new Error('Robot report unavailable');$('robot-inspection-data').textContent=JSON.stringify(await response.json(),null,2)}
+ catch(error){$('robot-inspection-data').textContent=error.message}
+}
+async function loadCombined(params){
+ const query=new URLSearchParams();for(const key of ['start','end'])if(params.has(key))query.set(key,params.get(key));
+ try{const response=await fetch('/api/timeline'+(query.size?'?'+query.toString():''),{cache:'no-store'});if(!response.ok)throw new Error();renderCombined(await response.json())}
+ catch{$('combined-timeline').replaceChildren(el('li','Combined timeline unavailable. Each source remains inspectable below.','empty'))}
+}
+function renderCombined(timeline){
+ const w=timeline.window;
+ $('combined-window').textContent=(w.start||w.end?(w.start||'earliest')+' → '+(w.end||'latest'):'Latest recorded reports from each source')+' · Maximum '+w.limit+' per source · "Nearby" means received within '+timeline.nearby_seconds+' s of a change from the other source.';
+ $('combined-truncation').hidden=!timeline.truncated;$('combined-timeline').replaceChildren();
+ for(const entry of timeline.entries){
+  const robot=entry.source_kind==='sparkplug',li=el('li',undefined,robot?'robot':'conveyor'),what=el('div',undefined,'what'),cell=el('div');
+  li.append(el('div','Received '+entry.received_at,'when'));
+  what.append(el('span',entry.source_label,'tag source-label'),el('div',entry.source+' · '+entry.endpoint+(entry.message_type?' · '+entry.message_type:''),'meta'),el('strong',entry.summary));
+  const own=robot?['Payload time: '+(entry.own_times.publisher_asserted_time?entry.own_times.publisher_asserted_time+' (publisher-asserted, not verified)':'not provided')]
+   :['Source time: '+(entry.own_times.source_timestamp||'not provided'),'Server time: '+(entry.own_times.server_timestamp||'not provided')];
+  for(const text of own)what.append(el('div',text,'meta'));
+  what.lastChild.title=entry.time_semantics;
+  if(entry.caveat)what.append(el('div',entry.caveat,'caveat'));
+  const button=el('button','Inspect','secondary');button.type='button';button.setAttribute('aria-label','Inspect '+entry.source_label+' report #'+entry.id);button.addEventListener('click',()=>robot?inspectRobot(entry.id):inspect(entry.id));cell.append(button);
+  li.append(what,cell);$('combined-timeline').append(li);
+ }
+ if(!timeline.entries.length)$('combined-timeline').append(el('li','No conveyor or robot reports recorded for this window.','empty'));
+}
+async function inspect(id){
+ $('raw-evidence').open=true;$('inspection').hidden=false;$('inspection-title').textContent='Source observation #'+id;$('inspection-data').textContent='Loading decoded source evidence…';
+ try{const response=await fetch('/api/observations/'+id,{cache:'no-store'});if(!response.ok)throw new Error('Source observation unavailable');const data=await response.json();$('inspection-data').textContent=JSON.stringify(data,null,2)}
+ catch(error){$('inspection-data').textContent=error.message}
+}
+async function refresh(latest=false,initialParams=null){
+ $('refresh').disabled=true;$('latest-window').disabled=true;$('error').textContent='';
+ try{const params=new URLSearchParams();if(initialParams){for(const key of ['start','end','limit'])if(initialParams.has(key))params.set(key,initialParams.get(key))}else if(!latest){if($('start').value)params.set('start',new Date($('start').value).toISOString());if($('end').value)params.set('end',new Date($('end').value).toISOString())}
+ const response=await fetch('/api/evidence'+(params.size?'?'+params.toString():''),{cache:'no-store'});if(!response.ok)throw new Error('Evidence unavailable. Check the database and selected window, then retry.');render(await response.json());await loadCombined(params)}
+ catch(error){$('error').textContent=error.message+' Previous evidence, if shown, has not been refreshed.';unavailableLive()}
+ finally{$('refresh').disabled=false;$('latest-window').disabled=false}
+}
+$('window-form').addEventListener('submit',event=>{event.preventDefault();refresh()});$('latest-window').addEventListener('click',()=>refresh(true));
+const selectedParams=new URLSearchParams(location.search);
+refresh(false,selectedParams).then(()=>{const id=selectedParams.get('observation');if(id&&/^\d+$/.test(id))inspect(id)});
+setInterval(refreshLive,2000);setInterval(()=>{if(liveSnapshot)renderLive(liveSnapshot,false)},1000);
+</script>
+</html>

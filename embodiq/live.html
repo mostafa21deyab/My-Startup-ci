@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embodiq Live</title>
+<style>
+:root{
+  --bg:#dfe1e4; --panel:#eff0f2; --line:#c4c7cc; --line-2:#a9adb3;
+  --ink:#1b1f24; --ink-2:#454b53; --ink-3:#5d636b;
+  --run:#5c8a68; --stop:#a87a22; --stop-soft:#f1e6cf; --fault:#c4161c; --fault-soft:#f8dcdc;
+  --silent:#1d2126; --focus:#1f5fbf; --gapline:#8a9098; --gapbg:#dcdee1;
+  --sans:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 var(--sans);font-variant-numeric:tabular-nums;overflow-x:hidden}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+[hidden]{display:none!important}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;min-height:56px;padding:6px 16px;background:#2a2e34;color:#eef0f2}
+.brand{font-weight:700;font-size:16px}
+.nav{display:flex;gap:2px}
+.nav a{color:#c9ccd1;text-decoration:none;padding:0 12px;border-radius:4px;min-height:44px;display:inline-flex;align-items:center}
+.nav a:hover{color:#fff;background:#383d44}
+.nav a[aria-current]{background:#41464e;color:#fff;font-weight:600}
+.meta{margin-left:auto;display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;color:#c9ccd1}
+.pill{border:1px solid #8a8f97;border-radius:999px;padding:2px 10px;color:#eef0f2;white-space:nowrap}
+.board{padding:16px 16px 40px;max-width:1600px;margin:0 auto}
+h1{font-size:22px;margin:0 0 12px}
+.status{background:#fff;border:1px solid var(--line);border-left:4px solid var(--ink);border-radius:6px;padding:12px 14px;margin-bottom:12px}
+.status h2{font-size:17px;margin:0 0 4px}
+.status p{margin:0;color:var(--ink-2);font-size:14px}
+.row-l{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin:12px 0 6px}
+.cards{display:grid;gap:8px;margin-bottom:8px}
+.cards.state{grid-template-columns:repeat(4,minmax(0,1fr))}
+.cards.rep{grid-template-columns:repeat(4,minmax(0,1fr))}
+.cards.rep .note{grid-column:1/-1;min-height:0}
+.card{display:grid;grid-template-columns:28px 1fr;grid-template-rows:auto auto;column-gap:10px;align-items:center;text-align:left;
+  font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px 12px;cursor:pointer;min-height:68px;min-width:0}
+.card:hover{border-color:var(--ink-2)}
+.card[aria-pressed="true"]{border:2px solid var(--ink);padding:9px 11px;background:#fff}
+.card .sw{grid-row:1/3;width:28px;height:44px;border-radius:3px;display:flex;align-items:center;justify-content:center}
+.card .n{font-size:28px;font-weight:700;line-height:1}
+.card .w{font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.card .w small{display:block;font-weight:400;color:var(--ink-3);font-size:14px}
+.card.fault .n{color:var(--fault)}
+.card.note{cursor:default;grid-template-columns:1fr;background:transparent;border-style:dashed}
+.card.note p{margin:0;font-size:14px;color:var(--ink-2)}
+.sw-Quiet{background:#e3ece5;box-shadow:inset 0 0 0 2px var(--run)}
+.sw-Reporting{background:var(--run)}
+.sw-Silent{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px);box-shadow:inset 0 0 0 2px var(--silent)}
+.filt{margin:4px 0 14px;font-size:14px;color:var(--ink-2)}
+.areas{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+.area{min-width:0}
+.area-h{border-bottom:2px solid var(--ink);margin-bottom:6px;padding-bottom:6px;display:grid;grid-template-columns:1fr auto;row-gap:2px}
+.area-h h2{margin:0;font-size:16px}
+.area-n{font-size:14px;color:var(--ink-3)}
+.area-sum{grid-column:1/3;margin:0;font-size:14px;color:var(--ink-2)}
+.line-h{font-size:13px;color:var(--ink-3);margin:8px 0 3px;font-weight:600}
+.tiles{display:flex;flex-direction:column;gap:4px}
+.tile[data-match="false"]{opacity:.35}
+.tile{position:relative;display:flex;background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden;min-height:44px}
+.tile>.sw{width:22px;flex:none;display:flex;align-items:center;justify-content:center}
+.t-body{display:flex;flex-direction:column;padding:6px 10px 10px;min-width:0;flex:1}
+.t-name{font-weight:650;font-size:15px;overflow-wrap:anywhere}
+/* the machine name opens Investigate; its hit area covers the tile, strip marks sit above it */
+.t-open{color:inherit;text-decoration:none}
+.t-open::after{content:"";position:absolute;inset:0}
+.t-open:hover{text-decoration:underline}
+.t-open:focus-visible{outline:none}
+.t-open:focus-visible::after{outline:3px solid var(--focus);outline-offset:-3px}
+.t-src,.t-sub{font-size:14px;color:var(--ink-3);overflow-wrap:anywhere}
+.t-main{font-size:15px;overflow-wrap:anywhere}
+.t-dev{font-size:14px;color:#2f3f7a;border-left:3px solid #5566a8;padding-left:6px;margin-top:4px;overflow-wrap:anywhere}
+.t-health{font-size:13px;color:#3b4250;margin-top:4px;overflow-wrap:anywhere}
+.t-warn{font-size:14px;color:#6b3d00;border-left:3px dashed #b26a00;padding-left:6px;margin-top:4px;overflow-wrap:anywhere}
+.t-warn-detail{font-size:13px;color:#3b4250;padding-left:9px;overflow-wrap:anywhere}
+.sw-Running{background:var(--run)}
+.sw-Stopped{background:repeating-linear-gradient(0deg,var(--stop) 0 3px,var(--stop-soft) 3px 6px)}
+.sw-Faulted{background:var(--fault)}
+.sw-Unknown{background:repeating-linear-gradient(45deg,var(--silent) 0 3px,#f4f4f2 3px 7px)}
+.bang{color:#fff;font-weight:800;font-size:15px}
+.tile[data-state="Faulted"]{background:var(--fault-soft);border-color:var(--fault)}
+.tile[data-state="Faulted"] .t-main{color:#8f0d12;font-weight:650}
+.tile[data-state="Stopped"]{background:#f6efe0}
+.tile[data-state="Stopped"] .t-main{color:#6e4f12;font-weight:600}
+.tile[data-reporting="Silent"]{border:2.5px solid var(--silent);background:repeating-linear-gradient(45deg,#fff 0 9px,#e6e7e9 9px 12px)}
+/* our outage: fine cross-hatch, no outline (a Silent machine is a bold hatch with a strong outline) */
+.outage{display:flex;align-items:center;gap:16px;padding:0 20px 0 0;min-height:46px;background:#3a3f47;color:#fff;border-bottom:3px solid #1b1f24}
+.xh,.tile[data-reporting="Not listening"] .sw{background:repeating-linear-gradient(45deg,transparent 0 5px,#9aa0a8 5px 6px),repeating-linear-gradient(-45deg,transparent 0 5px,#9aa0a8 5px 6px),#3a3f47}
+.outage .xh{align-self:stretch;width:64px;flex:none}
+.o-text{display:flex;flex-direction:column;gap:2px;padding:6px 0;min-width:0}
+.outage strong{font-size:16px;overflow-wrap:anywhere}
+.o-sub{color:#d5d8dc;font-size:14px}
+.tile[data-reporting="Not listening"]{background:repeating-linear-gradient(45deg,transparent 0 6px,#d3d6da 6px 7px),repeating-linear-gradient(-45deg,transparent 0 6px,#d3d6da 6px 7px),var(--panel)}
+.lastheard{margin:0 0 16px;background:#fff;border:2px solid var(--silent);border-radius:6px}
+.lastheard h2{font-size:15px;margin:0;padding:8px 12px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}
+.lastheard h2 .sw{width:18px;height:18px;border-radius:2px;flex:none}
+.scroll-x{overflow-x:auto}
+.lastheard table{border-collapse:collapse;width:100%}
+.lastheard th,.lastheard td{text-align:left;padding:7px 12px;font-size:14px;border-bottom:1px solid #e3e5e8;white-space:nowrap}
+.lastheard th{font-weight:600;color:var(--ink-3);font-size:13px}
+.lastheard tr:last-child td{border-bottom:0}
+.stale{display:inline-block;border:1px dashed var(--ink-2);border-radius:3px;padding:0 6px;font-size:13px;color:var(--ink-2)}
+@media (max-width:640px){.cards.state,.cards.rep{grid-template-columns:1fr 1fr}}
+/* 15-min state strips: the server sends segments; marks are never narrower than 4 px */
+.strip{position:relative;z-index:1;height:14px;margin:5px 0 2px;background:#fff;box-shadow:inset 0 0 0 1px var(--line)}
+.seg{position:absolute;top:0;bottom:0;cursor:pointer}
+/* a mark's target is 44 px tall (14 px mark + 20 px above + 10 px below); the focused mark sits on top */
+.seg::before{content:"";position:absolute;left:0;right:0;top:-20px;bottom:-10px}
+.seg:focus-visible{z-index:5}
+.s-run{background:var(--run)}
+.s-stop{background:repeating-linear-gradient(0deg,var(--stop) 0 3px,var(--stop-soft) 3px 6px)}
+.s-fault{background:var(--fault);z-index:3}
+.s-unknown{background:#c9ccd1}
+.s-silent{background:repeating-linear-gradient(45deg,var(--silent) 0 2.5px,#f4f4f2 2.5px 6px);box-shadow:inset 0 0 0 2px var(--silent);z-index:2}
+.s-gap{background:repeating-linear-gradient(45deg,var(--gapline) 0 1px,transparent 1px 5px),repeating-linear-gradient(-45deg,var(--gapline) 0 1px,transparent 1px 5px),var(--gapbg);z-index:1}
+.strip-key{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:0 0 12px;font-size:14px;color:var(--ink-2)}
+.strip-key span{display:inline-flex;gap:6px;align-items:center}
+.strip-key i{display:inline-block;width:20px;height:12px;border-radius:2px;flex:none}
+.foot{margin-top:24px;font-size:14px;color:var(--ink-3)}
+@media (max-width:600px){
+  .outage{flex-wrap:wrap;padding:8px 16px;gap:4px 12px}
+  .outage .xh{display:none}
+  .lastheard th,.lastheard td{padding:7px 8px}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand">Embodiq Edge</span>
+  <nav class="nav" aria-label="Main"><a href="/live" aria-current="page">Live</a><a href="/?view=incidents">Workspace</a></nav>
+  <div class="meta"><span id="updated" aria-live="polite">Loading…</span><span>Times in UTC</span><span class="pill">Read-only</span></div>
+</header>
+<div id="outage" class="outage" role="status" hidden>
+  <span class="xh" aria-hidden="true"></span>
+  <div class="o-text"><span id="outage-labels"></span>
+    <span class="o-sub">Our collector received no reports in this interval. This is not a machine event; machines are not counted as Silent for it.</span></div>
+</div>
+<main class="board" aria-labelledby="live-h">
+  <h1 id="live-h">Live</h1>
+  <section id="live-status" class="status" role="status" hidden></section>
+  <section id="counts" aria-label="Counts" hidden>
+    <div class="row-l" id="rl-state">Reported state · what the machine says</div>
+    <div class="cards state" role="group" aria-labelledby="rl-state">
+      <button type="button" class="card fault" data-f="Faulted" aria-pressed="false"><span class="sw sw-Faulted" aria-hidden="true"><span class="bang">!</span></span><span class="n">0</span><span class="w">Faulted<small>active fault code</small></span></button>
+      <button type="button" class="card" data-f="Stopped" aria-pressed="false"><span class="sw sw-Stopped" aria-hidden="true"></span><span class="n">0</span><span class="w">Stopped<small>says not moving</small></span></button>
+      <button type="button" class="card" data-f="Running" aria-pressed="false"><span class="sw sw-Running" aria-hidden="true"></span><span class="n">0</span><span class="w">Running<small>says moving</small></span></button>
+      <button type="button" class="card" data-f="Unknown" aria-pressed="false"><span class="sw sw-Unknown" aria-hidden="true"></span><span class="n">0</span><span class="w">Unknown<small>Silent or no usable state</small></span></button>
+    </div>
+    <div class="row-l" id="rl-rep">Reporting status · are we hearing it</div>
+    <div class="cards rep" role="group" aria-labelledby="rl-rep">
+      <button type="button" class="card" data-f="Silent" aria-pressed="false"><span class="sw sw-Silent" aria-hidden="true"></span><span class="n">0</span><span class="w">Silent<small>reports not reaching us</small></span></button>
+      <button type="button" class="card" data-f="Quiet" aria-pressed="false"><span class="sw sw-Quiet" aria-hidden="true"></span><span class="n">0</span><span class="w">Quiet<small>connected, no changes</small></span></button>
+      <button type="button" class="card" data-f="Reporting" aria-pressed="false"><span class="sw sw-Reporting" aria-hidden="true"></span><span class="n">0</span><span class="w">Reporting<small>changes arriving</small></span></button>
+      <button type="button" class="card" data-f="Not listening" aria-pressed="false"><span class="sw xh" aria-hidden="true"></span><span class="n">0</span><span class="w">Not listening<small>Embodiq not listening</small></span></button>
+      <div class="card note"><p>Counts are filters. Click one to dim the rest. Board order never changes: area, then line.</p></div>
+    </div>
+    <p class="filt" id="filt" aria-live="polite"></p>
+  </section>
+  <section id="last-heard" class="lastheard" aria-labelledby="lh-h" hidden>
+    <h2 id="lh-h"><span class="sw sw-Unknown" aria-hidden="true"></span><span id="lh-title"></span></h2>
+    <div class="scroll-x"><table>
+      <thead><tr><th scope="col">Machine</th><th scope="col">Area</th><th scope="col">Last heard</th><th scope="col">Last reported state</th><th scope="col">Value</th></tr></thead>
+      <tbody id="lh-rows"></tbody>
+    </table></div>
+  </section>
+  <div id="strip-key" class="strip-key" aria-label="Strip legend" hidden>
+    <span><b>Strips:</b>&nbsp;<span id="strip-window"></span>, on tiles not Running. Click a mark or a machine to investigate it.</span>
+    <span><i class="s-run"></i>Running</span>
+    <span><i class="s-stop"></i>Stopped · stripes</span>
+    <span><i class="s-fault"></i>Faulted · solid</span>
+    <span><i class="s-silent"></i>Silent · bold hatch, outlined</span>
+    <span><i class="s-gap"></i>Embodiq not listening · fine cross-hatch</span>
+  </div>
+  <div id="machines" class="areas"></div>
+  <p class="foot">Embodiq shows what machines report. It does not establish why.</p>
+</main>
+<script src="/board.js"></script>
+<script src="/live.js"></script>
+</body>
+</html>

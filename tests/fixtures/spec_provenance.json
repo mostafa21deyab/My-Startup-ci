@@ -1,0 +1,30 @@
+{
+  "_note": "A spec published by /to-spec (#500, CRLF line ends as GitHub returns them) and its tickets published by /to-tickets (#501, #502; #503 is closed and hand-written). Served by the fake gh in tests/test_spec_provenance.py.",
+  "issues": {
+    "500": {
+      "body": "<!-- to-spec -->\r\n\r\n## Problem Statement\r\n\r\nOperators miss slow leaks.\r\n\r\n## Solution\r\n\r\nShow the leak.\r\n\r\n## User Stories\r\n\r\n1. As an operator, I want to see a leak, so that I can fix it\r\n\r\n## Implementation Decisions\r\n\r\n- One module.\r\n\r\n## Testing Decisions\r\n\r\n- Test at the HTTP boundary.\r\n\r\n## Out of Scope\r\n\r\nRobots.\r\n\r\n## Further Notes\r\n\r\nNone.\r\n"
+    }
+  },
+  "sub_issues": {
+    "500": [
+      {
+        "number": 501,
+        "state": "open",
+        "title": "Show one leak",
+        "body": "<!-- to-tickets: spec #500 -->\n\n## Parent\n\n#500\n\n## What to build\n\nShow one leak.\n\n## Acceptance criteria\n\n- [ ] It shows\n"
+      },
+      {
+        "number": 502,
+        "state": "open",
+        "title": "Show the leak trend",
+        "body": "<!-- to-tickets: spec #500 -->\n\n## Parent\n\n#500\n\n## What to build\n\nShow the leak trend.\n\n## Acceptance criteria\n\n- [ ] It shows\n"
+      },
+      {
+        "number": 503,
+        "state": "closed",
+        "title": "An old ticket",
+        "body": "Hand-written, closed before the gate existed."
+      }
+    ]
+  }
+}

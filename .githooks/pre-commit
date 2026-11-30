@@ -1,0 +1,4 @@
+#!/bin/sh
+# Turn on once per clone: git config core.hooksPath .githooks
+# Checks the worktree being committed (not the hook's own checkout: core.hooksPath may be an absolute path).
+exec "$(git rev-parse --show-toplevel)/scripts/quick-check.sh"

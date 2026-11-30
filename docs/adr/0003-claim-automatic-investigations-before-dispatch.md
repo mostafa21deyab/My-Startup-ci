@@ -1,0 +1,3 @@
+# Claim automatic investigation attempts before dispatch
+
+Automatic investigation spends a durable, once-per-episode allowance before freezing context or dispatching a provider job, accepting that a crash or rejected dispatch can consume an attempt without a report. This avoids silent retries and API-call storms after failure or restart; manual starts remain explicit and share the same bounded job queue. Enabling automatic mode records an activation time and incident cursor, excludes earlier events and preserves spent allowance across toggles/restarts; raising the total allowance permits future episodes rather than replaying skipped history.
